@@ -2,7 +2,7 @@
 
 - 상태: 승인됨
 - 날짜: 2026-11-23
-- 구현: 구현됨 (P1-06, 39c90e1 (2026-11-23)). P1-07 의 보강(아래 결정 4, 5, 8, 9, 10 의 P1-07 부분, P1-06 리뷰 N1–N7)은 bb0cd8c (2026-11-23)에 들어갔다. 실행해 본 플랫폼은 macOS arm64(로컬, sqlite-jdbc 의 Mac/aarch64 네이티브)와 Linux x86_64(CI 의 `gates (ubuntu-24.04)` 작업, 2026-11-23, P1-06 코드와 P1-07 코드)다. 다른 네이티브 18개와 Windows 는 미검증(PLAT-1)
+- 구현: 구현됨 (P1-06, 39c90e1 (2026-11-23)). P1-07 의 보강(아래 결정 4, 5, 8, 9, 10 의 P1-07 부분, P1-06 리뷰 N1–N7)은 bb0cd8c (2026-11-23)에 들어갔다. 실행해 본 플랫폼은 macOS arm64(로컬, sqlite-jdbc 의 Mac/aarch64 네이티브)와 Linux x86_64(CI 의 `gates (ubuntu-24.04)` 작업, 2026-11-23, P1-06 코드와 P1-07 코드)다. 다른 네이티브 18개와 Windows 는 미검증(PLAT-1). P1-08b(커밋 전)가 V2(`database_connection`, `database_connection_option`)와 첫 트랜잭션 쓰기를 더했다(결정 15, [ADR-028](ADR-028-connection-storage.md))
 
 ## 맥락
 
@@ -31,6 +31,7 @@
 12. **지운 것.** `QUERYHUB_METADATA_DB_*` 변수와 검사(`MetadataDatabaseProperties`), [ADR-011](ADR-011-metadata-secrets-env-only.md)의 Metadata 비밀번호·Hikari 비밀 키 거부(프로세스에 보이는 출처 검사 `ProcessVisibleSources` 는 관리자 토큰과 마스터 키를 위해 남는다), MariaDB 통합 테스트 지원과 MariaDB 전용 스키마 시험, `deploy/compose.dev.yml`. desktop 셸의 `QUERYHUB_METADATA_DB_*` 전달과 `metadata_settings_missing`([ADR-017](ADR-017-desktop-metadata-settings-from-env.md)).
 13. **desktop 셸.** 셸은 `<앱 로컬 데이터 디렉터리>/data` 를 키 디렉터리 `secrets/` 옆에 정하고, 자식을 띄우기 전에 키 디렉터리와 같은 규칙(만들면 0700, 심볼릭 링크·디렉터리가 아님·다른 소유자·그룹·기타 비트 거부, `chmod` 안내, Windows 는 확인하지 않음)으로 준비해 `QUERYHUB_DATA_DIR` 로 넘긴다([ADR-013](ADR-013-desktop-child-env-allowlist.md) 허용 목록). 문제가 있으면 `data_dir_unavailable` 로 실패하고 자식을 띄우지 않는다. 셸은 DB 파일을 만들거나 읽지 않는다. 셸 자신의 환경에 있는 `QUERYHUB_DATA_DIR`, `QUERYHUB_SQLITE_NATIVE_DIR`, `QUERYHUB_METADATA_DB_*` 는 넘기지 않는다. 그래서 앱은 환경변수 없이 시작한다.
 14. **게이트.** `scripts/gate/integration.sh` 는 Docker 사전 점검을 그대로 둔다. P1-06 의 통합 테스트는 Docker 를 쓰지 않았고, P1-07 의 업무 DB Provider 통합 테스트가 Testcontainers 로 다시 쓴다([ADR-027](ADR-027-database-provider.md)). 그래서 통합 게이트에는 실행 중인 Docker 가 필요하다.
+15. **트랜잭션 (P1-08b).** 읽기는 자동 커밋 문장 하나이고 읽기 전용 트랜잭션을 쓰지 않는다. 열린 저장소 연결의 `setReadOnly(true)` 는 sqlite-jdbc 3.53.4.0 에서 `SQLException`(sqlState null, errorCode 0, 「Cannot change read-only flag after establishing a connection. Use SQLiteConfig#setReadOnly and SQLiteConfig.createConnection().」)이고, `setReadOnly(false)` 는 아무것도 하지 않으며 그 뒤 연결은 읽기·쓰기 모두 되고 Hikari 가 그대로 둔다(관찰, `SqliteConnectionRepositoryTest`). 쓰기는 짧은 명시 트랜잭션 하나다. sqlite-jdbc 는 BEGIN 이 실패해도 자기 자동 커밋 표시를 되돌리지 않으므로, 앱의 트랜잭션 관리자는 BEGIN 을 지키는 `JdbcTransactionManager` 하나뿐이고 다시 감싸지 않는다([ADR-028](ADR-028-connection-storage.md) 결정 5, P108-6).
 
 ## SQLite 의 약점에 대한 대응
 
@@ -47,7 +48,9 @@
   - 저장소는 호스트 하나의 파일이다. 여러 서버가 metadata 를 함께 쓸 수 없다(P106-1).
   - 백업은 운영자의 일이다. DB 파일과 마스터 키를 함께 백업해야 하고, 쓰고 있는 WAL 저장소의 파일 하나만 복사하면 안 된다. 절차는 [DEPLOYMENT.md](../DEPLOYMENT.md)의 「백업·복구」에 있다. 내장 백업 명령은 없다(P106-2).
   - 네이티브 라이브러리에 기댄다. 네이티브가 없는 플랫폼에서는 기동하지 않는다.
-  - `transaction_mode=IMMEDIATE` 에서는 읽기 전용 트랜잭션도 쓰기 잠금을 잡는다. 긴 트랜잭션은 다른 쓰기를 5 초 넘게 막으면 실패시킨다(P106-6, 연결 CRUD 태스크가 본다).
+  - `transaction_mode=IMMEDIATE` 에서는 읽기 전용 트랜잭션도 쓰기 잠금을 잡는다. 긴 트랜잭션은 다른 쓰기를 5 초 넘게 막으면 실패시킨다. P1-08b 는 읽기를 트랜잭션 없는 문장 하나로, 쓰기를 짧은 트랜잭션 하나로 두었다(결정 15, P106-6 완료).
+  - P1-08b 의 측정(macOS arm64, 단위 시험): 다른 연결이 `BEGIN IMMEDIATE` 와 커밋하지 않은 insert 를 쥔 동안 `find`·`findAll` 은 0 ms 에 끝나고 그 행을 보지 않았다. insert 는 5284 ms, update 는 5205 ms 뒤 BUSY 였다(앞선 실행 5336·5416 ms, 허용 범위 4.5–15 초). 트랜잭션 없는 문장의 쓰기도 약 5.3 초 뒤 BUSY 다. ROLLBACK 뒤 행과 옵션 수는 그대로였고 저장소는 쓸 수 있었다. 8 스레드가 insert 하나와 update 20 번씩을 풀 4 로 0.38 초에 모두 커밋했다.
+  - 성공한 쓰기마다 쓰기 잠금을 짧게 한 번 더 잡고, 커밋된 쓰기가 드물게 BUSY 로 보고될 수 있다(sqlite-jdbc 의 `commit()` 뒤 `begin immediate;`, [ADR-028](ADR-028-connection-storage.md) 「결과」, P108-8).
   - desktop 셸이 강제 종료되면 남은 런타임이 부모 감시에 걸려 끝날 때까지(약 5 초) 잠금을 잡고 있어, 그 사이의 재시작은 잠금 메시지로 실패한다(P106-7).
   - Windows 에서는 데이터 디렉터리와 파일의 권한을 확인하지 않는다(PLAT-1).
 - 미검증: Mac/aarch64 와 Linux/x86_64(CI) 밖의 네이티브, Windows 실행(PLAT-1, CI 의 Windows 작업은 실패한다, CI-1), `noexec` 와 백신, 실제 네트워크 마운트, 닫힌 사내망에서의 실행.

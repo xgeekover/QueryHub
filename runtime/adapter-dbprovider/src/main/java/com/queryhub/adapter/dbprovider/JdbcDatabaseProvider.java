@@ -7,12 +7,16 @@ import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,6 +35,9 @@ import org.slf4j.LoggerFactory;
  * <p>제한 시간: 접속과 확인 쿼리를 데몬 작업 스레드(이름 {@value #THREAD_NAME_PREFIX}N)에서 돌리고, 호출한 스레드는 접속 제한 시간 +
  * {@link #DEADLINE_MARGIN} 까지만 기다린다. 드라이버가 멈추면 TIMEOUT 을 돌려주고 작업 스레드를 인터럽트하며 실행기를 닫는다. 인터럽트를 무시하는
  * 드라이버라도 작업 스레드는 데몬이고 드라이버가 돌아오는 즉시 끝나며, 늦게 생긴 연결은 바로 닫는다.
+ *
+ * <p>TLS 모드 순서 (P1-08b F11): 생성자가 SPI 의 {@link JdbcProviderSpi#tlsModeOrder()} 를 한 번 읽어 검사하고 그 값을
+ * 그대로 {@link #tlsModeOrder()} 로 준다. 순서의 값 집합이 허용 목록의 그 옵션 값 집합과 다르면 잘못 만든 Provider 이므로 앱이 뜨지 않는다.
  */
 public final class JdbcDatabaseProvider implements DatabaseProvider {
 
@@ -53,7 +60,12 @@ public final class JdbcDatabaseProvider implements DatabaseProvider {
 
   private final JdbcProviderSpi spi;
   private final Duration margin;
+  private final Optional<TlsModeOrder> tlsModeOrder;
 
+  /**
+   * @throws IllegalStateException SPI 의 TLS 모드 순서가 잘못되었으면: null 이거나, 만들다 실패했거나(예: 기본값이 목록에 없다), 그
+   *     옵션이 허용 목록에 없거나, 값 집합이 그 옵션의 허용 값 집합과 다르면 (빠진 값, 더한 값, 대소문자만 다른 값)
+   */
   public JdbcDatabaseProvider(JdbcProviderSpi spi) {
     this(spi, DEADLINE_MARGIN);
   }
@@ -63,11 +75,61 @@ public final class JdbcDatabaseProvider implements DatabaseProvider {
     this.spi = Objects.requireNonNull(spi, "spi");
     this.margin = Objects.requireNonNull(margin, "margin");
     Objects.requireNonNull(spi.type(), "spi.type()");
+    this.tlsModeOrder = checkedTlsModeOrder(spi);
+  }
+
+  /** SPI 의 TLS 모드 순서를 읽고 허용 목록과 맞는지 본다. 메시지에는 DB 종류만 있다. */
+  private static Optional<TlsModeOrder> checkedTlsModeOrder(JdbcProviderSpi spi) {
+    Optional<TlsModeOrder> declared;
+    try {
+      declared = spi.tlsModeOrder();
+    } catch (IllegalArgumentException invalid) {
+      // TlsModeOrder 생성자의 거부 (빈 목록, 겹치는 값, 목록 밖의 기본값). 그 메시지에도 값은 없다.
+      throw new IllegalStateException(
+          "Provider 의 TLS 모드 순서가 올바르지 않다 (" + spi.type() + ").", invalid);
+    }
+    if (declared == null) {
+      throw new IllegalStateException("Provider 가 TLS 모드 순서를 정하지 않았다 (" + spi.type() + ").");
+    }
+    if (declared.isEmpty()) {
+      return declared;
+    }
+    TlsModeOrder order = declared.get();
+    Map<String, Set<String>> allowed = spi.allowedOptions();
+    Set<String> allowedValues = allowed == null ? null : allowed.get(order.optionName());
+    if (allowedValues == null
+        || !allowedValues.equals(Set.copyOf(order.values()))
+        || !allowedValues.contains(order.defaultValue())) {
+      throw new IllegalStateException(
+          "Provider 의 TLS 모드 순서가 그 옵션의 허용 값과 다르다 (" + spi.type() + ").");
+    }
+    return declared;
   }
 
   @Override
   public DatabaseType type() {
     return spi.type();
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>{@link #testConnection} 과 풀이 쓰는 속성 만들기({@code ConnectionProperties.build})를 그대로 부르고 결과는 버린다.
+   * 로그를 남기지 않는다.
+   */
+  @Override
+  public void checkSettings(ConnectionSettings settings) {
+    Objects.requireNonNull(settings, "settings");
+    if (settings.type() != spi.type()) {
+      throw new IllegalArgumentException(
+          "접속 설정의 DB 종류(" + settings.type() + ")가 Provider(" + spi.type() + ")와 다르다.");
+    }
+    ConnectionProperties.build(spi, settings);
+  }
+
+  @Override
+  public Optional<TlsModeOrder> tlsModeOrder() {
+    return tlsModeOrder;
   }
 
   @Override

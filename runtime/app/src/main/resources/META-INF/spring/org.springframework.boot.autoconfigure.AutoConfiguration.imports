@@ -1,1 +1,2 @@
 com.queryhub.app.config.metadata.MetadataDatabaseAutoConfiguration
+com.queryhub.app.config.connection.ConnectionCatalogConfiguration

@@ -18,6 +18,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -56,6 +57,31 @@ public final class IntegrationSqlite {
                 "SELECT version, success FROM flyway_schema_history ORDER BY installed_rank")) {
       while (rs.next()) {
         rows.add(Map.of("version", rs.getString(1), "success", rs.getLong(2)));
+      }
+    }
+    return rows;
+  }
+
+  /**
+   * 질의 결과의 모든 행과 열 (열 이름 순서를 지킨 사본, P1-08b). 저장소를 고치기 전과 뒤의 행을 그대로 비교한다. 매개변수는 {@code ?} 에 차례로 넣는다.
+   */
+  public static List<Map<String, Object>> rows(Path db, String sql, Object... parameters)
+      throws SQLException {
+    List<Map<String, Object>> rows = new ArrayList<>();
+    try (Connection connection = open(db);
+        PreparedStatement statement = connection.prepareStatement(sql)) {
+      for (int i = 0; i < parameters.length; i++) {
+        statement.setObject(i + 1, parameters[i]);
+      }
+      try (ResultSet rs = statement.executeQuery()) {
+        int columns = rs.getMetaData().getColumnCount();
+        while (rs.next()) {
+          Map<String, Object> row = new LinkedHashMap<>();
+          for (int column = 1; column <= columns; column++) {
+            row.put(rs.getMetaData().getColumnName(column), rs.getObject(column));
+          }
+          rows.add(row);
+        }
       }
     }
     return rows;

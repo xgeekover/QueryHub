@@ -21,7 +21,9 @@ public final class SecretCipherException extends RuntimeException {
     /** 인증 태그가 맞지 않는다: 값이 바뀌었거나 다른 문맥의 값이다. */
     AUTHENTICATION_FAILED("저장된 비밀 값을 인증하지 못했다 (값이 바뀌었거나 다른 문맥의 값이다)."),
     /** 평문이 최대 길이(UTF-8 4096 바이트)를 넘는다. */
-    PLAINTEXT_TOO_LONG("비밀 값이 너무 길다 (최대 4096 바이트, UTF-8).");
+    PLAINTEXT_TOO_LONG("비밀 값이 너무 길다 (최대 4096 바이트, UTF-8)."),
+    /** 평문이 올바른 유니코드 문자열이 아니다 (짝이 맞지 않는 서로게이트). UTF-8 로 바꿀 수 없어서 되돌린 평문이 달라지므로 거부한다 (P104-R1). */
+    INVALID_PLAINTEXT("비밀 값이 올바른 유니코드 문자열이 아니다 (짝이 맞지 않는 서로게이트).");
 
     private final String message;
 

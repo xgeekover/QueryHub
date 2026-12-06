@@ -31,9 +31,10 @@ import java.util.Objects;
  *       Driver.connect 실패에만 해당한다. connect 뒤에 HikariCP 7.0.2 가 그 연결에 부르는 모든 호출(연결 준비의
  *       setReadOnly(readOnly=true 라서), getAutoCommit, getTransactionIsolation,
  *       getNetworkTimeout/setNetworkTimeout, isValid 같은 것, 빌릴 때의 확인, 돌려받을 때의 상태 되돌리기, close)이 실패하면
- *       Hikari(PoolBase)가 드라이버 예외를 그대로 받아 그 메시지를 로그(WARN/INFO/DEBUG)와 예외 원인에 남길 수 있다. 이름들은 예일 뿐이고,
- *       돌려받은 Connection 전체(또는 Hikari 가 부르는 모든 메서드)를 감싸는 일은 P1-12 로 미룬다 (BACKLOG P107-R3). P1-08 까지
- *       업무 코드는 {@link #getConnection} 을 부르지 않는다.
+ *       Hikari(PoolBase)가 드라이버 예외를 그대로 받아 그 메시지를 로그(수준은 어느 것이든: ERROR, WARN, INFO, DEBUG. 예:
+ *       PoolBase.checkValidationSupport 는 연결 확인(isValid 또는 시험 쿼리) 실패의 드라이버 메시지를 ERROR 로 남긴다)와 예외
+ *       원인에 남길 수 있다. 이름들은 예일 뿐이고, 돌려받은 Connection 전체(또는 Hikari 가 부르는 모든 메서드)를 감싸는 일은 P1-12 로 미룬다
+ *       (BACKLOG P107-R3). P1-08 까지 업무 코드는 {@link #getConnection} 을 부르지 않는다.
  *   <li>Spring 빈이 아니다 (앱의 DataSource 는 Metadata 저장소 하나뿐이다). 앱은 종료할 때 {@link #closeAll()} 을 부른다.
  * </ul>
  */

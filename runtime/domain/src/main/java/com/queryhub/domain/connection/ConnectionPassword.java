@@ -29,7 +29,8 @@ public final class ConnectionPassword {
   /**
    * 받은 배열을 복사해 둔다. 호출한 쪽은 자기 배열을 지워도 된다.
    *
-   * @throws IllegalArgumentException 비어 있거나 {@link #MAX_LENGTH} 보다 길면. 메시지에 값은 없다.
+   * @throws IllegalArgumentException 비어 있거나 {@link #MAX_LENGTH} 보다 길거나, 짝이 맞지 않는 서로게이트가 있으면. 메시지에
+   *     값은 없다.
    */
   public static ConnectionPassword of(char[] value) {
     Objects.requireNonNull(value, "value");
@@ -37,7 +38,27 @@ public final class ConnectionPassword {
       // 빈 비밀번호를 받지 않는다: 드라이버가 비밀번호 파일(~/.pgpass 등)을 대신 읽는 길을 막는다.
       throw new IllegalArgumentException("비밀번호는 1-" + MAX_LENGTH + " 자여야 한다.");
     }
+    if (hasUnpairedSurrogate(value)) {
+      // UTF-8 로 바꿀 수 없어 저장(암호화)도 드라이버 전달도 값이 달라진다 (P104-R1).
+      throw new IllegalArgumentException("비밀번호에 짝이 맞지 않는 서로게이트 문자가 있다.");
+    }
     return new ConnectionPassword(value.clone());
+  }
+
+  /** 상위 서로게이트 바로 뒤에 하위 서로게이트가 오지 않거나, 하위 서로게이트 앞에 상위 서로게이트가 없으면 true. */
+  private static boolean hasUnpairedSurrogate(char[] value) {
+    for (int i = 0; i < value.length; i++) {
+      char c = value[i];
+      if (Character.isHighSurrogate(c)) {
+        if (i + 1 >= value.length || !Character.isLowSurrogate(value[i + 1])) {
+          return true;
+        }
+        i++;
+      } else if (Character.isLowSurrogate(c)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** 값의 사본. 받은 쪽이 다 쓰고 지운다. */

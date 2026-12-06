@@ -44,6 +44,10 @@ import tools.jackson.databind.JsonNode;
 @QueryHubIntegrationTest
 class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
 
+  /** flyway_schema_history 의 (version, success): P1-06 의 V1 과 P1-08b 의 V2. */
+  private static final List<Map<String, Object>> V1_AND_V2 =
+      List.of(Map.of("version", "1", "success", 1L), Map.of("version", "2", "success", 1L));
+
   @LocalServerPort private int port;
 
   @Autowired private HealthContributorRegistry healthContributors;
@@ -72,9 +76,10 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
     assertThat(((HealthIndicator) db).health(false).getStatus()).isEqualTo(Status.UP);
   }
 
+  /** P1-08b AC1: 새 저장소에는 V1 과 V2 가 적용된다. */
   @Test
-  void flywayAppliedExactlyV1() {
-    assertThat(flywayHistory(jdbcClient)).containsExactly(Map.of("version", "1", "success", 1L));
+  void flywayAppliedExactlyV1AndV2() {
+    assertThat(flywayHistory(jdbcClient)).containsExactlyElementsOf(V1_AND_V2);
   }
 
   /** AC6: 런타임이 만든 데이터 디렉터리와 네이티브 디렉터리는 0700, DB 와 WAL·공유 메모리 파일은 0600 이다. */
@@ -131,10 +136,10 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
 
   /**
    * AC7 (같은 JVM): 첫 컨텍스트(desktop)가 값을 쓰고 닫힌 뒤, server 프로파일 컨텍스트가 같은 데이터 디렉터리로 뜬다. 같은 파일(inode)을 쓰고,
-   * V1 을 다시 적용하지 않으며, 첫 실행이 쓴 값을 읽는다. 바인딩은 루프백으로 고정한다.
+   * 마이그레이션(V1, V2, P1-08b AC1)을 다시 적용하지 않으며, 첫 실행이 쓴 값을 읽는다. 바인딩은 루프백으로 고정한다.
    */
   @Test
-  void serverProfileRestartsOnTheSameStoreWithoutReapplyingV1() throws Exception {
+  void serverProfileRestartsOnTheSameStoreWithoutReapplyingMigrations() throws Exception {
     Path dataDir = tmp.resolve("data");
     Path db = dataDir.resolve("queryhub.db");
     Object firstFile;
@@ -142,7 +147,7 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
       desktop.getBean(AppSettingRepository.class).putValue("it.restart", "written by run 1");
       firstFile = fileKey(db);
     }
-    assertThat(IntegrationSqlite.flywayHistory(db)).hasSize(1);
+    assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_AND_V2);
 
     try (ConfigurableApplicationContext server = start("server", dataDir)) {
       int serverPort = ((WebServerApplicationContext) server).getWebServer().getPort();
@@ -159,14 +164,13 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
       assertThat(fileKey(db)).as("같은 DB 파일").isEqualTo(firstFile);
     }
 
-    assertThat(IntegrationSqlite.flywayHistory(db))
-        .containsExactly(Map.of("version", "1", "success", 1L));
+    assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_AND_V2);
   }
 
   /**
    * R10, P1-06 AC13: spring.flyway.url·user·password 가 다른 SQLite 파일을 가리켜도 Flyway 는 검사한 주 풀로
-   * 마이그레이션한다. 새 저장소에 V1 이 적용되고, Flyway 의 DataSource 는 주 DataSource 이며, 웹 서버가 뜬다. 그 URL 의 파일은 생기지
-   * 않는다.
+   * 마이그레이션한다. 새 저장소에 V1 과 V2 가 적용되고, Flyway 의 DataSource 는 주 DataSource 이며, 웹 서버가 뜬다. 그 URL 의 파일은
+   * 생기지 않는다.
    */
   @Test
   void flywayConnectionKeysPointingElsewhereStillMigrateThroughTheCheckedMainPool()
@@ -186,8 +190,8 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
           .as("Flyway 는 주 풀로 마이그레이션한다")
           .isSameAs(main);
       assertThat(flywayHistory(context.getBean(JdbcClient.class)))
-          .as("검사한 저장소(%s)에 V1 이 적용된다", dataDir)
-          .containsExactly(Map.of("version", "1", "success", 1L));
+          .as("검사한 저장소(%s)에 V1 과 V2 가 적용된다", dataDir)
+          .containsExactlyElementsOf(V1_AND_V2);
       int serverPort = ((WebServerApplicationContext) context).getWebServer().getPort();
       HttpResponse<String> health = IntegrationHttp.get(serverPort, "/actuator/health");
       assertThat(health.statusCode()).as("body=%s", health.body()).isEqualTo(200);

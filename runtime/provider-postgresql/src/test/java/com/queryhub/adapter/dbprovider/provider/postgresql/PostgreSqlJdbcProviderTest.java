@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.entry;
 
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
+import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -13,16 +14,27 @@ import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Properties;
+import java.util.Set;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.jdbc.SslMode;
 
 /** P1-07 AC17: PostgreSQL Provider 의 URL, 고정 속성, 옵션 허용 목록, 오류 분류. 네트워크는 닫힌 로컬 포트만 쓴다. */
 class PostgreSqlJdbcProviderTest {
@@ -254,5 +266,170 @@ class PostgreSqlJdbcProviderTest {
             provider.classify(
                 new SQLException("timed out", "08001", new java.net.SocketTimeoutException())))
         .isEqualTo(ConnectionFailureKind.TIMEOUT);
+  }
+
+  /**
+   * P1-08b AC9 (a): TLS 모드 순서는 sslmode, disable 부터 verify-full 까지, 기본값 prefer. 허용 값은 같은 목록에서 나온다.
+   */
+  @Test
+  void tlsModeOrderIsSslmodeFromDisableToVerifyFullWithDefaultPrefer() {
+    TlsModeOrder order = provider.tlsModeOrder().orElseThrow();
+
+    assertThat(order.optionName()).isEqualTo("sslmode");
+    assertThat(order.values())
+        .containsExactly("disable", "allow", "prefer", "require", "verify-ca", "verify-full");
+    assertThat(order.defaultValue()).isEqualTo("prefer");
+    assertThat(Set.copyOf(order.values())).isEqualTo(provider.allowedOptions().get("sslmode"));
+    assertThat(PostgreSqlJdbcProvider.SSL_MODES)
+        .isSameAs(
+            provider.allowedOptions().get(PostgreSqlJdbcProvider.TLS_MODE_ORDER.optionName()));
+    // 공통 코드의 생성자 검사를 통과하고, 포트는 같은 순서를 준다.
+    assertThat(new JdbcDatabaseProvider(provider).tlsModeOrder()).contains(order);
+  }
+
+  /**
+   * P1-08b AC9 (a) 드라이버 고정 (pgjdbc 42.7.14): 옵션 없는 설정에서 공통 코드가 만든 속성으로 {@code SslMode.of} 는 PREFER
+   * (순서의 기본값)이고, 목록의 값은 같은 이름의 드라이버 모드가 되며 그 순번(ordinal)은 목록 순서대로 커진다. 드라이버의 모드는 목록과 정확히 같다.
+   */
+  @Test
+  void theOrderIsPinnedToTheDriverSslModeAndItsDefault() throws Exception {
+    TlsModeOrder order = provider.tlsModeOrder().orElseThrow();
+
+    Captured none = capture(onPort(closedLocalPort(), Map.of()));
+    assertThat(none.properties()).doesNotContainKeys("ssl", "sslmode");
+    assertThat(SslMode.of(none.properties())).isEqualTo(SslMode.PREFER);
+    assertThat(SslMode.of(none.properties()).value).isEqualTo(order.defaultValue());
+
+    int previous = -1;
+    for (String value : order.values()) {
+      Captured given = capture(onPort(closedLocalPort(), Map.of("sslmode", value)));
+      SslMode mode = SslMode.of(given.properties());
+      assertThat(mode.value).as(value).isEqualTo(value);
+      assertThat(mode.ordinal()).as(value).isGreaterThan(previous);
+      previous = mode.ordinal();
+    }
+    assertThat(Arrays.stream(SslMode.values()).map(mode -> mode.value))
+        .containsExactlyElementsOf(order.values());
+  }
+
+  /**
+   * P1-08b AC6 (포트): checkSettings 는 접속하지 않고 허용 값이 아닌 sslmode(PREFER 등)와 목록 밖의 옵션을 옵션 이름만 밝혀 거부한다.
+   */
+  @Test
+  void checkSettingsRefusesOtherValuesByOptionNameWithoutConnecting() {
+    JdbcDatabaseProvider port = new JdbcDatabaseProvider(provider);
+    port.checkSettings(settings("db", Map.of()));
+    for (String value : provider.tlsModeOrder().orElseThrow().values()) {
+      port.checkSettings(settings("db", Map.of("sslmode", value)));
+    }
+    for (Map<String, String> refused :
+        List.of(
+            Map.of("sslmode", "PREFER"),
+            Map.of("sslmode", "verify_full"),
+            Map.of("sslMode", "require"),
+            Map.of("ssl", "true"))) {
+      String name = refused.keySet().iterator().next();
+      assertThatThrownBy(() -> port.checkSettings(settings("db", refused)))
+          .isInstanceOfSatisfying(
+              InvalidConnectionSettingsException.class,
+              failure -> {
+                assertThat(failure.rejectedOption()).isEqualTo(name);
+                assertThat(failure.getMessage())
+                    .isEqualTo(ConnectionFailureKind.OPTION_REJECTED.message(name));
+              });
+    }
+  }
+
+  /** 공통 코드(JdbcDatabaseProvider, ConnectionProperties)가 드라이버에 주는 URL 과 속성. */
+  private record Captured(String url, Properties properties) {}
+
+  /** connect 가 받은 URL 과 속성의 사본을 남기고 접속하지 않는 Driver. */
+  private static final class CapturingDriver implements Driver {
+    private volatile Captured captured;
+
+    @Override
+    public Connection connect(String url, Properties info) throws SQLException {
+      Properties copy = new Properties();
+      copy.putAll(info);
+      captured = new Captured(url, copy);
+      throw new SQLException("captured, not connected", "08001");
+    }
+
+    @Override
+    public boolean acceptsURL(String url) {
+      return true;
+    }
+
+    @Override
+    public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+      return new DriverPropertyInfo[0];
+    }
+
+    @Override
+    public int getMajorVersion() {
+      return 1;
+    }
+
+    @Override
+    public int getMinorVersion() {
+      return 0;
+    }
+
+    @Override
+    public boolean jdbcCompliant() {
+      return false;
+    }
+
+    @Override
+    public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+      throw new SQLFeatureNotSupportedException();
+    }
+  }
+
+  /** 이 Provider 그대로, 드라이버만 CapturingDriver 로 바꾼 SPI 로 접속 테스트를 돌려 드라이버가 받을 값을 잡는다. */
+  private Captured capture(ConnectionSettings settings) {
+    CapturingDriver capturing = new CapturingDriver();
+    JdbcProviderSpi spi =
+        new JdbcProviderSpi() {
+          @Override
+          public DatabaseType type() {
+            return provider.type();
+          }
+
+          @Override
+          public Driver driver() {
+            return capturing;
+          }
+
+          @Override
+          public String jdbcUrl(ConnectionSettings given) {
+            return provider.jdbcUrl(given);
+          }
+
+          @Override
+          public Map<String, String> fixedProperties(ConnectionSettings given) {
+            return provider.fixedProperties(given);
+          }
+
+          @Override
+          public Map<String, Set<String>> allowedOptions() {
+            return provider.allowedOptions();
+          }
+
+          @Override
+          public Optional<TlsModeOrder> tlsModeOrder() {
+            return provider.tlsModeOrder();
+          }
+
+          @Override
+          public String validationQuery() {
+            return provider.validationQuery();
+          }
+        };
+    ConnectionTestResult result =
+        new JdbcDatabaseProvider(spi).testConnection(settings, password());
+    assertThat(result.succeeded()).isFalse();
+    assertThat(capturing.captured).as("드라이버의 connect 가 불렸다").isNotNull();
+    return capturing.captured;
   }
 }

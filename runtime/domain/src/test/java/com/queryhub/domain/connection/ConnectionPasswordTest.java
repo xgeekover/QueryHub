@@ -89,6 +89,33 @@ class ConnectionPasswordTest {
         .isFalse();
   }
 
+  /** P1-08b F2, AC13: 짝이 맞지 않는 서로게이트는 UTF-8 로 바꿀 수 없으므로 받지 않는다. */
+  @Test
+  void refusesUnpairedSurrogatesWithoutEchoingTheValue() {
+    for (String value :
+        List.of("Pa55\uDC00", "Pa55\uD800", "\uDC00\uD800Pa55", "Pa\uD83D55", "\uDE00", "\uD83D")) {
+      char[] input = value.toCharArray();
+      assertThatThrownBy(() -> ConnectionPassword.of(input))
+          .as("%s", value.length())
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("비밀번호에 짝이 맞지 않는 서로게이트 문자가 있다.")
+          .hasMessageNotContaining("Pa55");
+      assertThat(input).as("받은 배열은 바꾸지 않는다").containsExactly(value.toCharArray());
+    }
+  }
+
+  @Test
+  void acceptsSurrogatePairsAnywhere() {
+    for (String value :
+        List.of("\uD83D\uDE00", "Pa55-\uD83D\uDE00", "\uD83D\uDE00Pa55\uD83D\uDE00")) {
+      assertThat(new String(ConnectionPassword.of(value.toCharArray()).copyChars()))
+          .isEqualTo(value);
+    }
+    // 최대 길이는 char 수로 센다: 서로게이트 쌍 512 개 = 1024 자
+    assertThat(ConnectionPassword.of("\uD83D\uDE00".repeat(512).toCharArray()).isDestroyed())
+        .isFalse();
+  }
+
   @Test
   void equalityIsIdentityNotContent() {
     ConnectionPassword first = ConnectionPassword.of(SECRET.toCharArray());

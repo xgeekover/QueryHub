@@ -9,6 +9,7 @@ import com.queryhub.application.secret.SecretCipherException.Reason;
 import com.queryhub.application.secret.SecretContext;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -79,25 +80,132 @@ class AesGcmSecretCipherTest {
     assertReason(() -> cipher.encrypt("가".repeat(1366), CONTEXT), Reason.PLAINTEXT_TOO_LONG);
   }
 
+  /** P1-08b AC13 (P104-R1): 짝이 맞지 않는 서로게이트는 두 경로 모두 INVALID_PLAINTEXT 이다. */
+  @ParameterizedTest
+  @ValueSource(strings = {"pw\uDC00", "pw\uD800", "\uDC00\uD800pw", "p\uD83Dw", "\uDE00"})
+  void refusesPlaintextThatIsNotValidUnicodeOnBothPaths(String plaintext) {
+    SecretCipherException fromString =
+        catchThrowableOfType(SecretCipherException.class, () -> cipher.encrypt(plaintext, CONTEXT));
+    char[] chars = plaintext.toCharArray();
+    SecretCipherException fromChars =
+        catchThrowableOfType(SecretCipherException.class, () -> cipher.encrypt(chars, CONTEXT));
+
+    for (SecretCipherException e : List.of(fromString, fromChars)) {
+      assertThat(e).as("SecretCipherException 이어야 한다").isNotNull();
+      assertThat(e.reason()).isEqualTo(Reason.INVALID_PLAINTEXT);
+      assertThat(e.getMessage()).isEqualTo(Reason.INVALID_PLAINTEXT.message()).doesNotContain("pw");
+      assertThat(e.getCause()).isNull();
+    }
+    assertThat(chars).as("호출한 쪽의 배열은 바꾸지 않는다").containsExactly(plaintext.toCharArray());
+  }
+
   @Test
-  void refusesPlaintextThatIsNotValidUnicode() {
-    assertThatThrownBy(() -> cipher.encrypt("pw\uDC00", CONTEXT))
-        .isInstanceOf(IllegalArgumentException.class)
-        .message()
-        .doesNotContain("pw");
+  void aValidSurrogatePairIsAcceptedOnBothPaths() {
+    String emoji = "pw-\uD83D\uDE00";
+
+    assertThat(cipher.decrypt(cipher.encrypt(emoji, CONTEXT), CONTEXT)).isEqualTo(emoji);
+    assertThat(cipher.decryptChars(cipher.encrypt(emoji.toCharArray(), CONTEXT), CONTEXT))
+        .containsExactly(emoji.toCharArray());
   }
 
   @Test
   void knownAnswer() {
-    AesGcmSecretCipher fixed =
-        new AesGcmSecretCipher(
-            TestKeys.kat(),
-            List.of(),
-            nonce -> System.arraycopy(HexFormat.of().parseHex(KAT_NONCE_HEX), 0, nonce, 0, 12));
+    AesGcmSecretCipher fixed = fixedNonceCipher();
 
     assertThat(fixed.encrypt(KAT_PLAINTEXT, CONTEXT)).isEqualTo(KAT_STORED);
     assertThat(cipher.decrypt(KAT_STORED, CONTEXT)).isEqualTo(KAT_PLAINTEXT);
     assertThat(fixed.currentKid()).isEqualTo(TestKeys.KAT_KID);
+  }
+
+  /** P1-08b AC13: 같은 nonce 면 char[] 경로와 String 경로가 같은 저장 값을 만든다. 고정 벡터는 그대로다. */
+  @Test
+  void charArrayPathGivesTheKnownAnswerToo() {
+    AesGcmSecretCipher fixed = fixedNonceCipher();
+    char[] plaintext = KAT_PLAINTEXT.toCharArray();
+
+    assertThat(fixed.encrypt(plaintext, CONTEXT)).isEqualTo(KAT_STORED);
+    assertThat(plaintext).as("호출한 쪽의 배열은 바꾸지 않는다").containsExactly(KAT_PLAINTEXT.toCharArray());
+    assertThat(cipher.decryptChars(KAT_STORED, CONTEXT))
+        .containsExactly(KAT_PLAINTEXT.toCharArray());
+    for (String text :
+        List.of("", "plain-ascii-Password!1", "한글 비밀번호 \uD83D\uDE00 ü", "가".repeat(1365) + "a")) {
+      assertThat(fixed.encrypt(text.toCharArray(), CONTEXT))
+          .as("길이 %d", text.length())
+          .isEqualTo(fixed.encrypt(text, CONTEXT));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"plain-ascii-Password!1", "한글 비밀번호 😀 ü", ""})
+  void charArrayPathsRoundTripAndMixWithTheStringPaths(String plaintext) {
+    String fromChars = cipher.encrypt(plaintext.toCharArray(), CONTEXT);
+    String fromString = cipher.encrypt(plaintext, CONTEXT);
+
+    assertStoredShape(fromChars);
+    assertThat(cipher.decryptChars(fromChars, CONTEXT)).containsExactly(plaintext.toCharArray());
+    assertThat(cipher.decrypt(fromChars, CONTEXT)).isEqualTo(plaintext);
+    assertThat(cipher.decryptChars(fromString, CONTEXT)).containsExactly(plaintext.toCharArray());
+  }
+
+  @Test
+  void decryptCharsReturnsAFreshArrayEveryTime() {
+    String stored = cipher.encrypt("fresh-array", CONTEXT);
+    char[] first = cipher.decryptChars(stored, CONTEXT);
+    Arrays.fill(first, '\0');
+
+    char[] second = cipher.decryptChars(stored, CONTEXT);
+
+    assertThat(second).isNotSameAs(first).containsExactly("fresh-array".toCharArray());
+  }
+
+  @Test
+  void charArrayPathRefusesPlaintextLongerThan4096Utf8Bytes() {
+    assertReason(
+        () -> cipher.encrypt("a".repeat(4097).toCharArray(), CONTEXT), Reason.PLAINTEXT_TOO_LONG);
+    assertReason(
+        () -> cipher.encrypt("가".repeat(1366).toCharArray(), CONTEXT), Reason.PLAINTEXT_TOO_LONG);
+    String longest = cipher.encrypt("가".repeat(1365).concat("a").toCharArray(), CONTEXT);
+    assertThat(cipher.decryptChars(longest, CONTEXT)).hasSize(1366);
+  }
+
+  /** P1-08b AC13: decryptChars 도 문맥, 키 ID, 형식을 decrypt 와 똑같이 확인한다. */
+  @Test
+  void decryptCharsRefusesLikeDecrypt() {
+    String stored = cipher.encrypt("pw".toCharArray(), CONTEXT);
+
+    assertReason(
+        () -> cipher.decryptChars(stored, SecretContext.databaseConnectionPassword("conn-43")),
+        Reason.AUTHENTICATION_FAILED);
+    assertReason(
+        () -> cipher.decryptChars(stored, new SecretContext("other.purpose", "conn-42")),
+        Reason.AUTHENTICATION_FAILED);
+    assertReason(
+        () -> new AesGcmSecretCipher(TestKeys.other(), List.of()).decryptChars(stored, CONTEXT),
+        Reason.UNKNOWN_KEY);
+    assertReason(() -> cipher.decryptChars("not-a-secret", CONTEXT), Reason.MALFORMED);
+    assertReason(() -> cipher.decryptChars(null, CONTEXT), Reason.MALFORMED);
+    assertReason(
+        () -> cipher.decryptChars("qh2" + KAT_STORED.substring(3), CONTEXT),
+        Reason.UNSUPPORTED_VERSION);
+  }
+
+  /** P1-08b F7: null 인자는 NullPointerException 이다 (SecretCipher Javadoc). */
+  @Test
+  void nullArgumentsAreNullPointerExceptions() {
+    String stored = cipher.encrypt("pw", CONTEXT);
+
+    assertThatThrownBy(() -> cipher.encrypt((String) null, CONTEXT))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> cipher.encrypt((char[]) null, CONTEXT))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> cipher.encrypt("pw", null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> cipher.encrypt("pw".toCharArray(), null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> cipher.decrypt(stored, null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> cipher.decryptChars(stored, null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> cipher.reencrypt(stored, null))
+        .isInstanceOf(NullPointerException.class);
   }
 
   @Test
@@ -303,6 +411,20 @@ class AesGcmSecretCipherTest {
             .toString());
     texts.add(
         catchThrowableOfType(
+                SecretCipherException.class,
+                () -> ring.decryptChars(stored, SecretContext.databaseConnectionPassword("x")))
+            .toString());
+    texts.add(
+        catchThrowableOfType(
+                SecretCipherException.class,
+                () -> ring.encrypt((plaintext + "\uDC00").toCharArray(), CONTEXT))
+            .toString());
+    texts.add(
+        catchThrowableOfType(
+                SecretCipherException.class, () -> ring.encrypt(plaintext + "\uD800", CONTEXT))
+            .toString());
+    texts.add(
+        catchThrowableOfType(
                 IllegalArgumentException.class,
                 () -> new AesGcmSecretCipher(TestKeys.kat(), List.of(TestKeys.kat())))
             .getMessage());
@@ -349,6 +471,13 @@ class AesGcmSecretCipherTest {
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  private static AesGcmSecretCipher fixedNonceCipher() {
+    return new AesGcmSecretCipher(
+        TestKeys.kat(),
+        List.of(),
+        nonce -> System.arraycopy(HexFormat.of().parseHex(KAT_NONCE_HEX), 0, nonce, 0, 12));
   }
 
   private Reason refusedReason(String stored, Set<Reason> allowed) {

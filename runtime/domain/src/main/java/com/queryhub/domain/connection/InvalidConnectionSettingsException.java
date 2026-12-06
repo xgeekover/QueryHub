@@ -45,7 +45,8 @@ public final class InvalidConnectionSettingsException extends QueryHubException 
   }
 
   /**
-   * 규칙을 어긴 필드 이름 (type, host, port, databaseName, username, connectTimeout, maxPoolSize, options).
+   * 규칙을 어긴 필드 이름 (name, type, host, port, databaseName, username, connectTimeout, maxPoolSize,
+   * options). name 은 {@link ConnectionName} 이 접속 이름을 거부할 때 쓴다 (P1-08b).
    */
   public String field() {
     return field;

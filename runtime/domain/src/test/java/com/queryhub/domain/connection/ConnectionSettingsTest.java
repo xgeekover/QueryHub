@@ -242,6 +242,48 @@ class ConnectionSettingsTest {
     assertField(() -> withOption("sslmode", null), "options");
   }
 
+  @Test
+  void refusesUnpairedSurrogatesInUsernamesAndOptionValuesWithoutEchoingTheValue() {
+    // 홀로 남은 서로게이트는 UTF-8 로 바꿀 수 없어 저장소와 비밀번호 문맥(AAD)에서 값이 달라진다 (P1-08b).
+    for (String username : new String[] {"u\uD800", "\uDC00u", "a\uD83Db", "\uDE00\uD83D"}) {
+      assertThatThrownBy(
+              () ->
+                  new ConnectionSettings(
+                      DatabaseType.MARIADB, "db", 1, "a", username, TIMEOUT, 1, null))
+          .isInstanceOfSatisfying(
+              InvalidConnectionSettingsException.class,
+              failure -> {
+                assertThat(failure.field()).isEqualTo("username");
+                assertThat(failure.rejectedOption()).isNull();
+                assertThat(failure.getMessage())
+                    .isEqualTo("사용자 이름에 짝이 맞지 않는 서로게이트 문자가 있습니다.")
+                    .doesNotContain(username);
+              });
+    }
+    assertThatThrownBy(() -> withOption("sslmode", "s3cr3t\uDBFF"))
+        .isInstanceOfSatisfying(
+            InvalidConnectionSettingsException.class,
+            failure -> {
+              assertThat(failure.field()).isEqualTo("options");
+              assertThat(failure.getMessage()).doesNotContain("s3cr3t").contains("sslmode");
+            });
+    // 짝이 맞는 서로게이트(보충 평면 문자)는 받는다.
+    assertThat(
+            new ConnectionSettings(
+                    DatabaseType.MARIADB, "db", 1, "a", "u\uD83D\uDE00", TIMEOUT, 1, null)
+                .username())
+        .isEqualTo("u\uD83D\uDE00");
+    assertThat(withOption("sslmode", "v\uD83D\uDE00").options()).containsKey("sslmode");
+  }
+
+  @Test
+  void hostsAndDatabaseNamesAlreadyRefuseUnpairedSurrogates() {
+    assertField(() -> settings("db\uD800", 5432, "app"), "host");
+    assertField(() -> settings("[::1\uDC00]", 5432, "app"), "host");
+    assertField(() -> settings("db", 5432, "app\uD800"), "databaseName");
+    assertField(() -> settings("db", 5432, "\uDC00"), "databaseName");
+  }
+
   private static ConnectionSettings withOption(String name, String value) {
     Map<String, String> options = new HashMap<>();
     options.put(name, value);

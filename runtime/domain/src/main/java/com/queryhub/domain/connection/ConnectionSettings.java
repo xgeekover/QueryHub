@@ -18,10 +18,11 @@ import java.util.TreeMap;
  * @param host 호스트 이름, 점 표기 IPv4, IPv6 리터럴. IPv6 는 괄호를 붙여 받아도 되고 괄호 없이 저장된다
  * @param port 1-65535
  * @param databaseName 데이터베이스(또는 서비스) 이름. 글자, 숫자, _ $ - . 만
- * @param username 사용자 이름. 1-128 자, 제어 문자와 앞뒤 공백 없음
+ * @param username 사용자 이름. 1-128 자, 제어 문자와 앞뒤 공백, 짝이 맞지 않는 서로게이트 없음
  * @param connectTimeout 접속 제한 시간. {@link #MIN_CONNECT_TIMEOUT}-{@link #MAX_CONNECT_TIMEOUT}
  * @param maxPoolSize 풀의 최대 연결 수. 1-{@link #MAX_POOL_SIZE}
- * @param options 드라이버 옵션. 이름 형식만 여기서 검사하고, DB 별 허용 목록은 adapter-dbprovider 가 검사한다
+ * @param options 드라이버 옵션. 이름 형식과 값의 글자(제어 문자, 짝이 맞지 않는 서로게이트 없음)만 여기서 검사하고, DB 별 허용 목록은
+ *     adapter-dbprovider 가 검사한다
  */
 public record ConnectionSettings(
     DatabaseType type,
@@ -61,6 +62,9 @@ public record ConnectionSettings(
         || !username.strip().equals(username)
         || !ConnectionFieldRules.hasNoControlCharacters(username)) {
       throw invalid("username", "사용자 이름은 1-" + MAX_USERNAME_LENGTH + " 자이고 제어 문자나 앞뒤 공백이 없어야 합니다.");
+    }
+    if (!ConnectionFieldRules.hasNoUnpairedSurrogates(username)) {
+      throw invalid("username", "사용자 이름에 짝이 맞지 않는 서로게이트 문자가 있습니다.");
     }
     if (connectTimeout == null
         || connectTimeout.compareTo(MIN_CONNECT_TIMEOUT) < 0
@@ -151,6 +155,9 @@ public record ConnectionSettings(
         throw invalid(
             "options",
             "접속 옵션 값은 " + MAX_OPTION_VALUE_LENGTH + " 자 이하이고 제어 문자가 없어야 합니다 (옵션 " + name + ").");
+      }
+      if (!ConnectionFieldRules.hasNoUnpairedSurrogates(value)) {
+        throw invalid("options", "접속 옵션 값에 짝이 맞지 않는 서로게이트 문자가 있습니다 (옵션 " + name + ").");
       }
       sorted.put(name, value);
     }

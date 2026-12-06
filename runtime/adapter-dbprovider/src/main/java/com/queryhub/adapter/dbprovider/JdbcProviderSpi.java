@@ -3,9 +3,11 @@ package com.queryhub.adapter.dbprovider;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.sql.Driver;
 import java.sql.SQLException;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -45,6 +47,16 @@ public interface JdbcProviderSpi {
    * 던진다 (값을 검사하지 않는 옵션은 둘 수 없다).
    */
   Map<String, Set<String>> allowedOptions();
+
+  /**
+   * TLS 모드 옵션의 순서 (P1-08b F11): 옵션 이름, 허용 값을 가장 약한 것부터 가장 강한 것 순서로, 옵션이 없을 때 드라이버가 쓰는 값. 비밀번호 없이 접속
+   * 정보를 고칠 때 TLS 모드가 약해졌는지를 application 이 이 순서로 비교한다.
+   *
+   * <p>기본 구현이 없다: 모든 Provider 가 정해야 한다. 빈 값은 이 Provider 에 TLS 모드 옵션이 없다는 뜻이다. 값이 있으면 그 값 목록이 {@link
+   * #allowedOptions()} 의 그 옵션 값 집합과 정확히 같아야 한다 (한 목록에서 둘을 만든다). 다르면 {@link JdbcDatabaseProvider} 의
+   * 생성자가 {@link IllegalStateException} 을 던진다.
+   */
+  Optional<TlsModeOrder> tlsModeOrder();
 
   /** 접속 테스트의 확인 쿼리 (예: SELECT 1). */
   String validationQuery();

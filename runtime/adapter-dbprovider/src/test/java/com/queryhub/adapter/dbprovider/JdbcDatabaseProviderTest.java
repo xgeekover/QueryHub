@@ -11,14 +11,19 @@ import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -384,6 +389,194 @@ class JdbcDatabaseProviderTest {
             DatabaseType.MARIADB, "db", 3306, "app", "u", Duration.ofSeconds(2), 1, Map.of());
     assertThatThrownBy(() -> provider.testConnection(mariadb, password()))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  // --- P1-08b AC9 (c): TLS 모드 순서와 허용 목록의 일치 (생성자 검사) ---
+
+  private static FakeProviderSpi withOrder(
+      Map<String, Set<String>> allowed, Supplier<Optional<TlsModeOrder>> order) {
+    return new FakeProviderSpi(new FakeDriver(), DatabaseType.POSTGRESQL, allowed, order);
+  }
+
+  private static Supplier<Optional<TlsModeOrder>> order(
+      String option, List<String> values, String defaultValue) {
+    return () -> Optional.of(new TlsModeOrder(option, values, defaultValue));
+  }
+
+  /** 순서가 허용 값과 다른 Provider 는 만들 수 없다: 빠진 값, 더한 값, 대소문자만 다른 값, 다른 옵션 이름. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "missing an allowed value | sslMode | disable,require             | disable",
+        "an extra value           | sslMode | disable,require,verify-full,verify-ca | disable",
+        "a value in another case  | sslMode | disable,REQUIRE,verify-full | disable",
+        "another option name      | sslmode | disable,require,verify-full | disable",
+        "an option not allowed    | tlsMode | disable,require,verify-full | disable"
+      })
+  void anOrderThatDiffersFromTheAllowedValuesIsAProviderBug(
+      String why, String option, String values, String defaultValue) {
+    FakeProviderSpi spi =
+        withOrder(
+            Map.of("sslMode", FakeProviderSpi.SSL_MODES),
+            order(option, List.of(values.split(",")), defaultValue));
+
+    assertThatThrownBy(() -> new JdbcDatabaseProvider(spi))
+        .as(why)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Provider 의 TLS 모드 순서가 그 옵션의 허용 값과 다르다 (POSTGRESQL).");
+    assertThat(spi.driver.connects).hasValue(0);
+  }
+
+  /**
+   * 기본값이 목록 밖인 순서는 TlsModeOrder 가 거부한다. Provider 가 그런 순서를 돌려주려 하면 생성자가 IllegalStateException 으로
+   * 멈춘다.
+   */
+  @Test
+  void anOrderWhoseDefaultIsOutsideTheListIsAProviderBug() {
+    FakeProviderSpi spi =
+        withOrder(
+            Map.of("sslMode", FakeProviderSpi.SSL_MODES),
+            order("sslMode", List.of("disable", "require", "verify-full"), "verify-ca"));
+
+    assertThatThrownBy(() -> new JdbcDatabaseProvider(spi))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Provider 의 TLS 모드 순서가 올바르지 않다 (POSTGRESQL).")
+        .hasCauseInstanceOf(IllegalArgumentException.class);
+    // 빈 목록과 겹치는 값도 같다.
+    for (Supplier<Optional<TlsModeOrder>> broken :
+        List.<Supplier<Optional<TlsModeOrder>>>of(
+            order("sslMode", List.of(), "disable"),
+            order("sslMode", List.of("disable", "require", "disable"), "disable"))) {
+      assertThatThrownBy(
+              () ->
+                  new JdbcDatabaseProvider(
+                      withOrder(Map.of("sslMode", FakeProviderSpi.SSL_MODES), broken)))
+          .isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  @Test
+  void anOrderOverAnOptionWithoutAValueSetOrANullOrderIsAProviderBug() {
+    Map<String, Set<String>> nullValues = new HashMap<>();
+    nullValues.put("sslMode", null);
+    for (Map<String, Set<String>> careless :
+        List.<Map<String, Set<String>>>of(Map.of("sslMode", Set.of()), nullValues, Map.of())) {
+      assertThatThrownBy(
+              () ->
+                  new JdbcDatabaseProvider(
+                      withOrder(careless, () -> Optional.of(FakeProviderSpi.TLS_MODE_ORDER))))
+          .isInstanceOf(IllegalStateException.class);
+    }
+    assertThatThrownBy(
+            () ->
+                new JdbcDatabaseProvider(
+                    withOrder(Map.of("sslMode", FakeProviderSpi.SSL_MODES), () -> null)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Provider 가 TLS 모드 순서를 정하지 않았다 (POSTGRESQL).");
+  }
+
+  /** 같은 값 집합이면 집합의 구현이나 목록 순서와 상관없이 받는다. 포트는 SPI 가 준 순서 그대로를 준다 (생성할 때 한 번 읽는다). */
+  @Test
+  void aMatchingOrderIsAcceptedAndReportedThroughThePort() {
+    FakeProviderSpi spi = new FakeProviderSpi(new FakeDriver());
+    JdbcDatabaseProvider provider = new JdbcDatabaseProvider(spi);
+    assertThat(provider.tlsModeOrder()).contains(FakeProviderSpi.TLS_MODE_ORDER);
+
+    TlsModeOrder strongestFirst =
+        new TlsModeOrder("sslMode", List.of("verify-full", "require", "disable"), "verify-full");
+    FakeProviderSpi other =
+        withOrder(
+            Map.of("sslMode", new LinkedHashSet<>(List.of("require", "disable", "verify-full"))),
+            () -> Optional.of(strongestFirst));
+    JdbcDatabaseProvider accepted = new JdbcDatabaseProvider(other);
+    assertThat(accepted.tlsModeOrder()).contains(strongestFirst);
+    assertThat(accepted.tlsModeOrder()).contains(strongestFirst);
+    assertThat(other.orderCalls).hasValue(1);
+    assertThat(other.driver.connects).hasValue(0);
+  }
+
+  /** 빈 순서(TLS 모드 옵션이 없는 Provider)는 허용 목록과 상관없이 받고, 포트도 빈 값을 준다. */
+  @Test
+  void anEmptyOrderIsAcceptedAndThePortReportsEmpty() {
+    for (Map<String, Set<String>> allowed :
+        List.<Map<String, Set<String>>>of(
+            Map.of(),
+            Map.of("sslMode", FakeProviderSpi.SSL_MODES),
+            Map.of("tcpKeepAlive", Set.of("true")))) {
+      JdbcDatabaseProvider provider = new JdbcDatabaseProvider(withOrder(allowed, Optional::empty));
+      assertThat(provider.tlsModeOrder()).isEmpty();
+    }
+  }
+
+  // --- P1-08b F4, AC6 (포트): checkSettings ---
+
+  @Test
+  void checkSettingsAcceptsAllowedOptionsWithoutCallingTheDriver() {
+    FakeDriver driver = new FakeDriver();
+    JdbcDatabaseProvider provider = new JdbcDatabaseProvider(new FakeProviderSpi(driver));
+
+    provider.checkSettings(settings(Map.of()));
+    for (String value : FakeProviderSpi.TLS_MODE_ORDER.values()) {
+      provider.checkSettings(settings(Map.of("sslMode", value)));
+    }
+    assertThat(driver.connects).hasValue(0);
+  }
+
+  /** 허용 목록 밖의 옵션, 허용 값이 아닌 값(대소문자 변형 포함), 고정 속성이나 user, password 와 겹치는 이름은 옵션 이름만 밝혀 거부된다. */
+  @ParameterizedTest
+  @CsvSource({
+    "sslMode, REQUIRE",
+    "sslMode, Disable",
+    "sslMode, allow",
+    "sslMode, requir",
+    "socketFactory, evil.Factory",
+    "sslmode, require",
+    "connectTimeout, 1",
+    "ALLOWLOCALINFILE, true",
+    "password, x",
+    "User, x"
+  })
+  void checkSettingsRefusesByOptionNameOnlyAndNeverCallsTheDriver(String option, String value) {
+    FakeDriver driver = new FakeDriver();
+    JdbcDatabaseProvider provider = new JdbcDatabaseProvider(new FakeProviderSpi(driver));
+    String marked = "VALMARK-" + value;
+    for (String given : List.of(value, marked)) {
+      String logs;
+      try (LogCapture capture = new LogCapture()) {
+        assertThatThrownBy(() -> provider.checkSettings(settings(Map.of(option, given))))
+            .isInstanceOfSatisfying(
+                InvalidConnectionSettingsException.class,
+                refused -> {
+                  assertThat(refused.rejectedOption()).isEqualTo(option);
+                  assertThat(refused.field()).isEqualTo("options");
+                  assertThat(refused.getMessage())
+                      .isEqualTo(ConnectionFailureKind.OPTION_REJECTED.message(option));
+                  assertThat(refused.getCause()).isNull();
+                });
+        logs = capture.text();
+      }
+      assertThat(logs).doesNotContain("VALMARK");
+    }
+    assertThat(driver.connects).hasValue(0);
+  }
+
+  @Test
+  void checkSettingsRefusesAnotherTypeAndNullAndSurfacesProviderBugs() {
+    JdbcDatabaseProvider provider = new JdbcDatabaseProvider(new FakeProviderSpi(new FakeDriver()));
+    ConnectionSettings mariadb =
+        new ConnectionSettings(
+            DatabaseType.MARIADB, "db", 3306, "app", "u", Duration.ofSeconds(2), 1, Map.of());
+    assertThatThrownBy(() -> provider.checkSettings(mariadb))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> provider.checkSettings(null)).isInstanceOf(NullPointerException.class);
+    // 값 집합이 빈 허용 옵션은 옵션을 주지 않아도 IllegalStateException 이다 (설정 거부로 숨기지 않는다).
+    JdbcDatabaseProvider careless =
+        new JdbcDatabaseProvider(
+            new FakeProviderSpi(
+                new FakeDriver(), DatabaseType.POSTGRESQL, Map.of("sslMode", Set.of())));
+    assertThatThrownBy(() -> careless.checkSettings(settings(Map.of())))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   static List<Thread> liveTestThreads() {

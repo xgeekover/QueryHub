@@ -5,11 +5,14 @@ import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.JdbcUrls;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.sql.Driver;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -38,16 +41,30 @@ import java.util.Set;
  * <p>비밀번호는 언제나 속성으로 가므로 pgjdbc 는 .pgpass 를 읽지 않는다. {@code service}(pg_service.conf) 를 포함해 TLS
  * 모드({@code sslmode}) 밖의 옵션은 이름을 밝혀 거부된다. {@code sslmode} 의 값은 {@link #SSL_MODES} 중 하나와 정확히 같아야 한다
  * (pgjdbc 는 대소문자를 무시하지만 여기서는 구분한다).
+ *
+ * <p>TLS 모드 순서 ({@link #TLS_MODE_ORDER}, P1-08b F11): disable, allow, prefer, require, verify-ca,
+ * verify-full 이 약한 것부터 강한 것 순서이고, 옵션이 없을 때 pgjdbc 는 prefer 를 쓴다 ({@code SslMode.of}: {@code ssl}
+ * 속성이 없으면 PREFER, {@code ssl} 은 허용 옵션도 고정 속성도 아니다). 허용 값 {@link #SSL_MODES} 는 이 목록에서 만든다.
  */
 public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
 
   static final String URL_PREFIX = "jdbc:postgresql:";
 
-  /** pgjdbc 42.7.14 SslMode 의 값 (소문자 그대로). */
-  static final Set<String> SSL_MODES =
-      Set.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full");
+  /**
+   * pgjdbc 42.7.14 SslMode 의 값 (소문자 그대로), 약한 것부터 강한 것 순서. 기본값은 옵션이 없을 때 pgjdbc 가 쓰는 prefer. 허용 값의
+   * 유일한 출처다.
+   */
+  static final TlsModeOrder TLS_MODE_ORDER =
+      new TlsModeOrder(
+          "sslmode",
+          List.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full"),
+          "prefer");
 
-  static final Map<String, Set<String>> ALLOWED_OPTIONS = Map.of("sslmode", SSL_MODES);
+  /** sslmode 의 허용 값: {@link #TLS_MODE_ORDER} 의 값 목록 그대로. */
+  static final Set<String> SSL_MODES = Set.copyOf(TLS_MODE_ORDER.values());
+
+  static final Map<String, Set<String>> ALLOWED_OPTIONS =
+      Map.of(TLS_MODE_ORDER.optionName(), SSL_MODES);
 
   /** loginTimeout 이 공통 제한 시간보다 늦게 오도록 더하는 시간 (여유 위에 1 초). */
   static final Duration LOGIN_TIMEOUT_MARGIN =
@@ -86,6 +103,11 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
   @Override
   public Map<String, Set<String>> allowedOptions() {
     return ALLOWED_OPTIONS;
+  }
+
+  @Override
+  public Optional<TlsModeOrder> tlsModeOrder() {
+    return Optional.of(TLS_MODE_ORDER);
   }
 
   @Override

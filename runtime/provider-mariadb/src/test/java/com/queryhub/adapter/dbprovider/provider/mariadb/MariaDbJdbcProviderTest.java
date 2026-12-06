@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.entry;
 
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
+import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -13,19 +14,32 @@ import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLInvalidAuthorizationSpecException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLSyntaxErrorException;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Properties;
+import java.util.Set;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mariadb.jdbc.Configuration;
+import org.mariadb.jdbc.export.SslMode;
 
 /** P1-07 AC17: MariaDB Provider 의 URL, 고정 속성, 옵션 허용 목록, 오류 분류. 네트워크는 닫힌 로컬 포트만 쓴다. */
 class MariaDbJdbcProviderTest {
@@ -246,5 +260,172 @@ class MariaDbJdbcProviderTest {
                 new SQLInvalidAuthorizationSpecException("Access denied", "28000", 1045)))
         .isEqualTo(ConnectionFailureKind.AUTHENTICATION_FAILED);
     assertThat(provider.classify(null)).isEqualTo(ConnectionFailureKind.CONNECTION_FAILED);
+  }
+
+  /**
+   * P1-08b AC9 (b): TLS 모드 순서는 sslMode, disable, trust, verify-ca, verify-full, 기본값 disable. allow
+   * 는 없다.
+   */
+  @Test
+  void tlsModeOrderIsSslModeFromDisableToVerifyFullWithDefaultDisable() {
+    TlsModeOrder order = provider.tlsModeOrder().orElseThrow();
+
+    assertThat(order.optionName()).isEqualTo("sslMode");
+    assertThat(order.values()).containsExactly("disable", "trust", "verify-ca", "verify-full");
+    assertThat(order.values()).doesNotContain("allow");
+    assertThat(order.defaultValue()).isEqualTo("disable");
+    assertThat(Set.copyOf(order.values())).isEqualTo(provider.allowedOptions().get("sslMode"));
+    assertThat(provider.allowedOptions().get("sslMode")).doesNotContain("allow");
+    assertThat(MariaDbJdbcProvider.SSL_MODES)
+        .isSameAs(provider.allowedOptions().get(MariaDbJdbcProvider.TLS_MODE_ORDER.optionName()));
+    assertThat(new JdbcDatabaseProvider(provider).tlsModeOrder()).contains(order);
+  }
+
+  /**
+   * P1-08b AC9 (b) 드라이버 고정 (Connector/J 3.5.11): 공통 코드가 드라이버에 주는 URL 과 속성을 드라이버 자신의 설정 해석기({@code
+   * Configuration.parse})로 읽으면, 옵션이 없을 때 DISABLE (순서의 기본값)이고 목록의 값은 같은 이름의 드라이버 모드가 된다. 드라이버의 ALLOW
+   * 는 일부러 목록에 없다.
+   */
+  @Test
+  void theOrderIsPinnedToTheDriverConfigurationParser() throws Exception {
+    TlsModeOrder order = provider.tlsModeOrder().orElseThrow();
+
+    Captured none = capture(onPort(closedLocalPort(), Map.of()));
+    assertThat(Configuration.parse(none.url(), none.properties()).sslMode())
+        .isEqualTo(SslMode.DISABLE);
+    assertThat(order.defaultValue()).isEqualTo(driverName(SslMode.DISABLE));
+
+    for (String value : order.values()) {
+      Captured given = capture(onPort(closedLocalPort(), Map.of("sslMode", value)));
+      SslMode mode = Configuration.parse(given.url(), given.properties()).sslMode();
+      assertThat(driverName(mode)).as(value).isEqualTo(value);
+    }
+    assertThat(Arrays.stream(SslMode.values()).map(MariaDbJdbcProviderTest::driverName))
+        .containsExactlyInAnyOrder("disable", "trust", "verify-ca", "verify-full", "allow");
+  }
+
+  /** 드라이버 모드 이름의 소문자, _ 를 - 로 (VERIFY_CA → verify-ca). */
+  private static String driverName(SslMode mode) {
+    return mode.name().toLowerCase(Locale.ROOT).replace('_', '-');
+  }
+
+  /** P1-08b AC6 (포트): checkSettings 는 접속하지 않고 allow 와 별칭, 대소문자 변형, 목록 밖의 옵션을 옵션 이름만 밝혀 거부한다. */
+  @Test
+  void checkSettingsRefusesAllowAndAliasesByOptionNameWithoutConnecting() {
+    JdbcDatabaseProvider port = new JdbcDatabaseProvider(provider);
+    port.checkSettings(settings("db", Map.of()));
+    for (String value : provider.tlsModeOrder().orElseThrow().values()) {
+      port.checkSettings(settings("db", Map.of("sslMode", value)));
+    }
+    for (Map<String, String> refused :
+        List.of(
+            Map.of("sslMode", "allow"),
+            Map.of("sslMode", "VERIFY_IDENTITY"),
+            Map.of("sslMode", "Trust"),
+            Map.of("sslmode", "trust"),
+            Map.of("credentialType", "ENV"))) {
+      String name = refused.keySet().iterator().next();
+      assertThatThrownBy(() -> port.checkSettings(settings("db", refused)))
+          .isInstanceOfSatisfying(
+              InvalidConnectionSettingsException.class,
+              failure -> {
+                assertThat(failure.rejectedOption()).isEqualTo(name);
+                assertThat(failure.getMessage())
+                    .isEqualTo(ConnectionFailureKind.OPTION_REJECTED.message(name));
+              });
+    }
+  }
+
+  /** 공통 코드(JdbcDatabaseProvider, ConnectionProperties)가 드라이버에 주는 URL 과 속성. */
+  private record Captured(String url, Properties properties) {}
+
+  /** connect 가 받은 URL 과 속성의 사본을 남기고 접속하지 않는 Driver. */
+  private static final class CapturingDriver implements Driver {
+    private volatile Captured captured;
+
+    @Override
+    public Connection connect(String url, Properties info) throws SQLException {
+      Properties copy = new Properties();
+      copy.putAll(info);
+      captured = new Captured(url, copy);
+      throw new SQLException("captured, not connected", "08001");
+    }
+
+    @Override
+    public boolean acceptsURL(String url) {
+      return true;
+    }
+
+    @Override
+    public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+      return new DriverPropertyInfo[0];
+    }
+
+    @Override
+    public int getMajorVersion() {
+      return 1;
+    }
+
+    @Override
+    public int getMinorVersion() {
+      return 0;
+    }
+
+    @Override
+    public boolean jdbcCompliant() {
+      return false;
+    }
+
+    @Override
+    public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+      throw new SQLFeatureNotSupportedException();
+    }
+  }
+
+  /** 이 Provider 그대로, 드라이버만 CapturingDriver 로 바꾼 SPI 로 접속 테스트를 돌려 드라이버가 받을 값을 잡는다. */
+  private Captured capture(ConnectionSettings settings) {
+    CapturingDriver capturing = new CapturingDriver();
+    JdbcProviderSpi spi =
+        new JdbcProviderSpi() {
+          @Override
+          public DatabaseType type() {
+            return provider.type();
+          }
+
+          @Override
+          public Driver driver() {
+            return capturing;
+          }
+
+          @Override
+          public String jdbcUrl(ConnectionSettings given) {
+            return provider.jdbcUrl(given);
+          }
+
+          @Override
+          public Map<String, String> fixedProperties(ConnectionSettings given) {
+            return provider.fixedProperties(given);
+          }
+
+          @Override
+          public Map<String, Set<String>> allowedOptions() {
+            return provider.allowedOptions();
+          }
+
+          @Override
+          public Optional<TlsModeOrder> tlsModeOrder() {
+            return provider.tlsModeOrder();
+          }
+
+          @Override
+          public String validationQuery() {
+            return provider.validationQuery();
+          }
+        };
+    ConnectionTestResult result =
+        new JdbcDatabaseProvider(spi).testConnection(settings, password());
+    assertThat(result.succeeded()).isFalse();
+    assertThat(capturing.captured).as("드라이버의 connect 가 불렸다").isNotNull();
+    return capturing.captured;
   }
 }

@@ -40,7 +40,8 @@ jdbc:sqlite:<절대 경로>/queryhub.db?journal_mode=WAL&synchronous=FULL&foreig
 
 - 순서는 [ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md) 결정 10 이다. 데이터 디렉터리 설정과 규칙(Windows UNC 경로는 아무것도 만들기 전에 거부), 네트워크 파일 시스템, 잠금, 네이티브 디렉터리, DB 파일 머리글(빈 DB 옆에 데이터가 든 `-wal`·`-journal` 이 있으면 거부), **읽기 전용 연결**의 `quick_check`, PRAGMA 를 확인한 뒤 Flyway 가 마이그레이션(지금은 V1 `app_setting`)을 적용한다. 풀 연결마다 연 파일(`PRAGMA database_list`)이 검사한 `queryhub.db` 인지와 PRAGMA 를 Flyway 전과 뒤에 확인한다. `spring.flyway.enabled=false` 여도 앞의 검사와 풀 연결 확인은 돈다(단위 시험 `MetadataStartupFailureTest` 가 나쁜 저장소와 약해진 PRAGMA 로 확인한다). 거부할 때 파일을 바꾸지 않는 범위는 [DEPLOYMENT.md](DEPLOYMENT.md) 「권한과 거부」에 있다.
 - 실패는 모두 웹 서버가 포트를 열기 전에 일어나고(`spring.main.lazy-initialization=true` 여도 같다) 종료 코드는 1 이다. 메시지는 한국어로 설정 이름과 경로, 고치는 법을 말한다.
-- 새 데이터 디렉터리에서는 디렉터리(0700), `native/`(0700), `queryhub.db`(0600)를 만들고 V1 을 적용한다. 다음 시작은 같은 파일(같은 inode)을 다시 쓰고 마이그레이션을 다시 적용하지 않는다.
+- 새 데이터 디렉터리에서는 디렉터리(0700), `native/`(0700), `queryhub.db`(0600)를 만들고 V1 과 V2 를 적용한다(V2 는 P1-08b (커밋 전)의 `database_connection`·`database_connection_option`, [ERD.md](ERD.md)). V1 만 있는 저장소는 다음 시작에서 V2 만 적용하고 기존 행을 그대로 둔다(통합 시험). 다음 시작은 같은 파일(같은 inode)을 다시 쓰고 마이그레이션을 다시 적용하지 않는다.
+- 트랜잭션(P1-08b): 연결 정보의 읽기는 자동 커밋 문장 하나, 쓰기는 짧은 `BEGIN IMMEDIATE` 트랜잭션 하나다. 다른 쓰기가 잠금을 5 초(`busy_timeout`) 넘게 쥐면 쓰기는 `STORE_BUSY` 로 끝난다(측정 약 5.2–5.3 초). 열린 연결의 `setReadOnly(true)` 는 sqlite-jdbc 에서 `SQLException` 이라 읽기 전용 트랜잭션을 쓰지 않는다. sqlite-jdbc 3.53.4.0 은 BEGIN 이 실패해도 자동 커밋 표시를 되돌리지 않으므로 앱의 트랜잭션 관리자는 BEGIN 을 지키는 것 하나뿐이다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md) 결정 15, [ADR-028](ADR/ADR-028-connection-storage.md) 결정 5).
 - `GET /actuator/health` 는 저장소 상태(`db`)를 포함한다([API_SPECIFICATION.md](API_SPECIFICATION.md)).
 
 ### 네이티브 라이브러리 (구현됨, P1-06)
@@ -124,6 +125,18 @@ TLS 모드 옵션은 값도 허용 목록이다([ADR-027](ADR/ADR-027-database-p
 - MariaDB 의 `allow` 는 별칭이 아니다: Connector/J 3.5.11 에서 `allow` 는 `SslMode` 의 주 값(`ALLOW`)이므로 위 까닭에 들지 않고, 빼는 까닭은 아직 적지 않았다. 그래서 MariaDB 에는 기회적 TLS 모드가 없고 PostgreSQL 은 `allow`·`prefer` 를 받는다. 받을지는 연결 API 와 함께 정하는 열린 선택이다([BACKLOG.md](BACKLOG.md) P108A-R5, P1-08a 리뷰 1회차 R5).
 - Provider 가 값 집합 없이(또는 빈 집합으로) 옵션을 허용하면 공통 코드가 `IllegalStateException` 을 던진다(값을 검사하지 않는 옵션은 둘 수 없다).
 - `sslrootcert` 는 고정하지 않았다: 빈 값으로 고정하면 verify-ca·verify-full 이 그 경로를 열다가 실패한다. 두 모드는 런타임 사용자의 `~/.postgresql/root.crt` 를 읽는다(P107-6).
+
+#### TLS 모드의 순서 (구현됨, P1-08b (커밋 전))
+
+Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주고, 허용 값은 그 순서에서 나온다([ADR-027](ADR/ADR-027-database-provider.md) 결정 3). 저장한 연결을 새 비밀번호 없이 고칠 때 순번이 작아지면 비밀번호를 다시 받는다([ADR-028](ADR/ADR-028-connection-storage.md) 결정 4, 사람의 결정 Q1).
+
+| | 순서 (약함 → 강함) | 옵션이 없을 때 | 근거 |
+|---|---|---|---|
+| MariaDB `sslMode` | disable < trust < verify-ca < verify-full | disable | Connector/J 3.5.11 의 `Configuration.parse` 가 옵션 없이 `DISABLE`(단위 시험) |
+| PostgreSQL `sslmode` | disable < allow < prefer < require < verify-ca < verify-full | prefer | pgjdbc 42.7.14 의 `SslMode.of` 가 옵션 없이 `PREFER`, 드라이버의 모드 목록과 순서가 같다(단위 시험) |
+
+- 옵션을 지우면 옵션이 없을 때의 값으로 옮긴 것으로 본다. 그래서 PostgreSQL 의 `require` 를 지우면 약해진 것이고(`prefer`), MariaDB 의 `disable` 을 지우는 것은 같은 세기다.
+- 검증하지 않는 모드(verify-ca 아래)에서는 중간자가 비밀번호를 받을 수 있다([BACKLOG.md](BACKLOG.md) P108-5).
 
 ### 시험한 이미지와 메모리 (P1-07, macOS arm64 로컬)
 

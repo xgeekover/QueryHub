@@ -29,6 +29,8 @@ import org.junit.jupiter.api.Test;
  *   <li>서버 DB(MySQL 계열) 전용 문법을 쓰지 않는다: ENGINE, CHARSET, CHARACTER SET, COLLATE utf8mb4*,
  *       AUTO_INCREMENT, ON DUPLICATE KEY.
  *   <li>V1 은 app_setting 을 만들고 시드 행을 넣지 않는다.
+ *   <li>V2 는 database_connection 과 database_connection_option 을 만들고(P1-08b F1) 시드 행을 넣지 않는다. 원시
+ *       JDBC URL 열과 쿼리 제한 시간 열은 없다.
  * </ul>
  *
  * <p>검사 함수는 고의로 틀린 입력에서도 실패하는지 같은 클래스에서 확인한다(규칙이 비어 있지 않다는 증거).
@@ -77,7 +79,8 @@ class MigrationScriptConventionTest {
     List<String> names = scripts.stream().map(path -> path.getFileName().toString()).toList();
 
     assertThat(namingViolations(names)).isEmpty();
-    assertThat(names).contains("V1__create_app_setting.sql");
+    assertThat(names)
+        .containsExactly("V1__create_app_setting.sql", "V2__create_database_connection.sql");
   }
 
   @Test
@@ -89,7 +92,7 @@ class MigrationScriptConventionTest {
       assertThat(serverOnlySyntax(sql)).as(script.getFileName().toString()).isEmpty();
       createTables += createTableStatements(sql).size();
     }
-    assertThat(createTables).as("검사한 CREATE TABLE 수").isGreaterThanOrEqualTo(1);
+    assertThat(createTables).as("검사한 CREATE TABLE 수 (V1 1 개, V2 2 개)").isEqualTo(3);
   }
 
   @Test
@@ -110,6 +113,46 @@ class MigrationScriptConventionTest {
         .containsPattern("\\)\\s*STRICT\\s*$");
     assertThat(statements)
         .noneMatch(statement -> statement.strip().toUpperCase(Locale.ROOT).startsWith("INSERT"));
+  }
+
+  @Test
+  void secondMigrationCreatesTheTwoConnectionTablesWithoutSeedRows() throws IOException {
+    String sql =
+        Files.readString(
+            migrationDirectory.resolve("V2__create_database_connection.sql"),
+            StandardCharsets.UTF_8);
+    List<String> statements = statements(sql);
+
+    assertThat(statements).hasSize(2);
+    assertThat(statements.get(0))
+        .containsPattern("(?is)^\\s*CREATE\\s+TABLE\\s+database_connection\\s*\\(")
+        .contains("CONSTRAINT pk_database_connection PRIMARY KEY (connection_id)")
+        .contains("CONSTRAINT uq_database_connection_name_key UNIQUE (name_key)")
+        .contains("CHECK (database_type IN ('POSTGRESQL', 'MARIADB', 'ORACLE', 'MSSQL'))")
+        .contains("CHECK (port BETWEEN 1 AND 65535)")
+        .contains("CHECK (connect_timeout_millis BETWEEN 1000 AND 120000)")
+        .contains("CHECK (max_pool_size BETWEEN 1 AND 20)")
+        .contains("CHECK (enabled IN (0, 1))")
+        .contains("CHECK (row_version >= 1)")
+        .containsPattern("created_at\\s+TEXT NOT NULL\\s+CHECK \\(created_at GLOB ")
+        .containsPattern("updated_at\\s+TEXT NOT NULL\\s+CHECK \\(updated_at GLOB ")
+        .containsPattern("\\)\\s*STRICT\\s*$")
+        .doesNotContainPattern("(?i)jdbc_url|\\burl\\b|query_timeout");
+    assertThat(statements.get(1))
+        .containsPattern("(?is)^\\s*CREATE\\s+TABLE\\s+database_connection_option\\s*\\(")
+        .contains("PRIMARY KEY (connection_id, option_name)")
+        .containsPattern(
+            "FOREIGN KEY \\(connection_id\\)\\s+REFERENCES database_connection \\(connection_id\\)"
+                + " ON DELETE CASCADE")
+        .containsPattern("\\)\\s*STRICT\\s*$");
+
+    String v1 =
+        Files.readString(
+            migrationDirectory.resolve("V1__create_app_setting.sql"), StandardCharsets.UTF_8);
+    assertThat(timestampGlobs(sql))
+        .as("V2 의 시각 GLOB 은 V1 과 같다")
+        .hasSize(2)
+        .containsOnly(timestampGlobs(v1).get(0));
   }
 
   @Test
@@ -204,6 +247,18 @@ class MigrationScriptConventionTest {
       }
     }
     return found;
+  }
+
+  /** 주석을 뺀 SQL 에서 created_at, updated_at 의 GLOB 패턴들. */
+  private static List<String> timestampGlobs(String sql) {
+    Matcher matcher =
+        Pattern.compile("(?:created_at|updated_at) GLOB '([^']*)'")
+            .matcher(String.join(";", statements(sql)));
+    List<String> globs = new ArrayList<>();
+    while (matcher.find()) {
+      globs.add(matcher.group(1));
+    }
+    return globs;
   }
 
   private static List<String> createTableStatements(String sql) {

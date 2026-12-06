@@ -49,8 +49,9 @@ QueryHub 의 기술 결정을 결정 하나에 파일 하나로 남긴다. 다�
 | [ADR-025](ADR-025-java-17-baseline.md) | Java 기준선은 17 이다 (Spring Boot 4.1 은 그대로, ADR-010 의 Java 버전 결정을 대체) | 승인됨 | 구현됨 (P1-05, 6ceef51) — Linux·macOS 는 CI 통과(2026-11-23), Windows 미검증 | 2026-11-23 |
 | [ADR-026](ADR-026-sqlite-embedded-metadata-store.md) | Metadata 저장소는 두 모드 모두 내장 SQLite 다 (ADR-009 를 대체) | 승인됨 | 구현됨 (P1-06, 39c90e1 (2026-11-23)), P1-07 보강 bb0cd8c (2026-11-23) — macOS arm64 와 Linux x86_64(CI) 실행, 다른 네이티브와 Windows 미검증 | 2026-11-23 |
 | [ADR-027](ADR-027-database-provider.md) | 업무 DB Provider: 필드로 만든 URL, 옵션 허용 목록, 고정 속성, `Driver.connect`, 연결마다 읽기 전용 Hikari 풀(Spring 빈 아님), 고정 메시지 | 제안 | 구현됨 (P1-07, bb0cd8c (2026-11-23)) — MariaDB·PostgreSQL 만, Oracle·MSSQL 계획(P1-10, P1-11) | 2026-11-23 |
+| [ADR-028](ADR-028-connection-storage.md) | 연결 정보 저장: V2 테이블, 접속 대상에 묶은 비밀번호(AAD b1), 새 비밀번호 없는 수정의 정책(TLS 약화는 재입력), 짧은 쓰기 트랜잭션과 BEGIN 을 지키는 트랜잭션 관리자, 기동 때의 키 보고 | 제안 | 구현됨 (P1-08b (커밋 전)) — macOS arm64 로컬만, HTTP API 는 P1-09 | 2026-11-28 |
 
-제안 상태인 ADR-015, ADR-018, ADR-020, ADR-022, ADR-023, ADR-024, ADR-027 은 사용자가 받아들이면 승인됨으로 바꾼다. ADR-009, ADR-011, ADR-017 은 2026-11-23 에 ADR-026 이 대체했다.
+제안 상태인 ADR-015, ADR-018, ADR-020, ADR-022, ADR-023, ADR-024, ADR-027, ADR-028 은 사용자가 받아들이면 승인됨으로 바꾼다. ADR-009, ADR-011, ADR-017 은 2026-11-23 에 ADR-026 이 대체했다.
 
 ## 템플릿
 

@@ -1,0 +1,1351 @@
+package com.queryhub.application.connection;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+import com.queryhub.application.connection.ConnectionCatalog.ConnectionInput;
+import com.queryhub.application.connection.ConnectionCatalog.KeyReport;
+import com.queryhub.application.connection.ConnectionCatalog.ListEntry;
+import com.queryhub.application.connection.InMemoryConnectionRepository.Method;
+import com.queryhub.application.connection.PasswordRebindPolicy.Decision;
+import com.queryhub.application.secret.SecretCipherException.Reason;
+import com.queryhub.application.secret.SecretContext;
+import com.queryhub.domain.connection.ConnectionCatalogException;
+import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
+import com.queryhub.domain.connection.ConnectionDraft;
+import com.queryhub.domain.connection.ConnectionFailureKind;
+import com.queryhub.domain.connection.ConnectionId;
+import com.queryhub.domain.connection.ConnectionPassword;
+import com.queryhub.domain.connection.ConnectionSettings;
+import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.connection.InvalidConnectionSettingsException;
+import com.queryhub.domain.connection.StoredConnection;
+import com.queryhub.domain.connection.TlsModeOrder;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
+import java.util.stream.Stream;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
+
+/**
+ * P1-08b F4, F6, F9, F10, F11: 메모리 저장소, 기록하는 암호기, 가짜 Provider 와 풀로 카탈로그를 시험한다. AC10 의 15 경우, AC6,
+ * AC7 (유스케이스 부분), AC11 (PASSWORD_KEY_UNKNOWN), AC12, AC13 (모든 Reason), AC14 (3) (순서), AC15 (쓰기 뒤에만
+ * 풀 닫기).
+ *
+ * <p>모든 테스트가 끝날 때 {@link #nothingLeakedAndEveryPlaintextArrayWasZeroed()} 가 확인한다: String 경로를 쓰지
+ * 않았고, 암호기에 넘긴 배열과 암호기가 돌려준 배열이 모두 0 으로 덮였고, 붙잡은 로그(모든 수준)와 카탈로그 예외에 비밀번호와 암호문이 없고, 호출한 쪽의 비밀번호를
+ * 지우지 않았다.
+ */
+class ConnectionCatalogTest {
+
+  private static final TlsModeOrder PG_ORDER = PasswordRebindPolicyTest.PG_ORDER;
+  private static final TlsModeOrder MARIADB_ORDER = PasswordRebindPolicyTest.MARIADB_ORDER;
+
+  private static final String UUID_V4 =
+      "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+
+  /** 테스트가 독립적으로 적은 암호기 실패의 분류 (F6). */
+  private static final Map<Reason, Kind> REASON_KINDS =
+      Map.of(
+          Reason.UNKNOWN_KEY, Kind.PASSWORD_KEY_UNKNOWN,
+          Reason.AUTHENTICATION_FAILED, Kind.PASSWORD_DAMAGED,
+          Reason.MALFORMED, Kind.PASSWORD_DAMAGED,
+          Reason.UNSUPPORTED_VERSION, Kind.PASSWORD_DAMAGED,
+          Reason.PLAINTEXT_TOO_LONG, Kind.INVALID_PASSWORD,
+          Reason.INVALID_PLAINTEXT, Kind.INVALID_PASSWORD);
+
+  /** 테스트가 독립적으로 적은 저장소 실패의 분류. */
+  private static final Map<ConnectionStoreException.Kind, Kind> STORE_KINDS =
+      Map.of(
+          ConnectionStoreException.Kind.NOT_FOUND, Kind.NOT_FOUND,
+          ConnectionStoreException.Kind.NAME_TAKEN, Kind.NAME_TAKEN,
+          ConnectionStoreException.Kind.VERSION_CONFLICT, Kind.VERSION_CONFLICT,
+          ConnectionStoreException.Kind.BUSY, Kind.STORE_BUSY,
+          ConnectionStoreException.Kind.FAILED, Kind.STORE_FAILED);
+
+  private final List<String> events = new ArrayList<>();
+  private final String secret = UUID.randomUUID().toString();
+  private final String newSecret = UUID.randomUUID().toString();
+  private final InMemoryConnectionRepository repository =
+      new InMemoryConnectionRepository(events::add);
+  private final RecordingSecretCipher cipher = new RecordingSecretCipher(events::add);
+  private final FakeProvider postgres =
+      new FakeProvider(
+          DatabaseType.POSTGRESQL,
+          PG_ORDER,
+          Map.of(
+              "sslmode",
+              Set.copyOf(PG_ORDER.values()),
+              "applicationName",
+              Set.of("qh", "qh-admin")));
+  private final FakeProvider mariadb =
+      new FakeProvider(
+          DatabaseType.MARIADB,
+          MARIADB_ORDER,
+          Map.of("sslMode", Set.copyOf(MARIADB_ORDER.values())));
+  private final FakePools pools = new FakePools();
+  private final TestConnectionUseCase providers =
+      new TestConnectionUseCase(List.of(postgres, mariadb));
+  private final ConnectionCatalog catalog =
+      new ConnectionCatalog(repository, cipher, providers, pools);
+  private final List<ConnectionCatalogException> caught = new ArrayList<>();
+  private final List<ConnectionPassword> callerPasswords = new ArrayList<>();
+  private LogCapture logs;
+
+  @BeforeEach
+  void captureLogs() {
+    logs = LogCapture.start(ConnectionCatalog.class.getName());
+  }
+
+  @AfterEach
+  void nothingLeakedAndEveryPlaintextArrayWasZeroed() {
+    logs.stop();
+    assertThat(cipher.stringPathCalls()).as("String 경로").isZero();
+    assertThat(pools.opens).as("풀 열기").isZero();
+    for (char[] array : cipher.encryptInputs()) {
+      assertZeroed(array);
+    }
+    for (char[] array : cipher.decryptOutputs()) {
+      assertZeroed(array);
+    }
+    List<String> needles = new ArrayList<>(List.of(secret, newSecret));
+    needles.addAll(cipher.produced());
+    for (String needle : needles) {
+      assertThat(logs.text()).doesNotContain(needle);
+      for (ConnectionCatalogException failure : caught) {
+        assertThat(failure.getMessage()).doesNotContain(needle);
+        assertThat(failure.clientMessage()).doesNotContain(needle);
+        assertThat(failure.toString()).doesNotContain(needle);
+      }
+    }
+    assertThat(callerPasswords).noneMatch(ConnectionPassword::isDestroyed);
+  }
+
+  // ---- AC10: 새 비밀번호 없는 수정 (1)-(12) ----
+
+  static Stream<Arguments> updatesWithoutAPassword() {
+    return Stream.of(
+        Arguments.of(
+            "(1) type PG -> MariaDB", In.pg(null), In.maria(null), Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(2) host",
+            In.pg(null),
+            In.pg(null).host("db-02.example.com"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(2) host case only",
+            In.pg(null),
+            In.pg(null).host("DB-01.example.com"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(2) host IPv6 notation only",
+            In.pg(null).host("2001:db8::1"),
+            In.pg(null).host("2001:db8:0::1"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of("(3) port", In.pg(null), In.pg(null).port(5433), Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(4) username",
+            In.pg(null),
+            In.pg(null).user("report_user"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(5) PG verify-full -> disable",
+            In.pg("verify-full"),
+            In.pg("disable"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(5) PG prefer -> allow", In.pg("prefer"), In.pg("allow"), Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(5) PG verify-full -> verify-ca",
+            In.pg("verify-full"),
+            In.pg("verify-ca"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(5) MariaDB verify-ca -> trust",
+            In.maria("verify-ca"),
+            In.maria("trust"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of("(6) PG absent -> prefer", In.pg(null), In.pg("prefer"), Decision.REENCRYPT),
+        Arguments.of(
+            "(6) MariaDB disable -> absent",
+            In.maria("disable"),
+            In.maria(null),
+            Decision.REENCRYPT),
+        Arguments.of(
+            "(7) PG prefer -> verify-full",
+            In.pg("prefer"),
+            In.pg("verify-full"),
+            Decision.REENCRYPT),
+        Arguments.of(
+            "(7) MariaDB disable -> trust",
+            In.maria("disable"),
+            In.maria("trust"),
+            Decision.REENCRYPT),
+        Arguments.of(
+            "(8) PG verify-full -> absent",
+            In.pg("verify-full"),
+            In.pg(null),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of("(8) PG disable -> absent", In.pg("disable"), In.pg(null), Decision.REENCRYPT),
+        Arguments.of(
+            "(8) MariaDB trust -> absent",
+            In.maria("trust"),
+            In.maria(null),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(9) PG absent -> allow", In.pg(null), In.pg("allow"), Decision.PASSWORD_REQUIRED),
+        Arguments.of("(9) PG absent -> require", In.pg(null), In.pg("require"), Decision.REENCRYPT),
+        Arguments.of(
+            "(9) MariaDB absent -> verify-full",
+            In.maria(null),
+            In.maria("verify-full"),
+            Decision.REENCRYPT),
+        Arguments.of(
+            "(10) databaseName only",
+            In.pg("require"),
+            In.pg("require").db("app2"),
+            Decision.REENCRYPT),
+        Arguments.of(
+            "(10) a non-TLS option only",
+            In.pg("require"),
+            In.pg("require").option("applicationName", "qh"),
+            Decision.REENCRYPT),
+        Arguments.of(
+            "(11) databaseName + weaker TLS",
+            In.pg("verify-full"),
+            In.pg("require").db("app2"),
+            Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "(12) name only", In.pg("require"), In.pg("require").name("renamed"), Decision.KEEP),
+        Arguments.of(
+            "(12) timeout only",
+            In.pg("require"),
+            In.pg("require").timeout(Duration.ofSeconds(30)),
+            Decision.KEEP),
+        Arguments.of(
+            "(12) pool size only", In.pg("require"), In.pg("require").pool(20), Decision.KEEP),
+        Arguments.of(
+            "(12) enabled only",
+            In.maria("trust"),
+            In.maria("trust").enabled(false),
+            Decision.KEEP),
+        Arguments.of(
+            "(12) all unbound fields together",
+            In.pg("require"),
+            In.pg("require").name("other").timeout(Duration.ofSeconds(1)).pool(1).enabled(false),
+            Decision.KEEP));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("updatesWithoutAPassword")
+  void updateWithoutANewPasswordFollowsTheQ1Matrix(
+      String label, In before, In after, Decision expected) {
+    StoredConnection created = catalog.create(before.build(), password(secret));
+    ConnectionId id = created.id();
+    String storedBefore = storedValue(id);
+    SecretContext oldContext = ConnectionSecretContexts.password(id, created.settings());
+    clearRecorders();
+
+    if (expected == Decision.PASSWORD_REQUIRED) {
+      ConnectionCatalogException failure =
+          expectFailure(() -> catalog.update(id, 1, after.build(), null), Kind.PASSWORD_REQUIRED);
+      assertThat(failure.getMessage())
+          .isEqualTo(Kind.PASSWORD_REQUIRED.message())
+          .doesNotContain(after.host, after.db, after.user, after.name);
+      assertThat(repository.writes()).as("쓰기").isZero();
+      assertThat(cipher.decryptContexts()).as("복호화").isEmpty();
+      assertThat(cipher.encryptContexts()).as("암호화").isEmpty();
+      assertThat(storedValue(id)).isEqualTo(storedBefore);
+      assertThat(repository.row(id).orElseThrow().version()).isEqualTo(1);
+      assertThat(pools.closed).isEmpty();
+      return;
+    }
+
+    StoredConnection updated = catalog.update(id, 1, after.build(), null);
+    SecretContext newContext = ConnectionSecretContexts.password(id, updated.settings());
+    String storedAfter = storedValue(id);
+    assertThat(repository.calls()).containsExactly(Method.FIND, Method.UPDATE);
+    assertThat(updated.version()).isEqualTo(2);
+    assertThat(pools.closed).containsExactly(id);
+    if (expected == Decision.REENCRYPT) {
+      assertThat(newContext).isNotEqualTo(oldContext);
+      assertThat(cipher.decryptContexts()).containsExactly(oldContext);
+      assertThat(cipher.encryptContexts()).containsExactly(newContext);
+      assertThat(storedAfter).isNotEqualTo(storedBefore);
+      assertThat(cipher.contextOf(storedAfter)).isEqualTo(newContext);
+      assertThat(cipher.plaintextOf(storedAfter)).isEqualTo(secret);
+    } else {
+      assertThat(newContext).isEqualTo(oldContext);
+      assertThat(cipher.decryptContexts()).isEmpty();
+      assertThat(cipher.encryptContexts()).isEmpty();
+      assertThat(storedAfter.getBytes(StandardCharsets.UTF_8))
+          .isEqualTo(storedBefore.getBytes(StandardCharsets.UTF_8));
+    }
+    // 저장된 값은 새 설정의 문맥으로 풀린다.
+    assertThat(catalog.testStored(id).succeeded()).isTrue();
+    assertThat(provider(updated.settings().type()).receivedPasswords).containsExactly(secret);
+  }
+
+  @Test
+  void case12KeepWorksEvenWhenTheStoredKeyIsUnknown() {
+    StoredConnection created = catalog.create(In.pg("require").build(), password(secret));
+    ConnectionId id = created.id();
+    String foreign =
+        cipher.seal(
+            RecordingSecretCipher.UNKNOWN_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(id, created.settings()));
+    replaceStoredValue(id, foreign);
+    clearRecorders();
+
+    StoredConnection updated =
+        catalog.update(
+            id,
+            1,
+            In.pg("require")
+                .name("renamed")
+                .timeout(Duration.ofSeconds(9))
+                .pool(3)
+                .enabled(false)
+                .build(),
+            null);
+
+    assertThat(updated.name().value()).isEqualTo("renamed");
+    assertThat(updated.enabled()).isFalse();
+    assertThat(storedValue(id)).isEqualTo(foreign);
+    assertThat(cipher.decryptContexts()).isEmpty();
+    assertThat(cipher.encryptContexts()).isEmpty();
+    assertThat(repository.writes()).isEqualTo(1);
+    // 그 값으로 시험하면 키를 모른다고 답한다 (AC11).
+    expectFailure(() -> catalog.testStored(id), Kind.PASSWORD_KEY_UNKNOWN);
+  }
+
+  @Test
+  void case13FailuresInTheReencryptBranchWriteNothing() {
+    StoredConnection created = catalog.create(In.pg(null).build(), password(secret));
+    ConnectionId id = created.id();
+    SecretContext oldContext = ConnectionSecretContexts.password(id, created.settings());
+
+    String unknownKey =
+        cipher.seal(RecordingSecretCipher.UNKNOWN_KID, secret.toCharArray(), oldContext);
+    replaceStoredValue(id, unknownKey);
+    clearRecorders();
+    expectFailure(
+        () -> catalog.update(id, 1, In.pg("verify-full").build(), null), Kind.PASSWORD_KEY_UNKNOWN);
+    assertThat(cipher.decryptContexts()).containsExactly(oldContext);
+    assertThat(cipher.encryptContexts()).isEmpty();
+    assertThat(repository.writes()).isZero();
+    assertThat(storedValue(id)).isEqualTo(unknownKey);
+    assertThat(pools.closed).isEmpty();
+
+    // 다른 문맥(다른 행)의 값: 인증 실패.
+    String otherRow =
+        cipher.seal(
+            RecordingSecretCipher.CURRENT_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(new ConnectionId("other-row"), created.settings()));
+    replaceStoredValue(id, otherRow);
+    clearRecorders();
+    expectFailure(
+        () -> catalog.update(id, 1, In.pg("verify-full").build(), null), Kind.PASSWORD_DAMAGED);
+    assertThat(cipher.decryptContexts()).containsExactly(oldContext);
+    assertThat(cipher.encryptContexts()).isEmpty();
+    assertThat(repository.writes()).isZero();
+    assertThat(storedValue(id)).isEqualTo(otherRow);
+    assertThat(pools.closed).isEmpty();
+  }
+
+  @Test
+  void case14AStaleVersionIsAConflictBeforeAnyDecryptOrEncrypt() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    catalog.update(id, 1, In.pg(null).name("second").build(), null);
+    String stored = storedValue(id);
+    clearRecorders();
+
+    for (long stale : new long[] {1, 3, 0}) {
+      expectFailure(
+          () -> catalog.update(id, stale, In.pg("verify-full").build(), null),
+          Kind.VERSION_CONFLICT);
+      expectFailure(
+          () -> catalog.update(id, stale, In.pg("disable").build(), password(newSecret)),
+          Kind.VERSION_CONFLICT);
+    }
+    assertThat(repository.calls()).containsOnly(Method.FIND);
+    assertThat(cipher.decryptContexts()).isEmpty();
+    assertThat(cipher.encryptContexts()).isEmpty();
+    assertThat(storedValue(id)).isEqualTo(stored);
+    assertThat(pools.closed).isEmpty();
+  }
+
+  // ---- AC10 (15): 새 비밀번호가 있으면 언제나 새 문맥으로 암호화한다 ----
+
+  static Stream<Arguments> updatesWithANewPassword() {
+    return Stream.of(
+        Arguments.of("type", In.pg("verify-full"), In.maria(null)),
+        Arguments.of("host", In.pg("verify-full"), In.pg("verify-full").host("db-09.example.com")),
+        Arguments.of("weaker TLS", In.pg("verify-full"), In.pg("disable")),
+        Arguments.of("port and username", In.pg(null), In.pg(null).port(6432).user("other")),
+        Arguments.of("databaseName", In.pg(null), In.pg(null).db("app2")),
+        Arguments.of("nothing bound", In.pg("require"), In.pg("require").name("renamed")));
+  }
+
+  @ParameterizedTest(name = "(15) {0}")
+  @MethodSource("updatesWithANewPassword")
+  void case15ANewPasswordIsEncryptedUnderTheNewContextWithoutDecrypting(
+      String label, In before, In after) {
+    StoredConnection created = catalog.create(before.build(), password(secret));
+    ConnectionId id = created.id();
+    // 저장된 값이 모르는 키여도 상관없다: 복호화하지 않는다.
+    replaceStoredValue(
+        id,
+        cipher.seal(
+            RecordingSecretCipher.UNKNOWN_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(id, created.settings())));
+    clearRecorders();
+    ConnectionPassword replacement = password(newSecret);
+
+    StoredConnection updated = catalog.update(id, 1, after.build(), replacement);
+
+    SecretContext newContext = ConnectionSecretContexts.password(id, updated.settings());
+    assertThat(cipher.decryptContexts()).isEmpty();
+    assertThat(cipher.encryptContexts()).containsExactly(newContext);
+    assertThat(cipher.plaintextOf(storedValue(id))).isEqualTo(newSecret);
+    assertThat(cipher.contextOf(storedValue(id))).isEqualTo(newContext);
+    assertThat(repository.calls()).containsExactly(Method.FIND, Method.UPDATE);
+    assertThat(pools.closed).containsExactly(id);
+    assertThat(replacement.isDestroyed()).isFalse();
+    // 카탈로그는 사본을 암호화하고 지운다: 호출한 쪽의 비밀번호는 값이 그대로다.
+    assertThat(new String(replacement.copyChars())).isEqualTo(newSecret);
+  }
+
+  // ---- AC6: 쓰기 전 검사 ----
+
+  static Stream<Arguments> invalidInputs() {
+    return Stream.of(
+        Arguments.of("empty name", In.pg(null).name(""), Kind.INVALID_SETTINGS, "name"),
+        Arguments.of(
+            "name with a control character",
+            In.pg(null).name("a\u0007b"),
+            Kind.INVALID_SETTINGS,
+            "name"),
+        Arguments.of("null type", In.pg(null).type(null), Kind.INVALID_SETTINGS, "type"),
+        Arguments.of("host a/b", In.pg(null).host("a/b"), Kind.INVALID_SETTINGS, "host"),
+        Arguments.of("port 0", In.pg(null).port(0), Kind.INVALID_SETTINGS, "port"),
+        Arguments.of(
+            "databaseName a;b", In.pg(null).db("a;b"), Kind.INVALID_SETTINGS, "databaseName"),
+        Arguments.of(
+            "username with an unpaired surrogate",
+            In.pg(null).user("u\uD800"),
+            Kind.INVALID_SETTINGS,
+            "username"),
+        Arguments.of(
+            "timeout 999 ms",
+            In.pg(null).timeout(Duration.ofMillis(999)),
+            Kind.INVALID_SETTINGS,
+            "connectTimeout"),
+        Arguments.of("pool size 21", In.pg(null).pool(21), Kind.INVALID_SETTINGS, "maxPoolSize"),
+        Arguments.of(
+            "option name format",
+            In.pg(null).option("1bad", "x"),
+            Kind.INVALID_SETTINGS,
+            "options"),
+        Arguments.of(
+            "option outside the allow-list",
+            In.pg(null).option("socketFactory", "x"),
+            Kind.OPTION_REJECTED,
+            "socketFactory"),
+        Arguments.of("PG sslmode PREFER", In.pg("PREFER"), Kind.OPTION_REJECTED, "sslmode"),
+        Arguments.of("MariaDB sslMode allow", In.maria("allow"), Kind.OPTION_REJECTED, "sslMode"),
+        Arguments.of(
+            "PG applicationName value",
+            In.pg(null).option("applicationName", "evil"),
+            Kind.OPTION_REJECTED,
+            "applicationName"),
+        Arguments.of(
+            "ORACLE", In.pg(null).type(DatabaseType.ORACLE), Kind.UNSUPPORTED_DATABASE_TYPE, null),
+        Arguments.of(
+            "MSSQL", In.pg(null).type(DatabaseType.MSSQL), Kind.UNSUPPORTED_DATABASE_TYPE, null));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("invalidInputs")
+  void createAndUpdateRefuseInvalidInputBeforeAnyStoreOrCipherCall(
+      String label, In invalid, Kind kind, String name) {
+    ConnectionId id =
+        catalog.create(In.pg("require").name("existing").build(), password(secret)).id();
+    clearRecorders();
+
+    List<ConnectionCatalogException> failures =
+        List.of(
+            expectFailure(() -> catalog.create(invalid.build(), password(secret)), kind),
+            expectFailure(() -> catalog.update(id, 1, invalid.build(), null), kind),
+            expectFailure(() -> catalog.update(id, 1, invalid.build(), password(newSecret)), kind));
+
+    for (ConnectionCatalogException failure : failures) {
+      if (kind == Kind.OPTION_REJECTED) {
+        assertThat(failure.rejectedOption()).isEqualTo(name);
+        assertThat(failure.field()).isEqualTo("options");
+      } else {
+        assertThat(failure.field()).isEqualTo(name);
+      }
+      for (String value : invalid.values()) {
+        if (value != null && value.length() > 1 && !(name != null && name.contains(value))) {
+          assertThat(failure.getMessage()).doesNotContain(value);
+        }
+      }
+    }
+    assertThat(repository.calls()).as("저장소 호출").isEmpty();
+    assertThat(cipher.encryptContexts()).as("암호화").isEmpty();
+    assertThat(cipher.decryptContexts()).as("복호화").isEmpty();
+    assertThat(pools.closed).isEmpty();
+  }
+
+  // ---- AC7 (유스케이스 부분), F10: 저장소 밖에서 바뀐 행 ----
+
+  static Stream<Arguments> invalidRows() {
+    return Stream.of(
+        Arguments.of("host a/b", "host", "a/b", "host"),
+        Arguments.of("sslmode bogus", "options", Map.of("sslmode", "bogus"), "options"),
+        Arguments.of("unknown option", "options", Map.of("socketFactory", "x"), "options"),
+        Arguments.of("unknown type", "databaseType", "SYBASE", "type"),
+        Arguments.of("type without a provider", "databaseType", "ORACLE", "type"),
+        Arguments.of("empty name", "name", "", "name"),
+        Arguments.of("name key edited", "nameKey", "something-else", "name"),
+        Arguments.of("timeout below 1 s", "connectTimeoutMillis", 999L, "connectTimeout"),
+        Arguments.of("pool size 0", "maxPoolSize", 0, "maxPoolSize"),
+        Arguments.of("username with a control character", "username", "u\u0000", "username"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("invalidRows")
+  void anInvalidStoredRowIsFlaggedNeverDecryptedAndCanBeRepairedOrDeleted(
+      String label, String column, Object rawValue, String field) {
+    StoredConnection good =
+        catalog.create(In.pg("require").name("a-good").build(), password(secret));
+    StoredConnection bad = catalog.create(In.pg("require").name("b-bad").build(), password(secret));
+    ConnectionId id = bad.id();
+    repository.replaceValues(id, edit(repository.row(id).orElseThrow().values(), column, rawValue));
+    clearRecorders();
+
+    ConnectionCatalogException onGet =
+        expectFailure(() -> catalog.get(id), Kind.STORED_CONNECTION_INVALID);
+    assertThat(onGet.field()).isEqualTo(field);
+    if (rawValue instanceof String text && text.length() > 1) {
+      assertThat(onGet.getMessage()).doesNotContain(text);
+    }
+
+    List<ListEntry> entries = catalog.list();
+    assertThat(entries).extracting(ListEntry::id).containsExactlyInAnyOrder(good.id(), id);
+    assertThat(entries)
+        .filteredOn(ListEntry::valid)
+        .extracting(ListEntry::connection)
+        .containsExactly(good);
+    assertThat(entries)
+        .filteredOn(entry -> !entry.valid())
+        .extracting(ListEntry::id)
+        .containsExactly(id);
+    assertThat(entries.toString()).doesNotContain("b-bad");
+
+    expectFailure(() -> catalog.testStored(id), Kind.STORED_CONNECTION_INVALID);
+    expectFailure(
+        () -> catalog.update(id, 1, In.pg("require").name("b-bad").build(), null),
+        Kind.STORED_CONNECTION_INVALID);
+    assertThat(cipher.decryptContexts()).as("복호화").isEmpty();
+    assertThat(postgres.receivedPasswords).isEmpty();
+    assertThat(repository.writes()).as("쓰기").isZero();
+    assertThat(pools.closed).isEmpty();
+
+    // 새 비밀번호와 함께 고치면 모든 필드가 바뀌고 행이 다시 규칙에 맞는다.
+    StoredConnection repaired =
+        catalog.update(id, 1, In.maria("trust").name("b-repaired").build(), password(newSecret));
+    assertThat(catalog.get(id)).isEqualTo(repaired);
+    assertThat(catalog.list()).allMatch(ListEntry::valid);
+    assertThat(catalog.testStored(id).succeeded()).isTrue();
+    assertThat(mariadb.receivedPasswords).containsExactly(newSecret);
+
+    // 규칙을 어긴 행도 지운다.
+    repository.replaceValues(id, edit(repository.row(id).orElseThrow().values(), column, rawValue));
+    catalog.delete(id);
+    assertThat(repository.row(id)).isEmpty();
+    assertThat(pools.closed).containsExactly(id, id);
+  }
+
+  // ---- AC11, AC13: 암호기 실패의 분류 ----
+
+  @Test
+  void theReasonTableCoversEveryReason() {
+    assertThat(REASON_KINDS).containsOnlyKeys(Reason.values());
+    assertThat(STORE_KINDS).containsOnlyKeys(ConnectionStoreException.Kind.values());
+  }
+
+  @ParameterizedTest
+  @EnumSource(Reason.class)
+  void everyCipherReasonBecomesAFixedCatalogKindAndWritesNothing(Reason reason) {
+    Kind expected = REASON_KINDS.get(reason);
+    StoredConnection created = catalog.create(In.pg(null).build(), password(secret));
+    ConnectionId id = created.id();
+    String stored = storedValue(id);
+    clearRecorders();
+
+    cipher.failNextDecrypt(reason);
+    expectFailure(() -> catalog.testStored(id), expected);
+    assertThat(postgres.receivedPasswords).isEmpty();
+
+    cipher.failNextEncrypt(reason);
+    expectFailure(
+        () -> catalog.create(In.pg(null).name("second").build(), password(secret)), expected);
+
+    cipher.failNextDecrypt(reason);
+    expectFailure(() -> catalog.update(id, 1, In.pg("require").build(), null), expected);
+
+    cipher.failNextEncrypt(reason);
+    expectFailure(() -> catalog.update(id, 1, In.pg("require").build(), null), expected);
+
+    cipher.failNextEncrypt(reason);
+    expectFailure(
+        () -> catalog.update(id, 1, In.pg("disable").build(), password(newSecret)), expected);
+
+    assertThat(repository.writes()).as("쓰기").isZero();
+    assertThat(repository.size()).isEqualTo(1);
+    assertThat(storedValue(id)).isEqualTo(stored);
+    assertThat(pools.closed).isEmpty();
+  }
+
+  @Test
+  void testStoredUnderAnotherMasterKeyAsksForThePasswordAgain() {
+    StoredConnection created = catalog.create(In.maria("verify-ca").build(), password(secret));
+    ConnectionId id = created.id();
+    replaceStoredValue(
+        id,
+        cipher.seal(
+            RecordingSecretCipher.UNKNOWN_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(id, created.settings())));
+
+    ConnectionCatalogException failure =
+        expectFailure(() -> catalog.testStored(id), Kind.PASSWORD_KEY_UNKNOWN);
+
+    assertThat(failure.getMessage())
+        .isEqualTo(Kind.PASSWORD_KEY_UNKNOWN.message())
+        .contains("비밀번호를 다시 입력");
+    assertThat(mariadb.receivedPasswords).isEmpty();
+  }
+
+  @Test
+  void aDecryptedValueThatIsNotAPasswordIsDamaged() {
+    StoredConnection created = catalog.create(In.pg(null).build(), password(secret));
+    ConnectionId id = created.id();
+    SecretContext context = ConnectionSecretContexts.password(id, created.settings());
+    for (char[] plaintext :
+        new char[][] {new char[0], "x".repeat(1025).toCharArray(), {'a', '\uD800'}}) {
+      replaceStoredValue(id, cipher.seal(RecordingSecretCipher.CURRENT_KID, plaintext, context));
+      expectFailure(() -> catalog.testStored(id), Kind.PASSWORD_DAMAGED);
+    }
+    assertThat(postgres.receivedPasswords).isEmpty();
+  }
+
+  // ---- 저장소 실패의 분류 ----
+
+  @ParameterizedTest
+  @EnumSource(ConnectionStoreException.Kind.class)
+  void everyStoreFailureBecomesAFixedCatalogKind(ConnectionStoreException.Kind storeKind) {
+    Kind expected = STORE_KINDS.get(storeKind);
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    String stored = storedValue(id);
+    clearRecorders();
+    Map<Method, List<ThrowingCallable>> operations = new EnumMap<>(Method.class);
+    operations.put(
+        Method.INSERT,
+        List.of(() -> catalog.create(In.pg(null).name("second").build(), password(secret))));
+    operations.put(
+        Method.FIND,
+        List.of(
+            () -> catalog.get(id),
+            () -> catalog.testStored(id),
+            () -> catalog.update(id, 1, In.pg("require").build(), null),
+            () -> catalog.update(id, 1, In.pg(null).build(), password(newSecret))));
+    operations.put(Method.FIND_ALL, List.of(catalog::list, catalog::keyReport));
+    operations.put(
+        Method.UPDATE,
+        List.of(
+            () -> catalog.update(id, 1, In.pg(null).name("renamed").build(), null),
+            () -> catalog.update(id, 1, In.pg("require").build(), null),
+            () -> catalog.update(id, 1, In.pg(null).build(), password(newSecret))));
+    operations.put(Method.DELETE, List.of(() -> catalog.delete(id)));
+
+    operations.forEach(
+        (method, calls) -> {
+          for (ThrowingCallable call : calls) {
+            repository.failNext(method, storeKind);
+            expectFailure(call, expected);
+          }
+        });
+
+    assertThat(postgres.receivedPasswords).isEmpty();
+    assertThat(repository.size()).isEqualTo(1);
+    assertThat(repository.row(id).orElseThrow().version()).isEqualTo(1);
+    assertThat(storedValue(id)).isEqualTo(stored);
+    assertThat(pools.closed).as("실패한 쓰기 뒤에는 풀을 닫지 않는다").isEmpty();
+  }
+
+  @Test
+  void aMissingIdIsNotFoundForEveryOperation() {
+    ConnectionId missing = new ConnectionId("missing-1");
+    expectFailure(() -> catalog.get(missing), Kind.NOT_FOUND);
+    expectFailure(() -> catalog.testStored(missing), Kind.NOT_FOUND);
+    expectFailure(() -> catalog.update(missing, 1, In.pg(null).build(), null), Kind.NOT_FOUND);
+    expectFailure(
+        () -> catalog.update(missing, 1, In.pg(null).build(), password(newSecret)), Kind.NOT_FOUND);
+    expectFailure(() -> catalog.delete(missing), Kind.NOT_FOUND);
+    assertThat(cipher.encryptContexts()).isEmpty();
+    assertThat(cipher.decryptContexts()).isEmpty();
+    assertThat(pools.closed).isEmpty();
+  }
+
+  @Test
+  void aDuplicateGeneratedIdIsAStoreFailureAndNotAnotherException() {
+    ConnectionId fixed = new ConnectionId("fixed-id");
+    ConnectionCatalog fixedIds =
+        new ConnectionCatalog(repository, cipher, providers, pools, () -> fixed);
+    fixedIds.create(In.pg(null).name("first").build(), password(secret));
+
+    expectFailure(
+        () -> fixedIds.create(In.pg(null).name("second").build(), password(secret)),
+        Kind.STORE_FAILED);
+    assertThat(repository.size()).isEqualTo(1);
+  }
+
+  // ---- create, get, list, 이름 ----
+
+  @Test
+  void createValidatesThenMakesAUuidV4IdThenEncryptsUnderItsContextThenInserts() {
+    ConnectionPassword password = password(secret);
+    StoredConnection created =
+        catalog.create(
+            In.pg("verify-full")
+                .name("Prod PG")
+                .host("[2001:db8::7]")
+                .option("applicationName", "qh")
+                .build(),
+            password);
+
+    ConnectionId id = created.id();
+    assertThat(id.value()).matches(UUID_V4);
+    assertThat(events)
+        .containsExactly("provider.checkSettings", "cipher.encrypt", "repository." + Method.INSERT);
+    SecretContext context = ConnectionSecretContexts.password(id, created.settings());
+    assertThat(cipher.encryptContexts()).containsExactly(context);
+    assertThat(context.recordId()).startsWith(id.value() + ":b1:");
+    StoredConnectionRow row = repository.row(id).orElseThrow();
+    assertThat(row.values())
+        .isEqualTo(
+            StoredConnectionRow.Values.of(
+                new ConnectionDraft(created.name(), created.settings(), true),
+                row.values().encryptedPassword()));
+    assertThat(row.values().nameKey()).isEqualTo("prod pg");
+    assertThat(row.values().host()).isEqualTo("2001:db8::7");
+    assertThat(cipher.plaintextOf(row.values().encryptedPassword())).isEqualTo(secret);
+    assertThat(created.version()).isEqualTo(1);
+    assertThat(created.createdAt()).isEqualTo(row.createdAt());
+    assertThat(catalog.get(id)).isEqualTo(created);
+    assertThat(password.isDestroyed()).isFalse();
+    assertThat(new String(password.copyChars())).isEqualTo(secret);
+  }
+
+  @Test
+  void namesAreUniqueIgnoringCaseAndNormalFormAndARenameToTheOwnNameInAnotherCaseIsAllowed() {
+    ConnectionId prod = catalog.create(In.pg(null).name("Prod").build(), password(secret)).id();
+    expectFailure(
+        () -> catalog.create(In.pg(null).name("prod").build(), password(secret)), Kind.NAME_TAKEN);
+
+    String nfc = "운영 DB";
+    catalog.create(In.pg(null).name(nfc).build(), password(secret));
+    String nfd = Normalizer.normalize(nfc, Normalizer.Form.NFD);
+    assertThat(nfd).isNotEqualTo(nfc);
+    expectFailure(
+        () -> catalog.create(In.pg(null).name(nfd).build(), password(secret)), Kind.NAME_TAKEN);
+    expectFailure(
+        () -> catalog.update(prod, 1, In.pg(null).name(nfd).build(), null), Kind.NAME_TAKEN);
+    assertThat(pools.closed).isEmpty();
+
+    StoredConnection renamed = catalog.update(prod, 1, In.pg(null).name("PROD").build(), null);
+    assertThat(renamed.name().value()).isEqualTo("PROD");
+    assertThat(repository.size()).isEqualTo(2);
+  }
+
+  @Test
+  void listOrdersByNameKeyAndGetAndListCarryNoSecret() {
+    catalog.create(In.pg(null).name("beta").build(), password(secret));
+    catalog.create(In.maria(null).name("Alpha").build(), password(secret));
+    catalog.create(In.pg("require").name("gamma").build(), password(secret));
+
+    List<ListEntry> entries = catalog.list();
+
+    assertThat(entries).allMatch(ListEntry::valid);
+    assertThat(entries)
+        .extracting(entry -> entry.connection().name().value())
+        .containsExactly("Alpha", "beta", "gamma");
+    assertThatThrownBy(() -> entries.add(entries.get(0)))
+        .isInstanceOf(UnsupportedOperationException.class);
+    for (ListEntry entry : entries) {
+      String text = entry + " " + catalog.get(entry.id());
+      assertThat(text).doesNotContain(secret);
+      cipher.produced().forEach(stored -> assertThat(text).doesNotContain(stored));
+    }
+    assertThat(cipher.decryptContexts()).isEmpty();
+  }
+
+  @Test
+  void inputAndListEntryRefuseWhatTheyShouldAndInputHidesOptionValues() {
+    ConnectionInput input = In.pg("verify-full").option("applicationName", "qh-admin").build();
+    assertThat(input.toString())
+        .contains("sslmode", "applicationName")
+        .doesNotContain("verify-full", "qh-admin");
+    Map<String, String> options = new HashMap<>();
+    options.put("sslmode", null);
+    ConnectionInput withNull = In.pg(null).build();
+    ConnectionInput copied =
+        new ConnectionInput(
+            "n",
+            DatabaseType.POSTGRESQL,
+            "h",
+            1,
+            "d",
+            "u",
+            Duration.ofSeconds(5),
+            1,
+            options,
+            true);
+    options.put("later", "x");
+    assertThat(copied.options()).containsOnlyKeys("sslmode");
+    assertThat(withNull.options()).isEmpty();
+    expectFailure(() -> catalog.create(copied, password(secret)), Kind.INVALID_SETTINGS);
+
+    StoredConnection a = catalog.create(In.pg(null).name("a").build(), password(secret));
+    assertThatThrownBy(() -> new ListEntry(new ConnectionId("other"), a))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new ListEntry(null, null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.create(null, password(secret)))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.create(In.pg(null).build(), null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.update(null, 1, In.pg(null).build(), null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.update(a.id(), 1, null, null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.get(null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.testStored(null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.delete(null)).isInstanceOf(NullPointerException.class);
+  }
+
+  // ---- testStored, AC12, AC14 (3) ----
+
+  @Test
+  void testStoredReadsThenDecryptsThenTestsWithNoStoreCallDuringTheProviderCall() {
+    StoredConnection created = catalog.create(In.pg("require").build(), password(secret));
+    ConnectionId id = created.id();
+    clearRecorders();
+    postgres.duringTest = () -> assertThat(repository.calls()).containsExactly(Method.FIND);
+
+    ConnectionTestResult result = catalog.testStored(id);
+
+    assertThat(result.succeeded()).isTrue();
+    assertThat(events)
+        .containsExactly(
+            "repository." + Method.FIND,
+            "provider.checkSettings",
+            "cipher.decryptChars",
+            "provider.testConnection");
+    assertThat(repository.calls()).containsExactly(Method.FIND);
+    assertThat(cipher.decryptContexts())
+        .containsExactly(ConnectionSecretContexts.password(id, created.settings()));
+    assertThat(postgres.tested).containsExactly(created.settings());
+    assertThat(postgres.receivedPasswords).containsExactly(secret);
+    assertThat(postgres.passwords).allMatch(ConnectionPassword::isDestroyed);
+    assertThat(pools.closed).isEmpty();
+  }
+
+  @Test
+  void thePasswordTheCatalogMadeIsDestroyedOnSuccessOnAFailureResultAndOnAnException() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+
+    assertThat(catalog.testStored(id).succeeded()).isTrue();
+
+    postgres.result =
+        () ->
+            ConnectionTestResult.failure(
+                ConnectionFailureKind.AUTHENTICATION_FAILED, Duration.ofMillis(1));
+    ConnectionTestResult failed = catalog.testStored(id);
+    assertThat(failed.succeeded()).isFalse();
+    assertThat(failed.failureKind()).isEqualTo(ConnectionFailureKind.AUTHENTICATION_FAILED);
+
+    postgres.result =
+        () -> {
+          throw new IllegalStateException("provider bug");
+        };
+    assertThatThrownBy(() -> catalog.testStored(id))
+        .isExactlyInstanceOf(IllegalStateException.class);
+
+    assertThat(postgres.passwords).hasSize(3).allMatch(ConnectionPassword::isDestroyed);
+    assertThat(postgres.receivedPasswords).containsOnly(secret);
+    assertThat(cipher.decryptOutputs()).hasSize(3);
+  }
+
+  @Test
+  void decryptionHappensOnlyInTestStoredAndTheReencryptBranch() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    catalog.get(id);
+    catalog.list();
+    catalog.keyReport();
+    catalog.update(id, 1, In.pg(null).name("keep").build(), null);
+    catalog.update(id, 2, In.pg(null).build(), password(newSecret));
+    assertThat(cipher.decryptContexts()).isEmpty();
+
+    catalog.update(id, 3, In.pg("require").build(), null);
+    assertThat(cipher.decryptContexts()).hasSize(1);
+    catalog.testStored(id);
+    assertThat(cipher.decryptContexts()).hasSize(2);
+    catalog.delete(id);
+    assertThat(cipher.decryptContexts()).hasSize(2);
+  }
+
+  // ---- AC15: 쓰기 뒤에만 풀을 닫는다 ----
+
+  @Test
+  void thePoolIsClosedOnceAfterEachSuccessfulUpdateAndDeleteAndNeverOnARefusedWrite() {
+    ConnectionId id = catalog.create(In.pg("verify-full").build(), password(secret)).id();
+    assertThat(pools.closed).as("create 는 풀을 닫지 않는다").isEmpty();
+    clearRecorders();
+
+    catalog.update(id, 1, In.pg("verify-full").name("renamed").build(), null);
+    assertThat(events)
+        .containsExactly(
+            "provider.checkSettings",
+            "repository." + Method.FIND,
+            "provider.checkSettings",
+            "repository." + Method.UPDATE,
+            "pools.close");
+    assertThat(pools.closed).containsExactly(id);
+    assertThat(pools.writesAtClose).as("닫을 때 쓰기는 이미 끝났다").containsExactly(1L);
+
+    expectFailure(
+        () -> catalog.update(id, 2, In.pg("disable").build(), null), Kind.PASSWORD_REQUIRED);
+    expectFailure(
+        () -> catalog.update(id, 1, In.pg("verify-full").build(), null), Kind.VERSION_CONFLICT);
+    expectFailure(
+        () -> catalog.update(id, 2, In.pg("verify-full").host("a/b").build(), null),
+        Kind.INVALID_SETTINGS);
+    repository.failNext(Method.UPDATE, ConnectionStoreException.Kind.BUSY);
+    expectFailure(() -> catalog.update(id, 2, In.pg("verify-full").build(), null), Kind.STORE_BUSY);
+    repository.failNext(Method.DELETE, ConnectionStoreException.Kind.FAILED);
+    expectFailure(() -> catalog.delete(id), Kind.STORE_FAILED);
+    expectFailure(() -> catalog.delete(new ConnectionId("missing")), Kind.NOT_FOUND);
+    assertThat(pools.closed).containsExactly(id);
+
+    clearRecorders();
+    catalog.delete(id);
+    assertThat(events).containsExactly("repository." + Method.DELETE, "pools.close");
+    assertThat(pools.closed).containsExactly(id);
+    assertThat(pools.writesAtClose).containsExactly(1L);
+  }
+
+  @Test
+  void aFailingCloseKeepsTheCommitAndLogsNoDriverText() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.closeFailure =
+        new IllegalStateException("driver said: connection to " + secret + " refused");
+
+    StoredConnection updated = catalog.update(id, 1, In.pg(null).name("renamed").build(), null);
+    assertThat(updated.version()).isEqualTo(2);
+    assertThat(repository.row(id).orElseThrow().values().name()).isEqualTo("renamed");
+
+    catalog.delete(id);
+    assertThat(repository.row(id)).isEmpty();
+
+    assertThat(pools.closed).containsExactly(id, id);
+    assertThat(logs.lines)
+        .hasSize(2)
+        .allSatisfy(
+            line ->
+                assertThat(line)
+                    .startsWith("WARNING ")
+                    .contains("id=" + id.value(), IllegalStateException.class.getName())
+                    .doesNotContain("driver said", "refused")
+                    .doesNotContain("thrown="));
+  }
+
+  // ---- keyReport (F6) ----
+
+  @Test
+  void keyReportCountsRowsByKeyIdWithoutDecryptingOrValidatingRows() {
+    StoredConnection a = catalog.create(In.pg(null).name("a").build(), password(secret));
+    catalog.create(In.pg(null).name("b").build(), password(secret));
+    StoredConnection c = catalog.create(In.pg(null).name("c").build(), password(secret));
+    StoredConnection d = catalog.create(In.pg(null).name("d").build(), password(secret));
+    StoredConnection e = catalog.create(In.pg(null).name("e").build(), password(secret));
+    StoredConnection f = catalog.create(In.pg(null).name("f").build(), password(secret));
+    StoredConnection g = catalog.create(In.pg(null).name("g").build(), password(secret));
+    SecretContext context = ConnectionSecretContexts.password(a.id(), a.settings());
+    replaceStoredValue(
+        c.id(), cipher.seal(RecordingSecretCipher.UNKNOWN_KID, secret.toCharArray(), context));
+    replaceStoredValue(
+        d.id(), cipher.seal(RecordingSecretCipher.UNKNOWN_KID, secret.toCharArray(), context));
+    replaceStoredValue(e.id(), cipher.seal("00000000000000aa", secret.toCharArray(), context));
+    replaceStoredValue(f.id(), "not-a-stored-value");
+    replaceStoredValue(g.id(), "qh2.00000000000000c1.payload");
+    // 규칙을 어긴 행도 센다 (키 보고는 비밀번호 값만 본다).
+    repository.replaceValues(
+        a.id(), edit(repository.row(a.id()).orElseThrow().values(), "host", "a/b"));
+    clearRecorders();
+
+    KeyReport report = catalog.keyReport();
+
+    assertThat(report.total()).isEqualTo(7);
+    assertThat(report.currentKey()).isEqualTo(2);
+    assertThat(report.otherKeys())
+        .containsExactly(
+            Map.entry("00000000000000aa", 1), Map.entry(RecordingSecretCipher.UNKNOWN_KID, 2));
+    assertThat(report.otherKeyCount()).isEqualTo(3);
+    assertThat(report.unreadable()).isEqualTo(2);
+    assertThat(cipher.needsReencryptionCalls()).isEqualTo(7);
+    assertThat(cipher.decryptContexts()).isEmpty();
+    assertThat(repository.calls()).containsExactly(Method.FIND_ALL);
+    String text = report.toString();
+    assertThat(text).doesNotContain(secret, "not-a-stored-value", "payload");
+    cipher.produced().forEach(stored -> assertThat(text).doesNotContain(stored));
+    assertThatThrownBy(() -> report.otherKeys().put("x", 1))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThat(
+            new ConnectionCatalog(
+                    new InMemoryConnectionRepository(events::add), cipher, providers, pools)
+                .keyReport())
+        .isEqualTo(new KeyReport(0, 0, Map.of(), 0));
+  }
+
+  // ---- 도우미 ----
+
+  private ConnectionPassword password(String value) {
+    ConnectionPassword password = ConnectionPassword.of(value.toCharArray());
+    callerPasswords.add(password);
+    return password;
+  }
+
+  private ConnectionCatalogException expectFailure(ThrowingCallable call, Kind kind) {
+    Throwable thrown = catchThrowable(call);
+    assertThat(thrown).isExactlyInstanceOf(ConnectionCatalogException.class);
+    ConnectionCatalogException failure = (ConnectionCatalogException) thrown;
+    assertThat(failure.kind()).isEqualTo(kind);
+    assertThat(failure.getCause()).isNull();
+    assertThat(failure.getSuppressed()).isEmpty();
+    caught.add(failure);
+    return failure;
+  }
+
+  private String storedValue(ConnectionId id) {
+    return repository.row(id).orElseThrow().values().encryptedPassword();
+  }
+
+  private void replaceStoredValue(ConnectionId id, String stored) {
+    repository.replaceValues(
+        id, edit(repository.row(id).orElseThrow().values(), "encryptedPassword", stored));
+  }
+
+  private void clearRecorders() {
+    events.clear();
+    repository.clearCalls();
+    cipher.clearCalls();
+    pools.closed.clear();
+    pools.writesAtClose.clear();
+  }
+
+  private FakeProvider provider(DatabaseType type) {
+    return type == DatabaseType.POSTGRESQL ? postgres : mariadb;
+  }
+
+  private static void assertZeroed(char[] array) {
+    for (char c : array) {
+      assertThat(c).as("평문 배열을 0 으로 덮었다").isEqualTo('\0');
+    }
+  }
+
+  /** 저장소 밖에서 한 열을 바꾼 값 (직접 SQL 에 해당). */
+  @SuppressWarnings("unchecked")
+  private static StoredConnectionRow.Values edit(
+      StoredConnectionRow.Values v, String column, Object value) {
+    return new StoredConnectionRow.Values(
+        column.equals("name") ? (String) value : v.name(),
+        column.equals("nameKey") ? (String) value : v.nameKey(),
+        column.equals("databaseType") ? (String) value : v.databaseType(),
+        column.equals("host") ? (String) value : v.host(),
+        v.port(),
+        v.databaseName(),
+        column.equals("username") ? (String) value : v.username(),
+        column.equals("connectTimeoutMillis") ? (Long) value : v.connectTimeoutMillis(),
+        column.equals("maxPoolSize") ? (Integer) value : v.maxPoolSize(),
+        v.enabled(),
+        column.equals("options") ? (Map<String, String>) value : v.options(),
+        column.equals("encryptedPassword") ? (String) value : v.encryptedPassword());
+  }
+
+  /** 입력을 만드는 도우미. 기본값은 규칙에 맞는 PostgreSQL 또는 MariaDB 설정이다. */
+  static final class In {
+    private String name;
+    private DatabaseType type;
+    private String host;
+    private int port;
+    private String db = "app";
+    private String user = "app_user";
+    private Duration timeout = Duration.ofSeconds(5);
+    private int pool = 5;
+    private final Map<String, String> options = new HashMap<>();
+    private boolean enabled = true;
+
+    static In pg(String sslmode) {
+      In in = new In();
+      in.name = "prod-pg";
+      in.type = DatabaseType.POSTGRESQL;
+      in.host = "db-01.example.com";
+      in.port = 5432;
+      return in.option("sslmode", sslmode);
+    }
+
+    static In maria(String sslMode) {
+      In in = new In();
+      in.name = "prod-maria";
+      in.type = DatabaseType.MARIADB;
+      in.host = "maria.example.com";
+      in.port = 3306;
+      return in.option("sslMode", sslMode);
+    }
+
+    In name(String value) {
+      name = value;
+      return this;
+    }
+
+    In type(DatabaseType value) {
+      type = value;
+      return this;
+    }
+
+    In host(String value) {
+      host = value;
+      return this;
+    }
+
+    In port(int value) {
+      port = value;
+      return this;
+    }
+
+    In db(String value) {
+      db = value;
+      return this;
+    }
+
+    In user(String value) {
+      user = value;
+      return this;
+    }
+
+    In timeout(Duration value) {
+      timeout = value;
+      return this;
+    }
+
+    In pool(int value) {
+      pool = value;
+      return this;
+    }
+
+    In enabled(boolean value) {
+      enabled = value;
+      return this;
+    }
+
+    /** null 값이면 그 옵션을 뺀다. */
+    In option(String optionName, String value) {
+      if (value == null) {
+        options.remove(optionName);
+      } else {
+        options.put(optionName, value);
+      }
+      return this;
+    }
+
+    /** 메시지에 나오면 안 되는 입력 값들. */
+    List<String> values() {
+      List<String> values = new ArrayList<>(List.of(host, db, user));
+      values.addAll(options.values());
+      return values;
+    }
+
+    ConnectionInput build() {
+      return new ConnectionInput(name, type, host, port, db, user, timeout, pool, options, enabled);
+    }
+
+    @Override
+    public String toString() {
+      return build().toString();
+    }
+  }
+
+  /** 정해진 순서와 허용 목록을 가진 Provider. 접속하지 않고 받은 것을 기록한다. */
+  private final class FakeProvider implements DatabaseProvider {
+    private final DatabaseType type;
+    private final Optional<TlsModeOrder> order;
+    private final Map<String, Set<String>> allowed;
+    final List<ConnectionSettings> tested = new ArrayList<>();
+    final List<ConnectionPassword> passwords = new ArrayList<>();
+    final List<String> receivedPasswords = new ArrayList<>();
+    Supplier<ConnectionTestResult> result;
+    Runnable duringTest = () -> {};
+
+    FakeProvider(DatabaseType type, TlsModeOrder order, Map<String, Set<String>> allowed) {
+      this.type = type;
+      this.order = Optional.of(order);
+      this.allowed = allowed;
+      this.result = () -> ConnectionTestResult.success(type.name(), "1", Duration.ofMillis(2));
+    }
+
+    @Override
+    public DatabaseType type() {
+      return type;
+    }
+
+    @Override
+    public ConnectionTestResult testConnection(
+        ConnectionSettings settings, ConnectionPassword password) {
+      events.add("provider.testConnection");
+      assertThat(password.isDestroyed()).isFalse();
+      tested.add(settings);
+      passwords.add(password);
+      receivedPasswords.add(new String(password.copyChars()));
+      duringTest.run();
+      return result.get();
+    }
+
+    @Override
+    public void checkSettings(ConnectionSettings settings) {
+      if (settings.type() != type) {
+        throw new IllegalArgumentException("다른 종류");
+      }
+      events.add("provider.checkSettings");
+      for (Map.Entry<String, String> option : settings.options().entrySet()) {
+        Set<String> values = allowed.get(option.getKey());
+        if (values == null || !values.contains(option.getValue())) {
+          throw InvalidConnectionSettingsException.optionNotAllowed(option.getKey());
+        }
+      }
+    }
+
+    @Override
+    public Optional<TlsModeOrder> tlsModeOrder() {
+      return order;
+    }
+  }
+
+  /** 닫기를 기록하는 풀. 열기는 카탈로그가 부르지 않아야 한다. */
+  private final class FakePools implements ConnectionPools {
+    final List<ConnectionId> closed = new ArrayList<>();
+    final List<Long> writesAtClose = new ArrayList<>();
+    RuntimeException closeFailure;
+    int opens;
+
+    @Override
+    public void open(ConnectionId id, ConnectionSettings settings, ConnectionPassword password) {
+      opens++;
+    }
+
+    @Override
+    public void close(ConnectionId id) {
+      events.add("pools.close");
+      closed.add(id);
+      writesAtClose.add(repository.writes());
+      if (closeFailure != null) {
+        throw closeFailure;
+      }
+    }
+
+    @Override
+    public boolean isOpen(ConnectionId id) {
+      return false;
+    }
+
+    @Override
+    public void closeAll() {}
+  }
+
+  /** 카탈로그의 System.Logger (기본 구현은 java.util.logging) 를 모든 수준에서 붙잡는다. */
+  private static final class LogCapture extends Handler {
+    private final Logger logger;
+    private final Level previousLevel;
+    private final boolean previousParents;
+    final List<String> lines = new CopyOnWriteArrayList<>();
+
+    private LogCapture(Logger logger) {
+      this.logger = logger;
+      this.previousLevel = logger.getLevel();
+      this.previousParents = logger.getUseParentHandlers();
+    }
+
+    static LogCapture start(String name) {
+      LogCapture capture = new LogCapture(Logger.getLogger(name));
+      capture.setLevel(Level.ALL);
+      capture.logger.setLevel(Level.ALL);
+      capture.logger.setUseParentHandlers(false);
+      capture.logger.addHandler(capture);
+      return capture;
+    }
+
+    @Override
+    public void publish(LogRecord record) {
+      lines.add(
+          record.getLevel()
+              + " "
+              + new SimpleFormatter().formatMessage(record)
+              + (record.getThrown() == null ? "" : " thrown=" + record.getThrown()));
+    }
+
+    @Override
+    public void flush() {}
+
+    @Override
+    public void close() {}
+
+    void stop() {
+      logger.removeHandler(this);
+      logger.setLevel(previousLevel);
+      logger.setUseParentHandlers(previousParents);
+    }
+
+    String text() {
+      return String.join("\n", lines);
+    }
+  }
+}

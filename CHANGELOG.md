@@ -8,9 +8,44 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 
 ### Phase 1 (진행 중)
 
-남은 문제: [docs/BACKLOG.md](docs/BACKLOG.md). P1-01 과 P1-02 는 Phase 1 의 범위(DB 연결, Provider, 관리자 토큰)가 아니라 P0-D 리뷰와 P1-01 리뷰의 후속이다. P1-03 이 Phase 1 범위의 첫 태스크(관리자 토큰), P1-04 가 둘째(마스터 키와 비밀번호 암호)다. P1-05 는 사용자 요청에 따라 Java 기준선을 17 로 맞춘 태스크다. P1-06 은 사용자 결정에 따라 Metadata 저장소를 내장 SQLite 로 바꾼 태스크다. P1-07 은 업무 DB Provider 의 첫 태스크(MariaDB, PostgreSQL)이고 P1-06 리뷰 후속을 함께 했다. P1-07a 는 Windows CI 의 selftest i6 실패(CI-1)만 고친 작은 태스크다. P1-07b 는 그다음 Windows CI 실패(selftest d11)와 Linux CI 에서 한 번 실패한 desktop 감독 시험을 고친 작은 태스크다. P1-08 은 둘로 나눴다(2026-11-24): P1-08a 는 P1-07 리뷰 후속(R1–R7)이고, 다음은 P1-08b 저장소 V2(`database_connection`, 암호화한 비밀번호), P1-09 관리 API 와 CORS, P1-10 Oracle, P1-11 MSSQL, P1-12 Phase 1 마무리다. P1-07c 는 P1-08a 다음에 Windows CI 의 그다음 실패(`cargo-test-check.sh` 가 Windows 형식 `unittests src\lib.rs` 를 lib 블록으로 보지 못함)를 고치고 P1-08a 리뷰 후속을 문서와 Javadoc 에 반영한 작은 태스크다. 릴리스는 Phase 8 로 미뤘다(2026-11-23).
+남은 문제: [docs/BACKLOG.md](docs/BACKLOG.md). P1-01 과 P1-02 는 Phase 1 의 범위(DB 연결, Provider, 관리자 토큰)가 아니라 P0-D 리뷰와 P1-01 리뷰의 후속이다. P1-03 이 Phase 1 범위의 첫 태스크(관리자 토큰), P1-04 가 둘째(마스터 키와 비밀번호 암호)다. P1-05 는 사용자 요청에 따라 Java 기준선을 17 로 맞춘 태스크다. P1-06 은 사용자 결정에 따라 Metadata 저장소를 내장 SQLite 로 바꾼 태스크다. P1-07 은 업무 DB Provider 의 첫 태스크(MariaDB, PostgreSQL)이고 P1-06 리뷰 후속을 함께 했다. P1-07a 는 Windows CI 의 selftest i6 실패(CI-1)만 고친 작은 태스크다. P1-07b 는 그다음 Windows CI 실패(selftest d11)와 Linux CI 에서 한 번 실패한 desktop 감독 시험을 고친 작은 태스크다. P1-08 은 둘로 나눴다(2026-11-24): P1-08a 는 P1-07 리뷰 후속(R1–R7)이고, 다음은 P1-08b 저장소 V2(`database_connection`, 암호화한 비밀번호), P1-09 관리 API 와 CORS, P1-10 Oracle, P1-11 MSSQL, P1-12 Phase 1 마무리다. P1-07c 는 P1-08a 다음에 Windows CI 의 그다음 실패(`cargo-test-check.sh` 가 Windows 형식 `unittests src\lib.rs` 를 lib 블록으로 보지 못함)를 고치고 P1-08a 리뷰 후속을 문서와 Javadoc 에 반영한 작은 태스크다. P1-08b 는 P1-08 의 B 부분(연결 저장)이다. 릴리스는 Phase 8 로 미뤘다(2026-11-23).
 
-#### P1-07c Windows CI 의 cargo-test-check(`src\lib.rs`)와 P1-08a 리뷰 후속 (커밋 전)
+#### P1-08b 연결 저장 (커밋 전)
+
+태스크 T-20261128-080107-692d. P1-08 요청의 B 부분이다(P1-08a 는 A 부분). 사람의 결정(2026-11-24) Q1 「계획안 + TLS 약화 시 재입력 (권장)」과 Q2 「나중에 (권장)」([docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-4)에 따랐다. 결정은 [ADR-028](docs/ADR/ADR-028-connection-storage.md)(제안)이다. HTTP API 는 없다(P1-09).
+
+##### 추가
+
+- 저장소 V2(`V2__create_database_connection.sql`): `database_connection`(STRICT, 모든 TEXT 는 `COLLATE BINARY`, 이름 키의 UNIQUE, CHECK: id 의 `ConnectionId` 규칙과 바이트 길이·ASCII, 종류, 포트, 한도, `qh<n>.<kid>.<본문>` 모양의 암호문, V1 과 같은 시각 GLOB 에 `julianday` 검사)와 `database_connection_option`(`ON DELETE CASCADE`). 원시 JDBC URL 과 질의 제한 시간 열은 없다([docs/ERD.md](docs/ERD.md)).
+- 연결 카탈로그(`ConnectionCatalog`: create, get, list, update, delete, testStored, keyReport)와 포트 `ConnectionRepository`, 구현 `JdbcConnectionRepository`. 입력은 검증하지 않은 `ConnectionInput` 이고 저장소나 암호를 부르기 전에 도메인과 Provider 의 `checkSettings` 로 거부한다. 다시 읽을 때 규칙을 어긴 행은 `STORED_CONNECTION_INVALID`(필드 이름만)이고 목록은 그 행을 id 만으로 보이며 삭제는 된다. 오류는 `ConnectionCatalogException` 의 고정 종류(임시 ErrorCode, 원인 없음)이고 저장소 실패는 Queen 결정으로 `STORE_FAILED` 다.
+- 비밀번호의 AAD 를 접속 대상에 묶었다(레코드 id `<connection_id>:b1:<SHA-256 hex>`, binding 은 종류, 호스트, 포트, 데이터베이스 이름, 사용자, 옵션). 저장소에서 그 필드를 바꾸면 복호화가 실패한다.
+- 새 비밀번호 없는 수정의 정책 `PasswordRebindPolicy`(Q1): 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면 `PASSWORD_REQUIRED`, 데이터베이스 이름이나 TLS 가 아닌 옵션, 같거나 강한 TLS 는 다시 암호화, 나머지는 바이트 그대로 둔다. TLS 순서는 Provider 의 `tlsModeOrder()` 다(PostgreSQL `sslmode` disable < allow < prefer < require < verify-ca < verify-full, 기본 prefer. MariaDB `sslMode` disable < trust < verify-ca < verify-full, 기본 disable).
+- 기동 때의 키 보고(Q2): 싱글턴을 모두 만든 뒤, 포트를 열기 전에 한 줄(INFO 「저장된 접속 비밀번호의 키 보고: 전체 N, 현재 마스터 키 N, 다른 키 0 {}, 읽지 못함 0」, 다른 키나 읽지 못한 값이 있으면 WARN 과 다시 입력하라는 글). 실패해도 기동은 계속한다.
+- 앱 배선: 자동 구성 `ConnectionCatalogConfiguration`(`MetadataDatabaseAutoConfiguration` 다음, Boot 의 트랜잭션 자동 구성 앞, `OpenedMetadataStore` 가 있을 때만).
+- `SecretCipher` 의 `char[]` 메서드(`encrypt(char[], …)`, `decryptChars`)와 도메인 형식 `ConnectionName`, `ConnectionDraft`, `StoredConnection`, `TlsModeOrder`, `ConnectionCatalogException`.
+
+##### 변경
+
+- 앱의 트랜잭션 관리자는 하나이고 BEGIN 을 지킨다(`JdbcConnectionRepository.transactionManager`). Boot 의 `DataSourceTransactionManagerAutoConfiguration` 은 물러나고 Boot 의 `TransactionTemplate` 도 그것을 쓴다. 까닭: sqlite-jdbc 3.53.4.0 은 `begin immediate;` 가 실패해도 자동 커밋 표시를 되돌리지 않아, 보통 Spring 관리자에서는 BUSY 한 번 뒤에 그 풀 연결의 다음 쓰기가 원자적이지 않았다(실제 저장소에서 재현, [docs/ADR/ADR-028-connection-storage.md](docs/ADR/ADR-028-connection-storage.md) 결정 5). 지키는 DataSource 는 다시 감싸지 않는다.
+- `SecretCipherException.Reason.INVALID_PLAINTEXT`: 유효하지 않은 유니코드 평문은 이제 `IllegalArgumentException` 이 아니라 이 이유다(P104-R1 완료). 포트 Javadoc 이 모든 예외를 적는다.
+- 도메인이 접속 이름, 사용자, 옵션 값, 비밀번호의 짝 없는 서로게이트를 거부한다. 이름을 거부하는 `InvalidConnectionSettingsException` 의 필드는 `name` 이다(Javadoc).
+- Provider SPI 와 포트 `DatabaseProvider` 에 `tlsModeOrder()` 와 `checkSettings` 를 더했다. `JdbcDatabaseProvider` 의 생성자가 순서와 허용 값이 다르면 기동을 멈춘다([docs/ADR/ADR-027-database-provider.md](docs/ADR/ADR-027-database-provider.md) 결정 3).
+- `BootJarIntegrationTest` 와 `MetadataStartupIntegrationTest` 는 Flyway 기록 `[1, 2]` 를 기대한다. `BootJarIntegrationTest` 는 키 보고 줄로 새 자동 구성이 실행 JAR 에 등록된 것도 본다.
+- Javadoc 과 문서(P1-07c 리뷰 1회차 R1, low): Hikari 가 드라이버 메시지를 남기는 로그 수준은 어느 것이든이다(ERROR, WARN, INFO, DEBUG. 예: `PoolBase.checkValidationSupport` 는 연결 확인 실패의 메시지를 ERROR 로 남긴다). `ConnectionFailedException`, `DriverConnectDataSource`, `HikariConnectionPools`(주석만), ADR-027 결정 9, [docs/SECURITY.md](docs/SECURITY.md), 위 P1-07c 항목, [docs/BACKLOG.md](docs/BACKLOG.md) P107-R3 을 고쳤다. P107-R3 은 HikariPool 의 `beginRequest`·`endRequest`, `abort`, `ProxyConnection.close` 의 `rollback` 을 더하고 javap 로 본 범위(HikariCP 7.0.2 의 `PoolBase`, `HikariPool`, `ProxyConnection`)를 적는다.
+- 문서(P1-07c 리뷰 1회차 R2, info): BACKLOG CI-3 에 닮은꼴 `unittests srclib.rs` 시나리오를 (4)로 적었다. 보호 파일 `selftest.sh` 는 바꾸지 않았다.
+- 문서: P1-07c 의 커밋 표시를 e842b66 (2026-11-28) 로 바꿨다. P1-07c 코드(공개 저장소의 04807f1)의 CI 실행 46079919055 는 세 작업이 모두 성공한 첫 실행이다: `gates (ubuntu-24.04)` 의 selftest `--no-skip`(c-w1–c-w4 포함), build, test(runtime 단위 1146, vitest 44, cargo test 79, cargo-test-check OK), lint, integration 54 가 모두 `GATE PASS`, `desktop (macos-15)` 의 build·test·lint PASS, `desktop (windows-2025, --desktop-only)` 의 build PASS, selftest PASS(건너뛴 시나리오 2 개, c-w1–c-w4 PASS), vitest 44, `cargo test` 41 건 통과와 cargo-test-check `lib=41` OK, 그리고 Windows 에서 처음 돈 `lint.sh` PASS. Windows 의 runtime 은 CI 에서 돌지 않아 여전히 미검증이다([docs/BACKLOG.md](docs/BACKLOG.md) CI-1, PLAT-1, [docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「CI」).
+- 문서: ERD, ADR-028(새), ADR-024, ADR-006, ADR-026(트랜잭션 규칙과 `setReadOnly(true)` 의 관찰), ADR-027, DATABASE_SUPPORT, DEPLOYMENT(키 교체: 백업에는 암호문만, 키가 맞지 않으면 `PASSWORD_KEY_UNKNOWN` 과 기동 때의 개수 줄, P104-4 까지는 다시 입력), SECURITY, ARCHITECTURE, TEST_PLAN, BACKLOG(P104-3, P104-R1, P106-6 완료, P104-4 는 목표를 「Phase 1 마무리 전 (P1-12 또는 작은 P1-08c)」로, P108-1–P108-8 추가), REQUIREMENTS(AR-4 의 Q1·Q2).
+
+##### 보안
+
+- 비밀번호는 암호문으로만 저장되고(CHECK 가 평문을 거부한다) 평문은 `char[]` 로 다룬 뒤 지운다(최선 노력). 행의 대상 필드를 저장소에서 바꾸거나 암호문을 다른 행으로 옮기면 복호화가 실패한다. 새 비밀번호 없이 대상을 바꾸거나 TLS 를 약하게 하면 비밀번호를 다시 받는다.
+- 암호화·복호화와 업무 DB 시험은 저장소 트랜잭션 밖에서 하고, 로그는 클래스 이름, SQLite 코드, 연결 id, 개수와 kid 만 적는다.
+
+- 남은 것: 행의 되돌리기·재생 감지(P108-1), Spring JDBC TRACE 매개변수 로그의 암호문(P108-2, 확인하지 않았다), 호스트의 문자열 비교(P108-3), 대상·인증을 바꾸는 옵션을 더할 때의 분류(P108-4), verify-ca 아래 모드의 중간자 비밀번호 노출(P108-5, P1-09 에서 P108A-R3·P107-6 과 함께), BEGIN 을 지키지 않는 다른 트랜잭션 경로(P108-6), 키 보고의 kid 읽기(P108-7), 커밋된 쓰기가 드물게 BUSY 로 보고되는 창과 쓰기마다의 두 번째 잠금, 느슨한 날짜 해석, 버전 넘침(P108-8), 이전 키 입력과 일괄 재암호화(P104-4). CI 실행, Windows·Linux, 실제 TLS 서버, 실행 JAR 자식 프로세스의 `System.Logger` 경로는 미검증이다.
+
+테스트(macOS arm64 로컬, 개발 run T6 이 마지막 트리에 돌린 게이트 스크립트 네 개, 모두 exit 0): runtime 단위 1537(P1-07c 의 1146 에서 +391, 건너뜀 0), 통합 58(54 에서 +4: `MetadataV2UpgradeIntegrationTest` 2, MariaDB·PostgreSQL 컨테이너 클래스에 연결 저장 순서 1 건씩), vitest 44, cargo test 79, `selftest.sh` 283 시나리오. 모듈 수와 새 시험은 [docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「테스트 수」에 있다.
+
+#### P1-07c Windows CI 의 cargo-test-check(`src\lib.rs`)와 P1-08a 리뷰 후속 — e842b66 (2026-11-28)
 
 태스크 T-20261124-153252-6be6. 사람의 결정(2026-11-24) 「작은 태스크 P1-07c (권장)」([REQUIREMENTS.md](docs/REQUIREMENTS.md))에 따라 보호 파일 `scripts/gate/cargo-test-check.sh` 의 lib 블록을 알아보는 줄(과 그 옆 주석 한 줄)과 `scripts/gate/selftest.sh` 의 Windows 형식 cargo 시나리오만 바꿨다. 사람은 이 태스크에서만, 이 목적에만 두 보호 파일을 바꾸는 데 동의했다. CI-3(P1-07a 리뷰 R1·R2, P1-07b 리뷰 R1)은 이 동의에 들지 않아 그대로다.
 
@@ -21,7 +56,7 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 
 ##### 변경
 
-- Javadoc 과 문서(P1-08a 리뷰 1회차 R1, low): 드라이버 메시지가 남을 수 있는 풀의 경로를 예로 고쳤다. `Driver.connect` 뒤에 HikariCP 7.0.2 가 그 Connection 에 부르는 모든 호출(연결 준비의 `setReadOnly`, `getAutoCommit`, `getTransactionIsolation`, `getNetworkTimeout`/`setNetworkTimeout`, `isValid` 같은 것, 빌릴 때의 확인, 돌려받을 때의 상태 되돌리기, close)이 Hikari 의 로그(WARN/INFO/DEBUG)와 예외 원인에 드라이버 메시지를 남길 수 있고, P1-12 의 감싸기는 이름을 든 몇 메서드가 아니라 Connection 전체(또는 Hikari 가 부르는 모든 메서드)여야 한다(`ConnectionFailedException`, `DriverConnectDataSource`, `HikariConnectionPools`, ADR-027 결정 9, [docs/SECURITY.md](docs/SECURITY.md), [docs/BACKLOG.md](docs/BACKLOG.md) P107-R3). 주석만 바꿨고 Java 코드는 그대로다.
+- Javadoc 과 문서(P1-08a 리뷰 1회차 R1, low): 드라이버 메시지가 남을 수 있는 풀의 경로를 예로 고쳤다. `Driver.connect` 뒤에 HikariCP 7.0.2 가 그 Connection 에 부르는 모든 호출(연결 준비의 `setReadOnly`, `getAutoCommit`, `getTransactionIsolation`, `getNetworkTimeout`/`setNetworkTimeout`, `isValid` 같은 것, 빌릴 때의 확인, 돌려받을 때의 상태 되돌리기, close)이 Hikari 의 로그(수준은 어느 것이든. 이 항목은 처음에 WARN·INFO·DEBUG 만 적었고 ERROR 를 빠뜨렸다. P1-08b 에서 고침, 아래 P1-08b 「변경」)와 예외 원인에 드라이버 메시지를 남길 수 있고, P1-12 의 감싸기는 이름을 든 몇 메서드가 아니라 Connection 전체(또는 Hikari 가 부르는 모든 메서드)여야 한다(`ConnectionFailedException`, `DriverConnectDataSource`, `HikariConnectionPools`, ADR-027 결정 9, [docs/SECURITY.md](docs/SECURITY.md), [docs/BACKLOG.md](docs/BACKLOG.md) P107-R3). 주석만 바꿨고 Java 코드는 그대로다.
 - 문서(P1-08a 리뷰 1회차 R2, low): Ryuk 노출의 범위를 좁혔다. 2026-11-24 한 번의 실행(Testcontainers 2.0.5, `testcontainers/ryuk:0.14.0`)에서 본 것이고 P1-07 부터의 통합 시험에 해당한다. 그 전 태스크는 더 오래된 Testcontainers 를 썼고 확인하지 않았다. LAN 에서 닿는지(호스트 방화벽)도 확인하지 않았다. 남은 위험: 같은 Docker 데몬에서 다른 프로젝트의 Testcontainers 실행은 여전히 자기 Ryuk 를 `0.0.0.0`·`::` 에 연다. 머신 수준의 설정(예: `~/.testcontainers.properties` 의 `ryuk.disabled`, 방화벽 규칙)은 이 프로젝트 밖의 사람의 결정이다([docs/BACKLOG.md](docs/BACKLOG.md) P107-11, P108A-R2).
 - 문서(P1-08a 리뷰 1회차 R3–R6, info): BACKLOG 에 P108A-R3(pgjdbc 의 서버가 이끄는 GSS/JAAS 경로), P108A-R4(세션 검사는 Ryuk 를 이름으로만 찾는다), P108A-R5(Connector/J 의 주 값 `allow` 를 빼는 까닭, 연결 API 의 열린 선택. [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) 「옵션 값」), P108A-R6(값 집합이 없거나 빈 옵션은 첫 `ConnectionProperties.build` 에서야 드러난다)을 적었다.
 - 문서: P1-08a 의 커밋 표시를 5bd3315 (2026-11-24) 로 바꿨다. CI 실행 45291231932 의 Windows 결과와 사람의 결정, P1-08a 코드(공개 저장소의 e1ae6fb)의 실행 45341111870 결과를 적었다: `gates (ubuntu-24.04)` 성공(runtime 단위 1146, vitest 44, cargo test 79, 통합 54. CI 의 통합 시험이 처음으로 `TESTCONTAINERS_RYUK_DISABLED=true` 로 돌았고 세션 검사가 Linux 에서 통과했다), `desktop (macos-15)` 성공, `desktop (windows-2025)` 는 45291231932 와 같은 `[LIB_WITHOUT_TESTS]` 에서 실패([docs/BACKLOG.md](docs/BACKLOG.md) CI-1, PLAT-1, [docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「CI」). `.github/workflows/ci.yml` 은 머리 주석만 바꿨다.

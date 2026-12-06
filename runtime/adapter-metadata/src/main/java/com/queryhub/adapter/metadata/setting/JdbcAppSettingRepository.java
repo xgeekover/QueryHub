@@ -1,10 +1,8 @@
 package com.queryhub.adapter.metadata.setting;
 
+import com.queryhub.adapter.metadata.StoreTimestamps;
 import com.queryhub.application.setting.AppSettingRepository;
 import java.time.Clock;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -33,11 +31,8 @@ public final class JdbcAppSettingRepository implements AppSettingRepository {
           + " ON CONFLICT (setting_key) DO UPDATE SET setting_value = excluded.setting_value,"
           + " updated_at = excluded.updated_at";
 
-  /** 저장 시각 형식 (UTC, 고정 폭, 마이크로초). */
-  static final String TIMESTAMP_PATTERN = "uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'";
-
-  private static final DateTimeFormatter TIMESTAMP =
-      DateTimeFormatter.ofPattern(TIMESTAMP_PATTERN, Locale.ROOT).withZone(ZoneOffset.UTC);
+  /** 저장 시각 형식 (UTC, 고정 폭, 마이크로초). database_connection 과 같은 형식이다({@link StoreTimestamps}). */
+  static final String TIMESTAMP_PATTERN = StoreTimestamps.PATTERN;
 
   private final JdbcClient jdbcClient;
   private final Clock clock;
@@ -65,7 +60,7 @@ public final class JdbcAppSettingRepository implements AppSettingRepository {
 
   /** Clock 의 현재 시각을 UTC 고정 폭 문자열로 바꾼다(마이크로초 아래는 버린다). Clock 의 시간대는 쓰지 않는다. */
   String utcNow() {
-    return TIMESTAMP.format(clock.instant());
+    return StoreTimestamps.format(clock.instant());
   }
 
   /** 키 계약을 확인한다. SQL 을 실행하기 전에 호출한다. 메시지에 키 값은 넣지 않는다. */

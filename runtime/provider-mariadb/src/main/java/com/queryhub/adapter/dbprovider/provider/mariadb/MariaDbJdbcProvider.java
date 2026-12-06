@@ -6,12 +6,15 @@ import com.queryhub.adapter.dbprovider.StandardFailureClassifier;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.sql.Driver;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -34,6 +37,10 @@ import java.util.Set;
  * socketFactory 등)는 이름을 밝혀 거부된다. {@code sslMode} 의 값은 {@link #SSL_MODES} 중 하나와 정확히 같아야 한다.
  * Connector/J 3.5.11 이 함께 받는 {@code allow} 와 별칭(DISABLED, 0, false, REQUIRED, VERIFY_CA,
  * VERIFY_IDENTITY, 1, true), 대소문자 변형은 일부러 받지 않는다 (별칭은 드라이버 버전마다 다르다).
+ *
+ * <p>TLS 모드 순서 ({@link #TLS_MODE_ORDER}, P1-08b F11): disable, trust, verify-ca, verify-full 이 약한
+ * 것부터 강한 것 순서이고, 옵션이 없을 때 Connector/J 는 disable 을 쓴다 (credentialType 플러그인이 VERIFY_FULL 을 강제하는 경우는
+ * credentialType 이 허용 옵션이 아니라서 생기지 않는다). 허용 값 {@link #SSL_MODES} 는 이 목록에서 만든다.
  */
 public final class MariaDbJdbcProvider implements JdbcProviderSpi {
 
@@ -48,10 +55,19 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
    */
   static final int ER_DBACCESS_DENIED_ERROR = 1044;
 
-  /** Connector/J 3.5.11 SslMode 의 기본 이름 (allow 제외). */
-  static final Set<String> SSL_MODES = Set.of("disable", "trust", "verify-ca", "verify-full");
+  /**
+   * Connector/J 3.5.11 SslMode 의 기본 이름 (allow 제외), 약한 것부터 강한 것 순서. 기본값은 옵션이 없을 때 Connector/J 가 쓰는
+   * disable. 허용 값의 유일한 출처다.
+   */
+  static final TlsModeOrder TLS_MODE_ORDER =
+      new TlsModeOrder(
+          "sslMode", List.of("disable", "trust", "verify-ca", "verify-full"), "disable");
 
-  static final Map<String, Set<String>> ALLOWED_OPTIONS = Map.of("sslMode", SSL_MODES);
+  /** sslMode 의 허용 값: {@link #TLS_MODE_ORDER} 의 값 목록 그대로. */
+  static final Set<String> SSL_MODES = Set.copyOf(TLS_MODE_ORDER.values());
+
+  static final Map<String, Set<String>> ALLOWED_OPTIONS =
+      Map.of(TLS_MODE_ORDER.optionName(), SSL_MODES);
 
   private static final int MAX_CAUSE_DEPTH = 16;
 
@@ -87,6 +103,11 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
   @Override
   public Map<String, Set<String>> allowedOptions() {
     return ALLOWED_OPTIONS;
+  }
+
+  @Override
+  public Optional<TlsModeOrder> tlsModeOrder() {
+    return Optional.of(TLS_MODE_ORDER);
   }
 
   @Override

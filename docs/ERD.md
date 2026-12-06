@@ -1,6 +1,6 @@
 # QueryHub 메타데이터 ERD
 
-Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting` 하나다. 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
+Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting`(V1)과 P1-08b(커밋 전)의 `database_connection`·`database_connection_option`(V2)이다. 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
 
 ## 저장소 파일 배치 (구현됨, P1-06)
 
@@ -50,6 +50,72 @@ CREATE TABLE app_setting (
 - 시드 행은 넣지 않는다. 설정 키의 의미는 그 기능을 구현하는 Phase 가 정한다(설계 §4: API 서비스 스위치, 기본 제한값, 이력 보존 기간 — 계획).
 - 남은 문제: `setting_value` 에 저장소 계약의 길이 한도가 없다. SQLite 는 TEXT 를 자르지 않는다(P0-B 의 MariaDB TEXT 65,535 바이트 잘림은 없어졌다). 한도는 처음 값을 쓰는 기능이 정한다([BACKLOG.md](BACKLOG.md) P0B-R3).
 
+### database_connection, database_connection_option (구현됨, P1-08b (커밋 전))
+
+원본: `runtime/adapter-metadata/src/main/resources/db/migration/V2__create_database_connection.sql`. 저장소: `runtime/adapter-metadata/src/main/java/com/queryhub/adapter/metadata/connection/JdbcConnectionRepository.java` (포트 `ConnectionRepository`). 결정은 [ADR-028](ADR/ADR-028-connection-storage.md).
+
+```sql
+CREATE TABLE database_connection (
+    connection_id          TEXT NOT NULL COLLATE BINARY
+                           CHECK (length(CAST(connection_id AS BLOB)) BETWEEN 1 AND 64
+                                  AND length(connection_id) = length(CAST(connection_id AS BLOB))
+                                  AND connection_id GLOB '[A-Za-z0-9]*'
+                                  AND connection_id NOT GLOB '*[^A-Za-z0-9_-]*'),
+    connection_name        TEXT NOT NULL COLLATE BINARY,
+    name_key               TEXT NOT NULL COLLATE BINARY,
+    database_type          TEXT NOT NULL COLLATE BINARY
+                           CHECK (database_type IN ('POSTGRESQL', 'MARIADB', 'ORACLE', 'MSSQL')),
+    host                   TEXT NOT NULL COLLATE BINARY,
+    port                   INTEGER NOT NULL
+                           CHECK (port BETWEEN 1 AND 65535),
+    database_name          TEXT NOT NULL COLLATE BINARY,
+    username               TEXT NOT NULL COLLATE BINARY,
+    encrypted_password     TEXT NOT NULL COLLATE BINARY
+                           CHECK (encrypted_password GLOB 'qh[1-9]*.?*.?*'
+                                  AND encrypted_password NOT GLOB '*[^A-Za-z0-9._-]*'),
+    connect_timeout_millis INTEGER NOT NULL
+                           CHECK (connect_timeout_millis BETWEEN 1000 AND 120000),
+    max_pool_size          INTEGER NOT NULL
+                           CHECK (max_pool_size BETWEEN 1 AND 20),
+    enabled                INTEGER NOT NULL
+                           CHECK (enabled IN (0, 1)),
+    row_version            INTEGER NOT NULL
+                           CHECK (row_version >= 1),
+    created_at             TEXT NOT NULL
+                           CHECK (created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'
+                                  AND julianday(created_at) IS NOT NULL),
+    updated_at             TEXT NOT NULL
+                           CHECK (updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'
+                                  AND julianday(updated_at) IS NOT NULL),
+    CONSTRAINT pk_database_connection PRIMARY KEY (connection_id),
+    CONSTRAINT uq_database_connection_name_key UNIQUE (name_key)
+) STRICT;
+
+CREATE TABLE database_connection_option (
+    connection_id TEXT NOT NULL COLLATE BINARY,
+    option_name   TEXT NOT NULL COLLATE BINARY,
+    option_value  TEXT NOT NULL COLLATE BINARY,
+    CONSTRAINT pk_database_connection_option PRIMARY KEY (connection_id, option_name),
+    CONSTRAINT fk_database_connection_option_connection FOREIGN KEY (connection_id)
+        REFERENCES database_connection (connection_id) ON DELETE CASCADE
+) STRICT;
+```
+
+| 컬럼 | 비고 |
+|---|---|
+| `connection_id` | 기본 키. `ConnectionId` 규칙(`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`)과 같다. 바이트 길이 1–64 이고 `length(x) = length(CAST(x AS BLOB))` 가 NUL 과 ASCII 밖의 글자를 막는다. 카탈로그가 UUID v4 로 만든다 |
+| `connection_name`, `name_key` | 이름은 NFC 로 정규화한 표시 이름(대소문자 그대로), 키는 `Locale.ROOT` 소문자 뒤 NFC 다. 유일성은 `uq_database_connection_name_key` 이고(대소문자를 가리지 않는다), 이름 규칙(1–100 코드 포인트 등)은 도메인이 지킨다. 다시 읽을 때 키가 이름과 맞지 않으면 그 행은 `STORED_CONNECTION_INVALID`(필드 `name`)다 |
+| `database_type` | 네 종류의 이름. Provider 가 없는 종류(ORACLE, MSSQL)의 행은 다시 읽을 때 규칙 위반이다 |
+| `host`, `port`, `database_name`, `username` | `ConnectionSettings` 의 값 그대로(호스트는 IPv6 대괄호 없이, 대소문자 그대로) |
+| `encrypted_password` | [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md) 형식 v1 의 암호문. CHECK 는 느슨한 `qh<n>.<kid>.<본문>` 모양(평문, 빈 값, `qh1.k1.`, `qh0…`, 공백을 거부한다)이고 형식 검사는 암호 어댑터가 한다. AAD 는 접속 대상 필드에 묶인다(ADR-028 결정 2) |
+| `connect_timeout_millis`, `max_pool_size`, `enabled` | 도메인 한도(1–120 초, 1–20)와 0·1 |
+| `row_version` | 1 에서 시작해 쓰기마다 1 씩 는다. 수정과 삭제의 낙관적 잠금이다 |
+| `created_at`, `updated_at` | V1 과 바이트까지 같은 GLOB(`MigrationScriptConventionTest` 가 비교한다)에 `julianday(x) IS NOT NULL` 을 더했다(13월, 32일, 25시를 거부한다). 2월 30일 같은 값은 지나가고 SMART 해석으로 2월 28일로 읽힌다(BACKLOG P108-8) |
+| `database_connection_option` | 연결마다 옵션 하나에 한 행. 이름은 대소문자를 가린다. `ON DELETE CASCADE` 로 연결과 함께 지워진다(`foreign_keys=ON`) |
+
+- 원시 `jdbc_url` 과 질의 제한 시간 열은 없다(P107-1, 질의는 Phase 2). 시드 행도 없다. 명세의 `connectionProperties` 는 `database_connection_option` 이다.
+- 읽기는 LEFT JOIN 한 문장이고 목록은 `name_key`, `connection_id` 의 바이트 순서다. 쓰기는 짧은 트랜잭션 하나다(ADR-028 결정 5).
+
 ## ERD 초안 (계획)
 
 설계 §4. 테이블은 그 기능을 구현하는 Phase 가 자기 Flyway 마이그레이션으로 더한다.
@@ -70,7 +136,7 @@ audit_log, app_setting (독립)
 
 | 엔티티 (테이블) | 명세 필드 | 설계 변경 | 목표 |
 |---|---|---|---|
-| DatabaseConnection (`database_connection`) | id, connectionName, databaseType, host, port, databaseName, username, encryptedPassword, jdbcUrl, connectionProperties, connectionTimeout, enabled, createdAt, updatedAt | `maxPoolSize`, `queryTimeoutSeconds` 추가. `connectionName` 유니크. 비밀번호는 AES-256-GCM([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 계획 (P1-08: V2 마이그레이션, 암호화한 비밀번호). P1-07 은 저장 없이 설정 형식(`ConnectionSettings`)과 연결 시험·풀만 만들었다. 사용자가 주는 원시 `jdbcUrl` 은 받지 않는다(P107-1, [ADR-027](ADR/ADR-027-database-provider.md)) |
+| DatabaseConnection (`database_connection`) | id, connectionName, databaseType, host, port, databaseName, username, encryptedPassword, jdbcUrl, connectionProperties, connectionTimeout, enabled, createdAt, updatedAt | `maxPoolSize`, `queryTimeoutSeconds` 추가. `connectionName` 유니크. 비밀번호는 AES-256-GCM([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 구현됨 (P1-08b (커밋 전), 위 「database_connection」). `connectionProperties` 는 `database_connection_option` 이고 `queryTimeoutSeconds` 는 아직 없다(Phase 2). P1-07 은 저장 없이 설정 형식(`ConnectionSettings`)과 연결 시험·풀만 만들었다. 사용자가 주는 원시 `jdbcUrl` 은 받지 않는다(P107-1, [ADR-027](ADR/ADR-027-database-provider.md)) |
 | SqlDefinition (`sql_definition`) | id, sqlCode, sqlName, description, databaseConnectionId, sqlContent, queryType, version, enabled, createdAt, updatedAt | `sqlCode` 유니크 | 계획 (Phase 2) |
 | SqlParameter (`sql_parameter`) | id, sqlDefinitionId, parameterName, dataType, required, defaultValue, description, validationRule, displayOrder. 타입: STRING, INTEGER, LONG, DECIMAL, BOOLEAN, DATE, TIME, DATETIME, TIMESTAMP | `multiple` 추가 (컬렉션 여부, IN 절) | 계획 (Phase 2) |
 | ApiDefinition (`api_definition`) | id, apiCode, apiName, description, endpointPath, httpMethod, sqlDefinitionId, responseType, authenticationType, cacheEnabled, cacheTtlSeconds, maxRows, timeoutSeconds, enabled, version, createdAt, updatedAt | 유니크 `(httpMethod, endpointPath)`, `apiCode` | 계획 (Phase 3) |

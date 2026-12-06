@@ -136,7 +136,15 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 
 ## CI (P0-D, 2026-11-23 부터 실행)
 
-`.github/workflows/ci.yml` 은 P0-D 에서 정의했고, 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. push 는 사람이 한다. 결정과 이유는 [ADR-020](ADR/ADR-020-ci-runs-gate-scripts.md)(제안)에 있다. P1-08a(5bd3315, 공개 저장소의 e1ae6fb) 코드를 돌린 실행 45341111870 의 결과는 다음과 같다(Queen 이 GitHub 작업 로그로 확인, [BACKLOG.md](BACKLOG.md) CI-1).
+`.github/workflows/ci.yml` 은 P0-D 에서 정의했고, 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. push 는 사람이 한다. 결정과 이유는 [ADR-020](ADR/ADR-020-ci-runs-gate-scripts.md)(제안)에 있다. P1-07c(e842b66 (2026-11-28), 공개 저장소의 04807f1) 코드를 돌린 실행 46079919055(2026-11-27 UTC)의 결과는 다음과 같다. 세 작업이 모두 성공한 첫 실행이다(Queen 이 GitHub 작업 로그로 확인, [BACKLOG.md](BACKLOG.md) CI-1, PLAT-1).
+
+| 작업 | 결과 |
+|---|---|
+| `gates (ubuntu-24.04)` | 성공. selftest `--no-skip` PASS(c-w1–c-w4 포함), `build.sh` PASS, `test.sh` PASS(runtime 단위 junit-check `TOTAL … tests=1146 executed=1146 skipped=0 failures=0`, vitest 44, cargo test 79 passed, cargo-test-check `lib=79` OK), `lint.sh` PASS, `integration.sh` PASS(junit-check `tests=54 executed=54 skipped=0 failures=0`, 94 초). 모두 `GATE PASS` |
+| `desktop (macos-15, --desktop-only)` | 성공. `build.sh`, `test.sh`(selftest PASS, vitest 44, cargo test 79 passed, cargo-test-check `lib=79` OK), `lint.sh` 모두 PASS |
+| `desktop (windows-2025, --desktop-only)` | 성공. `build.sh` PASS, `test.sh` PASS(selftest PASS, 건너뛴 시나리오 2 개, c-w1–c-w4 PASS. vitest 의 junit-check `tests=44`, `cargo test --locked` 41 건 통과, cargo-test-check `passed=41 … lib=41` OK), `lint.sh` PASS. Windows 에서 `lint.sh` 가 돈 첫 실행이다. runtime(Gradle) 단계는 `--desktop-only` 라서 돌지 않았다 |
+
+앞선 실행: P1-08a(5bd3315, 공개 저장소의 e1ae6fb) 코드를 돌린 실행 45341111870 의 결과는 다음과 같다(Queen 이 GitHub 작업 로그로 확인).
 
 | 작업 | 결과 |
 |---|---|
@@ -144,7 +152,7 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 | `desktop (macos-15, --desktop-only)` | 성공 |
 | `desktop (windows-2025, --desktop-only)` | 실패. 실행 45291231932 와 같은 자리다: `build.sh` PASS, selftest PASS(SKIP 은 i1·c-i4 둘, d11 PASS), vitest 의 junit-check `tests=44` OK, `cargo test --locked` 41 건 통과, 그 뒤 `cargo-test-check.sh --require-lib` 이 `lib=0` 으로 `[LIB_WITHOUT_TESTS]`(Windows 형식 머리 줄 `unittests src\lib.rs`). `lint.sh` 는 Windows 에서 아직 돌지 않았다 |
 
-- **P1-07c (커밋 전):** 사람의 결정(2026-11-24) 「작은 태스크 P1-07c (권장)」에 따라 보호 파일 `cargo-test-check.sh` 의 lib 블록 줄만 고쳐 `src` 와 `lib.rs` 사이에 `/` 나 `\` 한 글자를 받는다. `selftest.sh` 에는 Windows 형식 시나리오 c-w1(통과), c-w2(lib 0 건 거부), c-w3(닮은꼴 `src_lib.rs`), c-w4(역슬래시 두 개)를 더했다(283 시나리오). 새 정규식은 macOS 의 BWK awk 에서만 확인했다(이 머신에 gawk·mawk 가 없다). 45291231932 의 Windows 로그(타임스탬프만 뗀 것)를 새 판정기에 주면 `lib=41` 로 OK 다. ubuntu 의 mawk 와 Git Bash 의 gawk 에서의 판정은 P1-07c 를 push 한 뒤의 CI 실행이 처음 보인다. 그다음 Windows 단계인 `lint.sh` 는 한 번도 돌지 않았으므로 다음에 실패할 수 있다(새 실패는 따로 정한다).
+- **P1-07c (e842b66 (2026-11-28)):** 사람의 결정(2026-11-24) 「작은 태스크 P1-07c (권장)」에 따라 보호 파일 `cargo-test-check.sh` 의 lib 블록 줄만 고쳐 `src` 와 `lib.rs` 사이에 `/` 나 `\` 한 글자를 받는다. `selftest.sh` 에는 Windows 형식 시나리오 c-w1(통과), c-w2(lib 0 건 거부), c-w3(닮은꼴 `src_lib.rs`), c-w4(역슬래시 두 개)를 더했다(283 시나리오). 새 정규식은 macOS 의 BWK awk 에서만 확인했다(이 머신에 gawk·mawk 가 없다). 45291231932 의 Windows 로그(타임스탬프만 뗀 것)를 새 판정기에 주면 `lib=41` 로 OK 다. push 뒤의 실행 46079919055 에서 ubuntu 와 Windows(Git Bash)의 selftest 가 c-w1–c-w4 를 통과했고 Windows 의 cargo-test-check 가 `lib=41` 로 OK 였다. 그다음 Windows 단계인 `lint.sh` 도 그 실행에서 처음 돌아 통과했다(위 표).
 
 앞선 실행: P1-07b(019a9b8, 공개 저장소의 1a37405) 코드를 돌린 실행 45291231932 의 결과는 다음과 같다(Queen 이 gh 로 확인).
 
@@ -183,7 +191,7 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 - **흔들리던 감독 시험 (P1-07b):** 실행 45262721122 의 `gates` 1회차에서 desktop 감독 시험 `a_symlinked_non_directory_or_open_data_dir_gives_data_dir_unavailable_and_spawns_nothing` 의 `file` 경우가 `DataDirUnavailable` 대신 `PortInUse`(포트 27699)를 받았다. 같은 커밋의 2회차는 성공했다. 감독의 사전 점검은 java, JAR, 포트, 데이터 디렉터리, 마스터 키 차례다(`supervisor.rs` 의 `preflight`). 그 시험은 `free_port()` 가 실제 포트 확인(`launch::port_is_free`)으로 고른 포트를 감독에게 주었고, 감독도 같은 실제 확인을 했다. 그 사이에 무엇이 27699 를 잡았는지는 로그로 알 수 없다. `free_port()` 의 범위(20000-31999)는 Linux 의 기본 임시 포트 범위(32768-60999) 밖이지만 러너의 범위는 로그에 찍지 않았고, 다른 프로세스가 잡았을 수도 있다. 고친 것: 포트가 주제가 아닌 감독 시험은 포트 확인으로 `always_free` 를 넣는다. 감독에서 `PortInUse` 는 그 확인이 거짓일 때만 생기므로, 이 시험들은 포트 경쟁으로 주제와 다른 실패를 낼 수 없다. 실제 확인은 포트가 주제인 두 시험(`a_bound_port_gives_port_in_use_without_spawning`, `a_wildcard_listener_gives_port_in_use_without_spawning`)만 거치고, 그 둘은 자기가 잡은 리스너의 포트를 쓴다. `free_port()` 는 가짜 자식과 readiness 확인이 쓸, 아무도 듣지 않는 포트 번호를 고를 뿐이다. 제품 코드는 바꾸지 않았다. 남은 같은 종류의 노출: `launch.rs` 에서 임시 포트를 잡았다 놓은 바로 뒤 그 포트가 비었다고 단언하는 시험 셋, `port_is_free_sees_loopback_and_wildcard_listeners`(:674), `a_free_port_is_free_when_the_connect_times_out_or_is_refused`(:733), `a_port_with_only_a_server_side_time_wait_is_free`(:760)는 그 사이에 다른 시험 스레드의 나가는 연결이나 포트 0 바인딩이 그 포트를 받으면 실패할 수 있다(드물다. P1-07b 는 `tests.rs` 만 바꿨다. P1-07b 리뷰 R2, [BACKLOG.md](BACKLOG.md) CI-4).
 - **캐시:** 의존성 캐시뿐이고 빌드 산출물은 없다. Gradle(`setup-java` 의 `cache: gradle`), pnpm store(`setup-node` 의 `cache: pnpm`, `cache-dependency-path: desktop/pnpm-lock.yaml`), `~/.cargo/registry/index`, `~/.cargo/registry/cache`, `~/.cargo/git/db`(키: `runner.os`, `1.97.1`, `Cargo.lock` 해시). `target`, `node_modules`, `dist`, `build`, `test-results` 는 캐시하지 않으므로 매 실행이 새 빌드다. 다만 `cache: gradle` 은 `~/.gradle/caches` 와 `~/.gradle/wrapper` 를 담고, 그 안에는 Gradle 이 만든 데이터(transforms, 컴파일된 빌드 스크립트)도 있다. 복원한 캐시는 검증하지 않는다(Gradle 의존성 검증이 없다, [BACKLOG.md](BACKLOG.md) CI-2).
 - **트리거와 권한:** main 의 push·pull_request 와 수동 실행(`workflow_dispatch`). 최상위 권한 `contents: read` 하나, 비밀 값 없음([SECURITY.md](SECURITY.md)).
-- **첫 실행(2026-11-23)에서 확인한 것:** 세 러너 레이블, action 입력 이름, Linux WebKitGTK 빌드, ubuntu 의 awk(mawk)에서 새 awk 코드(gates 의 selftest). **실행 45262721122 에서 확인한 것:** Windows 의 `build.sh --desktop-only`, i6 의 네이티브 링크와 junit-check 의 `[INVALID]` 거부(P1-07a), d11 을 뺀 Windows 의 selftest 시나리오(SKIP 인 것은 빼고). **실행 45291231932 에서 확인한 것:** Windows 의 selftest 전체(d11 의 DLL 복사, SKIP 은 i1·c-i4 둘), vitest 와 그 junit-check, `cargo test --locked`(lib 시험 41 건 통과). **실행 45341111870 에서 확인한 것:** Linux CI 의 통합 시험이 Ryuk 없이 돌고 세션 검사가 통과한다. **아직 모르는 것:** Windows 에서 `cargo-test-check.sh` 의 판정(45291231932 와 45341111870 은 역슬래시 경로 때문에 `[LIB_WITHOUT_TESTS]`. P1-07c 의 수정은 push 뒤 CI 까지 미검증)과 `lint.sh`. `lint.sh` 는 Windows 에서 한 번도 돌지 않았다. 41 건에 `#[cfg(windows)]` 시험이 들었는지는 이름별로 확인하지 않았다.
+- **첫 실행(2026-11-23)에서 확인한 것:** 세 러너 레이블, action 입력 이름, Linux WebKitGTK 빌드, ubuntu 의 awk(mawk)에서 새 awk 코드(gates 의 selftest). **실행 45262721122 에서 확인한 것:** Windows 의 `build.sh --desktop-only`, i6 의 네이티브 링크와 junit-check 의 `[INVALID]` 거부(P1-07a), d11 을 뺀 Windows 의 selftest 시나리오(SKIP 인 것은 빼고). **실행 45291231932 에서 확인한 것:** Windows 의 selftest 전체(d11 의 DLL 복사, SKIP 은 i1·c-i4 둘), vitest 와 그 junit-check, `cargo test --locked`(lib 시험 41 건 통과). **실행 45341111870 에서 확인한 것:** Linux CI 의 통합 시험이 Ryuk 없이 돌고 세션 검사가 통과한다. **실행 46079919055 에서 확인한 것:** Windows 의 `cargo-test-check.sh` 판정(`lib=41` OK, P1-07c 의 수정)과 Windows 의 `lint.sh --desktop-only`(첫 실행, PASS). 세 작업이 모두 성공했다. **아직 모르는 것:** Windows 의 runtime(Gradle) 단계는 CI 에서 돌지 않는다(PLAT-1). 41 건에 `#[cfg(windows)]` 시험이 들었는지는 이름별로 확인하지 않았다.
 
 ## 테스트 수
 
@@ -204,6 +212,8 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 | P1-06 | 39c90e1 (2026-11-23) | 894 | 33 | 44 | 79 |
 | P1-07 | bb0cd8c (2026-11-23) | 1093 | 52 | 44 | 79 |
 | P1-08a | 5bd3315 (2026-11-24) | 1146 | 54 | 44 | 79 |
+| P1-07c | e842b66 (2026-11-28) | 1146 | 54 | 44 | 79 |
+| P1-08b | 커밋 전 | 1537 | 58 | 44 | 79 |
 
 - P0-D 의 수는 macOS 로컬의 게이트 실행에서 센 값이다. cargo test 의 새 테스트 2건은 모든 플랫폼에서 돈다. `#[cfg(windows)]` 테스트 1건은 macOS 에서 컴파일되지 않아 32 에 들어 있지 않고 미검증이다. `selftest.sh` 는 93 시나리오(P0-D 전 35, 새로 58)를 SKIP 0 으로 통과한다. CI 의 수는 없다(미실행).
 - P1-01 의 수도 macOS 로컬의 게이트 실행에서 센 값이다. 게이트 스크립트, 문서와 주석만 바꿨으므로 runtime·통합·vitest·cargo test 수는 P0-D 와 같다. `selftest.sh` 는 227 시나리오(P0-D 의 93, 새로 134)를 SKIP 0 으로 통과한다. CI 의 수는 없다(미실행).
@@ -240,6 +250,14 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
   - R2(옵션 값): `ConnectionPropertiesTest`(새 파일: 허용 값은 그대로 드라이버에 가고, 값은 대소문자까지 정확히 같아야 하며 거부는 옵션 이름만 말한다, 값 집합이 없거나 빈 허용 옵션은 `IllegalStateException`), `JdbcDatabaseProviderTest`(`sslmode=requir` 는 `testConnection` 과 `pools.open` 모두 드라이버를 부르기 전에 거부되고 값이 결과와 로그에 없다, 거부한 값이 메시지·결과·로그에 없다), 두 Provider 시험(허용 값은 모두 받고, PostgreSQL 은 `requir`·`REQUIRE`·`Prefer`·`Disable`·`VERIFY-FULL`·`verify_full`·`require `·빈 값, MariaDB 는 `allow`·`REQUIRED`·`VERIFY_IDENTITY`·`0`·`true`·`Trust`·`DISABLED`·`false`·`1`·`VERIFY_CA`·`Disable`·`verify_full`·`verify-full `·빈 값을 옵션 이름으로만 거부한다).
   - R1(클라이언트 인증서): `PostgreSqlJdbcProviderTest`(고정 속성에 `sslcert`·`sslkey` 가 빈 값이고 `sslcert`·`SSLCERT`·`sslkey`·`SslKey`·`sslrootcert` 는 이름으로 거부된다)와 `PostgreSqlClientCertificateTest` 2(위 「integration.sh」).
   - 거짓 통과 확인(run A1): `sslcert`·`sslkey` 를 뺀 임시 사본에서 「인증서를 내지 않는다」 시험이 별칭 `user` 로 실패했고, Ryuk 설정을 뺀 임시 사본에서 세션 검사가 Ryuk 컨테이너로 실패했다. 두 파일은 바이트 그대로 되돌렸다.
+- P1-08b(커밋 전)의 합계는 개발 run T6 이 2026-11-28 macOS arm64 에서 마지막 트리에 돌린 게이트 스크립트 네 개(`build.sh`, `test.sh`, `lint.sh`, `integration.sh`, 모두 exit 0)에서 센 값이다: runtime 단위 1537(P1-07c 의 1146 에서 +391, 모두 실행, 건너뜀 0), 통합 58(P1-07c 의 54 에서 +4, 9 개 클래스), vitest 44, cargo test 79, `selftest.sh` 283 시나리오(PASS 283). runtime 단위의 모듈 수는 adapter-crypto 90, adapter-dbprovider 56, adapter-metadata 216, adapter-web 249, app 449, application 170, domain 217, provider-mariadb 41, provider-postgresql 49 다. 결정은 [ADR-028](ADR/ADR-028-connection-storage.md).
+  - domain: `ConnectionNameTest`(NFC, 1–100 코드 포인트, 제어·서식 문자, 짝 없는 서로게이트, NBSP 같은 앞뒤 공백의 거부, `Locale.ROOT` 키), `TlsModeOrderTest`, `StoredConnectionTest`(비밀번호·암호문 성분이 없고 `toString` 이 옵션 값을 가린다), `ConnectionCatalogExceptionTest`(종류마다 고정 메시지와 임시 ErrorCode, 원인 없음), `ConnectionPasswordTest`·`ConnectionSettingsTest` 의 서로게이트 시험.
+  - application·adapter-crypto: `ConnectionCatalogTest`(입력 검증은 저장소·암호 호출 0 번, 다시 읽기의 `STORED_CONNECTION_INVALID`, 이유와 저장소 종류의 매핑, 풀 닫기는 쓰기 성공 뒤에만), `PasswordRebindPolicyTest`(모든 행에서 KEEP 은 레코드 id 가 같을 때뿐), `ConnectionSecretContextsTest`(AAD known-answer 둘), `AesGcmSecretCipherTest` 의 char[] 경로와 `INVALID_PLAINTEXT`.
+  - adapter-dbprovider·Provider: `tlsModeOrder()` 의 생성자 검사, 두 드라이버의 기본값 고정(pgjdbc `SslMode.of`, Connector/J `Configuration.parse`).
+  - adapter-metadata: `SqliteConnectionRepositoryTest`(CRUD, CHECK, 이름 키, 버전, 캐스케이드, 잠금 중 읽기 0 ms 와 insert·update 의 BUSY 약 5.2–5.3 초, `setReadOnly(true)` 의 `SQLException`), `SqliteTransactionBoundaryTest`(BEGIN 실패 뒤 보통 Spring 관리자에서 자동 커밋 꺼짐이 남는 드라이버 동작의 기록과 BEGIN 을 지키는 관리자의 원자성), `MigrationScriptConventionTest`(V2 의 시각 GLOB 가 V1 과 같다).
+  - app: `ConnectionCatalogConfigurationTest`(트랜잭션 관리자 하나와 그 DataSource 가 지키는 `InfrastructureProxy`, 저장소 없는 문맥은 빈이 없다, 직접 SQL 로 묶인 필드를 바꾸면 복호화 실패, 업무 DB 시험 중 Metadata 풀의 활성 연결 0, 카탈로그 WARNING 이 JUL 다리로 Logback WARN 한 줄), `StoredPasswordKeyReportTest`(INFO·WARN 줄, 실패해도 기동한다).
+  - 통합: `MetadataV2UpgradeIntegrationTest` 2(V1 만 있는 저장소에 V2 만 적용되고 행이 그대로이며 다시 시작하면 아무것도 적용하지 않는다), `DatabaseProviderContainerTest` 의 연결 저장 순서 1 건씩(MariaDB 12, PostgreSQL 11): 저장, 시험, 같은 세기로 다시 암호화, 약한 TLS 는 `PASSWORD_REQUIRED`. MariaDB 의 기본값 `disable` 이 가장 약하므로 약하게 하는 단계는 먼저 한 단계 강하게 했다가 기본값으로 되돌린다(PostgreSQL `prefer` → `require` → `prefer`, MariaDB `disable` → `trust` → `disable`). 실행마다 새 비밀번호이고 TRACE 로그에 평문이 없는 것을 본다. `MetadataStartupIntegrationTest` 와 `BootJarIntegrationTest` 는 Flyway 기록 `[1, 2]` 를 기대하고, `BootJarIntegrationTest` 는 첫 실행 출력의 키 보고 줄(「저장된 접속 비밀번호의 키 보고: 전체 0, …」)로 새 자동 구성이 실행 JAR 안에 등록된 것을 본다.
+  - 거짓 통과 확인(T1–T5): 개발자가 방어를 하나씩 끈 임시 사본(예: 서로게이트 검사, Cf 검사, `Locale.ROOT`, binding 의 포트, 보통 Spring 관리자, 감싼 것을 다시 감싸기, 키 보고가 다시 던지기)에서 대상 시험이 실패하는 것을 보고 SHA-256 으로 되돌렸다.
 
 ## 명세 12절 테스트 기준과 Phase
 

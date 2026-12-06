@@ -128,4 +128,14 @@ final class ConnectionFieldRules {
   static boolean hasNoControlCharacters(String text) {
     return text.codePoints().noneMatch(Character::isISOControl);
   }
+
+  /**
+   * 짝이 맞지 않는 서로게이트(UTF-16 의 홀로 남은 상위 또는 하위 서로게이트)가 없다. 그런 문자열은 UTF-8 로 바꿀 수 없어 저장소(SQLite)와 비밀번호
+   * 문맥(AAD)에서 값이 달라진다.
+   */
+  static boolean hasNoUnpairedSurrogates(String text) {
+    // codePoints() 는 짝이 맞는 서로게이트를 한 코드 포인트로 합치고, 홀로 남은 것은 그 코드 단위 그대로 준다.
+    return text.codePoints()
+        .noneMatch(codePoint -> Character.getType(codePoint) == Character.SURROGATE);
+  }
 }

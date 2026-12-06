@@ -138,11 +138,16 @@ class BootJarIntegrationTest {
     }
 
     assertThat(IntegrationSqlite.flywayHistory(db))
-        .as("JAR 안의 V1 이 한 번 적용되어야 한다")
-        .containsExactly(Map.of("version", "1", "success", 1L));
+        .as("JAR 안의 V1 과 V2 (P1-08b) 가 한 번씩 적용되어야 한다")
+        .containsExactly(
+            Map.of("version", "1", "success", 1L), Map.of("version", "2", "success", 1L));
     String firstOutput = read(log);
     assertNoSecrets(firstOutput);
-    assertThat(firstOutput).contains("마스터 키를 읽었다").contains("Metadata 저장소를 열었다: " + db);
+    assertThat(firstOutput)
+        .contains("마스터 키를 읽었다")
+        .contains("Metadata 저장소를 열었다: " + db)
+        .as("JAR 의 자동 구성 목록에 접속 정보 저장 구성이 있다 (P1-08b 기동 키 보고)")
+        .contains("저장된 접속 비밀번호의 키 보고: 전체 0, 현재 마스터 키 0, 다른 키 0 {}, 읽지 못함 0");
     assertThat(USING_JAVA_17.matcher(firstOutput).find())
         .as("StartupInfoLogger 의 Java 17 줄 (GA 와 업데이트 판 모두)")
         .isTrue();
@@ -167,7 +172,8 @@ class BootJarIntegrationTest {
     }
     assertThat(IntegrationSqlite.flywayHistory(db))
         .as("다시 뜰 때 마이그레이션을 적용하지 않는다")
-        .containsExactly(Map.of("version", "1", "success", 1L));
+        .containsExactly(
+            Map.of("version", "1", "success", 1L), Map.of("version", "2", "success", 1L));
     try (Connection connection = IntegrationSqlite.open(db);
         Statement statement = connection.createStatement();
         var rs =

@@ -7,20 +7,31 @@ import static org.assertj.core.api.Assertions.fail;
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.app.it.support.IntegrationRuntime;
+import com.queryhub.application.connection.ConnectionCatalog;
+import com.queryhub.application.connection.ConnectionCatalog.ConnectionInput;
+import com.queryhub.domain.connection.ConnectionCatalogException;
+import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.StoredConnection;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -30,6 +41,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.JdbcDatabaseContainer;
 
@@ -305,6 +319,135 @@ abstract class DatabaseProviderContainerTest {
       assertThat(pools.isOpen(id)).isFalse();
       assertThat(awaitSessions(0, Duration.ofSeconds(10))).as("close(id) 뒤 세션").isZero();
     }
+  }
+
+  /**
+   * P1-08b AC16: 실제 런타임(임시 SQLite 저장소, 실제 AES-GCM 암호기, 실제 Provider)의 카탈로그를 이 서버로 끝까지 돌린다. 순서: 만들기,
+   * testStored 성공, 비밀번호 없이 같은 강도의 명시적 기본 TLS 모드로 고치기(다시 암호화), testStored 성공, 한 단계 강한 모드로 고치기(다시
+   * 암호화), 비밀번호 없이 약한 모드(기본값)로 고치기는 PASSWORD_REQUIRED, 틀린 새 비밀번호로 고친 뒤 testStored 는
+   * AUTHENTICATION_FAILED, 지우기, 읽기는 NOT_FOUND. 비밀번호는 로그(가장 낮은 수준까지), 결과, 예외, 저장소 파일 어디에도 없다.
+   */
+  @Test
+  void catalogStoresTestsUpdatesAndDeletesAConnectionAgainstTheRealServer(@TempDir Path storeDir)
+      throws Exception {
+    TlsModeOrder order = provider().tlsModeOrder().orElseThrow();
+    String option = order.optionName();
+    String standard = order.defaultValue();
+    String stronger = order.values().get(order.values().indexOf(standard) + 1);
+    String wrong = throwawayPassword();
+    Path dataDir = storeDir.resolve("data");
+    List<String> seen = new ArrayList<>();
+    String logs;
+    try (ConfigurableApplicationContext runtime = IntegrationRuntime.start(dataDir)) {
+      ConnectionCatalog catalog = runtime.getBean(ConnectionCatalog.class);
+      JdbcClient store = runtime.getBean(JdbcClient.class);
+      try (SecretCapture capture = new SecretCapture()) {
+        StoredConnection created =
+            catalog.create(catalogInput(Map.of()), password(readerPassword()));
+        ConnectionId id = created.id();
+        assertThat(created.version()).isEqualTo(1);
+        String first = encryptedPassword(store, id);
+        seen.add(created.toString());
+
+        ConnectionTestResult success = catalog.testStored(id);
+        seen.add(success.toString());
+        assertThat(success.succeeded()).as("만든 뒤 %s", success).isTrue();
+
+        StoredConnection explicit =
+            catalog.update(id, 1, catalogInput(Map.of(option, standard)), null);
+        assertThat(explicit.version()).isEqualTo(2);
+        String reencrypted = encryptedPassword(store, id);
+        assertThat(reencrypted)
+            .as("같은 강도의 명시적 기본값(%s=%s)은 새 문맥으로 다시 암호화한다", option, standard)
+            .isNotEqualTo(first)
+            .startsWith("qh1.");
+        ConnectionTestResult successAgain = catalog.testStored(id);
+        seen.add(successAgain.toString());
+        assertThat(successAgain.succeeded()).as("다시 암호화한 뒤 %s", successAgain).isTrue();
+
+        assertThat(catalog.update(id, 2, catalogInput(Map.of(option, stronger)), null).version())
+            .as("한 단계 강한 %s=%s 는 다시 암호화한다", option, stronger)
+            .isEqualTo(3);
+        String strongerValue = encryptedPassword(store, id);
+        assertThat(strongerValue).isNotEqualTo(reencrypted);
+        assertThatThrownBy(
+                () -> catalog.update(id, 3, catalogInput(Map.of(option, standard)), null))
+            .as("비밀번호 없이 약한 %s=%s", option, standard)
+            .isInstanceOfSatisfying(
+                ConnectionCatalogException.class,
+                failure -> {
+                  seen.add(SecretCapture.describe(failure));
+                  assertThat(failure.kind()).isEqualTo(Kind.PASSWORD_REQUIRED);
+                })
+            .hasMessage(Kind.PASSWORD_REQUIRED.message());
+        assertThat(encryptedPassword(store, id)).as("거부된 고치기는 쓰지 않는다").isEqualTo(strongerValue);
+
+        assertThat(
+                catalog
+                    .update(id, 3, catalogInput(Map.of(option, standard)), password(wrong))
+                    .version())
+            .isEqualTo(4);
+        ConnectionTestResult rejected = catalog.testStored(id);
+        seen.add(rejected.toString());
+        seen.add(rejected.message());
+        assertThat(rejected.failureKind())
+            .as("틀린 새 비밀번호 %s", rejected)
+            .isEqualTo(ConnectionFailureKind.AUTHENTICATION_FAILED);
+
+        catalog.delete(id);
+        for (Runnable gone :
+            List.<Runnable>of(() -> catalog.get(id), () -> catalog.testStored(id))) {
+          assertThatThrownBy(gone::run)
+              .isInstanceOfSatisfying(
+                  ConnectionCatalogException.class,
+                  failure -> {
+                    seen.add(SecretCapture.describe(failure));
+                    assertThat(failure.kind()).isEqualTo(Kind.NOT_FOUND);
+                  });
+        }
+        assertThat(catalog.list()).isEmpty();
+        logs = capture.text();
+        assertThat(capture.eventCount()).as("붙잡은 로그가 있어야 검사가 뜻이 있다").isPositive();
+      }
+    }
+
+    List<String> storeFiles = new ArrayList<>();
+    for (String file : List.of("queryhub.db", "queryhub.db-wal", "queryhub.db-shm")) {
+      Path path = dataDir.resolve(file);
+      if (Files.exists(path)) {
+        storeFiles.add(new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1));
+      }
+    }
+    assertThat(storeFiles).isNotEmpty();
+    for (String secret : List.of(readerPassword(), wrong)) {
+      assertThat(logs).as("로그").doesNotContain(secret);
+      assertThat(seen).as("결과와 예외").noneMatch(text -> text.contains(secret));
+      String latin1 =
+          new String(secret.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
+      assertThat(storeFiles).as("저장소 파일").noneMatch(bytes -> bytes.contains(latin1));
+    }
+  }
+
+  ConnectionInput catalogInput(Map<String, String> options) {
+    return new ConnectionInput(
+        "e2e-" + spi().type(),
+        spi().type(),
+        LoopbackPorts.LOOPBACK,
+        mappedPort(),
+        DATABASE,
+        READER,
+        CONNECT_TIMEOUT,
+        1,
+        options,
+        true);
+  }
+
+  private static String encryptedPassword(JdbcClient store, ConnectionId id) {
+    return store
+        .sql("SELECT encrypted_password FROM database_connection WHERE connection_id = :id")
+        .param("id", id.value())
+        .query(String.class)
+        .single();
   }
 
   /** 읽기 사용자의 일반 연결 (풀 아님, 읽기 전용 아님). 컨테이너의 드라이버로 직접 연다. */

@@ -5,17 +5,25 @@ import com.queryhub.domain.connection.ConnectionPassword;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.connection.InvalidConnectionSettingsException;
+import com.queryhub.domain.connection.TlsModeOrder;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
  * 유스케이스: 접속 설정으로 연결을 시험한다. DB 종류로 Provider 를 고르고, 등록된 Provider 가 없는 종류(P1-07 에서는 ORACLE, MSSQL)는
  * {@link ConnectionFailureKind#UNSUPPORTED_DATABASE_TYPE} 결과를 돌려준다.
+ *
+ * <p>Provider 등록부이기도 하다 (P1-08b): 종류마다 설정 검사({@link #checkSettings})와 TLS 모드 순서({@link
+ * #tlsModeOrder})를 준다. 이 둘은 결과가 아닌 예외로 답하므로, 등록되지 않은 종류는 {@link
+ * InvalidConnectionSettingsException#unsupportedType} (필드 {@code type}, UNSUPPORTED_DATABASE_TYPE 의
+ * 고정 메시지)이다. {@link ConnectionPools#open} 과 같은 규칙이다.
  */
 public final class TestConnectionUseCase {
 
@@ -49,8 +57,39 @@ public final class TestConnectionUseCase {
         provider.testConnection(settings, password), "provider.testConnection()");
   }
 
+  /**
+   * 설정을 그 종류의 Provider 규칙(옵션 이름과 값의 허용 목록)으로 검사한다. 접속하지 않는다.
+   *
+   * @throws InvalidConnectionSettingsException 그 종류의 Provider 가 없으면 ({@link
+   *     InvalidConnectionSettingsException#unsupportedType}: 필드 {@code type}, 거부된 옵션 없음), 또는 거부된
+   *     옵션이 있으면 (그 옵션 이름만 밝힌다, {@link DatabaseProvider#checkSettings})
+   */
+  public void checkSettings(ConnectionSettings settings) {
+    Objects.requireNonNull(settings, "settings");
+    provider(settings.type()).checkSettings(settings);
+  }
+
+  /**
+   * 그 종류의 TLS 모드 순서. 빈 값이면 그 종류에는 TLS 모드 옵션이 없다.
+   *
+   * @throws InvalidConnectionSettingsException 그 종류의 Provider 가 없으면 ({@link
+   *     InvalidConnectionSettingsException#unsupportedType})
+   */
+  public Optional<TlsModeOrder> tlsModeOrder(DatabaseType type) {
+    Objects.requireNonNull(type, "type");
+    return Objects.requireNonNull(provider(type).tlsModeOrder(), "provider.tlsModeOrder()");
+  }
+
   /** 접속할 수 있는 DB 종류. */
   public Set<DatabaseType> supportedTypes() {
     return providers.keySet();
+  }
+
+  private DatabaseProvider provider(DatabaseType type) {
+    DatabaseProvider provider = providers.get(type);
+    if (provider == null) {
+      throw InvalidConnectionSettingsException.unsupportedType(type);
+    }
+    return provider;
   }
 }

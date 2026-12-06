@@ -25,9 +25,10 @@ import org.slf4j.LoggerFactory;
  *       로그에는 분류, SQLState, 오류 코드, 예외 클래스 이름만 남긴다. 이 정리는 connect 실패에만 해당한다: 돌려준 연결은 드라이버의 연결 그대로라서,
  *       connect 뒤에 풀 (HikariCP 7.0.2)이 그 연결에 부르는 모든 호출(연결 준비의 setReadOnly, getAutoCommit,
  *       getTransactionIsolation, getNetworkTimeout/setNetworkTimeout, isValid 같은 것, 빌릴 때의 확인, 돌려받을
- *       때의 상태 되돌리기, close)이 실패하면 드라이버 예외가 그대로 Hikari 에 가고 그 메시지가 Hikari 의 로그(WARN/INFO/DEBUG)와 예외
- *       원인에 남을 수 있다. 이름들은 예일 뿐이고, 감싸려면 Connection 전체(또는 Hikari 가 부르는 모든 메서드)를 감싸야 한다. 그 일은 P1-12 로
- *       미룬다 (BACKLOG P107-R3).
+ *       때의 상태 되돌리기, close)이 실패하면 드라이버 예외가 그대로 Hikari 에 가고 그 메시지가 Hikari 의 로그(수준은 어느 것이든: ERROR,
+ *       WARN, INFO, DEBUG. 예: PoolBase.checkValidationSupport 는 연결 확인(isValid 또는 시험 쿼리) 실패의 드라이버
+ *       메시지를 ERROR 로 남긴다)와 예외 원인에 남을 수 있다. 이름들은 예일 뿐이고, 감싸려면 Connection 전체(또는 Hikari 가 부르는 모든 메서드)를
+ *       감싸야 한다. 그 일은 P1-12 로 미룬다 (BACKLOG P107-R3).
  * </ul>
  */
 final class DriverConnectDataSource implements DataSource, AutoCloseable {

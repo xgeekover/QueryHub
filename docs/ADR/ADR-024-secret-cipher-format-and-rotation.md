@@ -2,7 +2,7 @@
 
 - 상태: 제안
 - 날짜: 2026-11-23
-- 구현: 일부 구현 (P1-04, 037385b (2026-11-23)). 형식 v1, 키 id, 여러 키 복호화, `needsReencryption`, `reencrypt` 는 구현했다. 이전 키 입력과 일괄 재암호화는 계획이다([BACKLOG](../BACKLOG.md) P104-4)
+- 구현: 일부 구현 (P1-04, 037385b (2026-11-23)). 형식 v1, 키 id, 여러 키 복호화, `needsReencryption`, `reencrypt` 는 구현했다. 이전 키 입력과 일괄 재암호화는 계획이다([BACKLOG](../BACKLOG.md) P104-4). P1-08b(커밋 전)가 포트에 `char[]` 메서드 둘과 이유 `INVALID_PLAINTEXT` 를 더했고(결정 1), 연결 비밀번호의 recordId 를 접속 대상에 묶었다(결정 11, [ADR-028](ADR-028-connection-storage.md))
 
 ## 맥락
 
@@ -17,6 +17,7 @@
    - `reencrypt(stored, context)`
 
    `SecretContext(purpose, recordId)` 는 만들 때 검사한다. purpose 는 `[a-z][a-z0-9_.]{0,63}` 이고 recordId 는 UTF-8 로 1-256 바이트다. 상수 `database_connection.password` 를 둔다. `SecretCipherException` 의 `Reason` 은 `MALFORMED`, `UNSUPPORTED_VERSION`, `UNKNOWN_KEY`, `AUTHENTICATION_FAILED`, `PLAINTEXT_TOO_LONG` 이다. 메시지는 고정된 한국어이고 키, 평문, 저장 값을 담지 않는다. 모듈은 여전히 `:domain` 만 선언한다.
+   P1-08b 부터 추상 메서드 둘이 더 있다: `String encrypt(char[] plaintext, SecretContext context)`(String 경로와 같은 UTF-8 바이트를 암호화하고 호출자의 배열을 바꾸지 않는다. 호출자가 지운다)와 `char[] decryptChars(String stored, SecretContext context)`(부를 때마다 새 배열을 주고 호출자가 지운다). `decrypt` 는 `decryptChars` 위에, `reencrypt` 는 `encrypt(decryptChars(..))` 위에 있다. 이유에 `INVALID_PLAINTEXT`(짝이 맞지 않는 서로게이트처럼 올바른 유니코드가 아닌 평문)가 마지막에 더해졌다(다른 이유의 순번은 그대로). 전에는 `IllegalArgumentException` 이었다(BACKLOG P104-R1 완료). 포트 Javadoc 은 모든 예외를 적는다: 이유가 있는 `SecretCipherException`(null 저장 값은 `MALFORMED`), null 평문·문맥의 `NullPointerException`, AES-GCM 이 없는 JDK 의 `IllegalStateException`. 4096 자를 넘는 평문은 인코딩 전에 `PLAINTEXT_TOO_LONG` 이다. 어댑터는 인코더·디코더의 출력 버퍼를 한 번에 최대 크기로 잡고 쓰고 나면 0 으로 채운다. 최선 노력이다: `Cipher` 안의 사본, CharsetEncoder·Decoder 의 상태, String 경로의 String 은 지울 수 없다.
 2. **어댑터 (`runtime/adapter-crypto`, JDK 만):** 패키지는 `com.queryhub.adapter.crypto` 다.
    - `MasterKey`: 정확히 32 바이트를 방어적 복사로 들고, 바이트가 모두 같은 키를 거부한다. `toString` 은 kid 만 보인다.
    - `AesGcmSecretCipher(current, decryptOnly)`: 같은 kid 가 둘이면 거부한다. 호출마다 새 `Cipher` 를 만들므로(`AES/GCM/NoPadding`) 스레드에 안전하다. nonce 는 96 비트이고 SecureRandom 하나에서 받는다. 태그는 128 비트다.
@@ -47,6 +48,7 @@
    이전 키 입력(`QUERYHUB_MASTER_KEY_PREVIOUS[_FILE]`), 일괄 재암호화 작업, kid 별 보고는 연결 저장 태스크와 함께 만든다. 그때까지는 `QUERYHUB_MASTER_KEY` 를 바꾸면 기존 값이 `UNKNOWN_KEY` 가 된다. 지금은 저장된 행이 없다.
 9. **desktop 의 교체:** 후속이다(P104-5). 옛 키를 이전 키로 남겨 두고 키 파일을 바꾸는 방식이다.
 10. **nonce 한도:** nonce 는 무작위 96 비트다. NIST SP 800-38D 는 한 키로 2^32 번까지 암호화하라고 한다. 예상하는 비밀번호 수는 이 한도보다 훨씬 적다.
+11. **연결 비밀번호의 recordId (P1-08b):** 목적 `database_connection.password` 의 recordId 는 연결 id 만이 아니라 `<connection_id>:b1:<SHA-256(binding) 의 소문자 hex>` 다. binding 은 종류, 호스트, 포트, 데이터베이스 이름, 사용자, 모든 옵션의 이름과 값을 길이 접두 UTF-8 로 이은 것이다(인코딩은 [ADR-028](ADR-028-connection-storage.md) 결정 2). 저장 형식과 AAD 의 모양(결정 4)은 그대로이고, recordId 만 접속 대상에 묶였다. 그래서 행의 대상 필드를 저장소에서 바꾸면 복호화가 `AUTHENTICATION_FAILED` 다(BACKLOG P104-3 완료).
 
 ## 검토한 대안
 
