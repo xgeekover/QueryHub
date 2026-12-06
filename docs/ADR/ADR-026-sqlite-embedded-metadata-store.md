@@ -2,7 +2,7 @@
 
 - 상태: 승인됨
 - 날짜: 2026-11-23
-- 구현: 구현됨 (P1-06, 39c90e1 (2026-11-23)). P1-07 의 보강(아래 결정 4, 5, 8, 9, 10 의 P1-07 부분, P1-06 리뷰 N1–N7)은 bb0cd8c (2026-11-23)에 들어갔다. 실행해 본 플랫폼은 macOS arm64(로컬, sqlite-jdbc 의 Mac/aarch64 네이티브)와 Linux x86_64(CI 의 `gates (ubuntu-24.04)` 작업, 2026-11-23, P1-06 코드와 P1-07 코드)다. 다른 네이티브 18개와 Windows 는 미검증(PLAT-1). P1-08b(커밋 전)가 V2(`database_connection`, `database_connection_option`)와 첫 트랜잭션 쓰기를 더했다(결정 15, [ADR-028](ADR-028-connection-storage.md))
+- 구현: 구현됨 (P1-06, 39c90e1 (2026-11-23)). P1-07 의 보강(아래 결정 4, 5, 8, 9, 10 의 P1-07 부분, P1-06 리뷰 N1–N7)은 bb0cd8c (2026-11-23)에 들어갔다. 실행해 본 플랫폼은 macOS arm64(로컬, sqlite-jdbc 의 Mac/aarch64 네이티브)와 Linux x86_64(CI 의 `gates (ubuntu-24.04)` 작업, 2026-11-23, P1-06 코드와 P1-07 코드)다. 다른 네이티브 18개와 Windows 는 미검증(PLAT-1). P1-08b(1b04434 (2026-12-06))가 V2(`database_connection`, `database_connection_option`)와 첫 트랜잭션 쓰기를 더했다(결정 15, [ADR-028](ADR-028-connection-storage.md))
 
 ## 맥락
 
@@ -49,7 +49,7 @@
   - 백업은 운영자의 일이다. DB 파일과 마스터 키를 함께 백업해야 하고, 쓰고 있는 WAL 저장소의 파일 하나만 복사하면 안 된다. 절차는 [DEPLOYMENT.md](../DEPLOYMENT.md)의 「백업·복구」에 있다. 내장 백업 명령은 없다(P106-2).
   - 네이티브 라이브러리에 기댄다. 네이티브가 없는 플랫폼에서는 기동하지 않는다.
   - `transaction_mode=IMMEDIATE` 에서는 읽기 전용 트랜잭션도 쓰기 잠금을 잡는다. 긴 트랜잭션은 다른 쓰기를 5 초 넘게 막으면 실패시킨다. P1-08b 는 읽기를 트랜잭션 없는 문장 하나로, 쓰기를 짧은 트랜잭션 하나로 두었다(결정 15, P106-6 완료).
-  - P1-08b 의 측정(macOS arm64, 단위 시험): 다른 연결이 `BEGIN IMMEDIATE` 와 커밋하지 않은 insert 를 쥔 동안 `find`·`findAll` 은 0 ms 에 끝나고 그 행을 보지 않았다. insert 는 5284 ms, update 는 5205 ms 뒤 BUSY 였다(앞선 실행 5336·5416 ms, 허용 범위 4.5–15 초). 트랜잭션 없는 문장의 쓰기도 약 5.3 초 뒤 BUSY 다. ROLLBACK 뒤 행과 옵션 수는 그대로였고 저장소는 쓸 수 있었다. 8 스레드가 insert 하나와 update 20 번씩을 풀 4 로 0.38 초에 모두 커밋했다.
+  - P1-08b 의 측정(macOS arm64, 단위 시험): 다른 연결이 `BEGIN IMMEDIATE` 와 커밋하지 않은 insert 를 쥔 동안 `find`·`findAll` 은 0 ms 에 끝나고 그 행을 보지 않았다. insert 와 update 는 한 실행에서 약 5.2 s 뒤 BUSY 였다(그 실행에서 insert 5284 ms, update 5205 ms. 실행마다 조금씩 다르고 시험이 단언하는 범위는 4.5–15 초다. P1-08b 리뷰 RB5). 트랜잭션 없는 문장의 쓰기도 약 5.3 초 뒤 BUSY 다. ROLLBACK 뒤 행과 옵션 수는 그대로였고 저장소는 쓸 수 있었다. 8 스레드가 insert 하나와 update 20 번씩을 풀 4 로 0.38 초에 모두 커밋했다.
   - 성공한 쓰기마다 쓰기 잠금을 짧게 한 번 더 잡고, 커밋된 쓰기가 드물게 BUSY 로 보고될 수 있다(sqlite-jdbc 의 `commit()` 뒤 `begin immediate;`, [ADR-028](ADR-028-connection-storage.md) 「결과」, P108-8).
   - desktop 셸이 강제 종료되면 남은 런타임이 부모 감시에 걸려 끝날 때까지(약 5 초) 잠금을 잡고 있어, 그 사이의 재시작은 잠금 메시지로 실패한다(P106-7).
   - Windows 에서는 데이터 디렉터리와 파일의 권한을 확인하지 않는다(PLAT-1).

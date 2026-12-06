@@ -4,14 +4,17 @@ import static java.util.Map.entry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
 import com.queryhub.domain.error.ErrorCode;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.http.HttpStatusCode;
 
 class ErrorHttpStatusTest {
 
-  /** 계약표 (design-brief 5.2 와 프로토콜 코드). 코드를 더하면 여기에도 더해야 테스트가 통과한다. */
+  /** 계약표 (design-brief 5.2, 프로토콜 코드, 관리 API 리소스 코드 P1-09 F6). 22개다. 코드를 더하면 여기에도 더해야 테스트가 통과한다. */
   private static final Map<ErrorCode, Integer> CONTRACT =
       Map.ofEntries(
           entry(ErrorCode.API_NOT_FOUND, 404),
@@ -27,7 +30,32 @@ class ErrorHttpStatusTest {
           entry(ErrorCode.NOT_FOUND, 404),
           entry(ErrorCode.METHOD_NOT_ALLOWED, 405),
           entry(ErrorCode.INVALID_REQUEST, 400),
-          entry(ErrorCode.UNSUPPORTED_MEDIA_TYPE, 415));
+          entry(ErrorCode.UNSUPPORTED_MEDIA_TYPE, 415),
+          entry(ErrorCode.NAME_TAKEN, 409),
+          entry(ErrorCode.VERSION_CONFLICT, 409),
+          entry(ErrorCode.PASSWORD_REQUIRED, 400),
+          entry(ErrorCode.STORE_BUSY, 503),
+          entry(ErrorCode.STORE_FAILED, 500),
+          entry(ErrorCode.STORED_CONNECTION_INVALID, 409),
+          entry(ErrorCode.PASSWORD_KEY_UNKNOWN, 409),
+          entry(ErrorCode.PASSWORD_DAMAGED, 409));
+
+  /** P1-09 F6: 접속 정보 카탈로그의 실패 분류마다 최종 오류 코드와 HTTP 상태. 테스트가 독립적으로 적은 표다. */
+  private static final Map<Kind, Map.Entry<ErrorCode, Integer>> F6 =
+      Map.ofEntries(
+          entry(Kind.NOT_FOUND, entry(ErrorCode.NOT_FOUND, 404)),
+          entry(Kind.INVALID_SETTINGS, entry(ErrorCode.INVALID_PARAMETER, 400)),
+          entry(Kind.OPTION_REJECTED, entry(ErrorCode.INVALID_PARAMETER, 400)),
+          entry(Kind.UNSUPPORTED_DATABASE_TYPE, entry(ErrorCode.INVALID_PARAMETER, 400)),
+          entry(Kind.INVALID_PASSWORD, entry(ErrorCode.INVALID_PARAMETER, 400)),
+          entry(Kind.PASSWORD_REQUIRED, entry(ErrorCode.PASSWORD_REQUIRED, 400)),
+          entry(Kind.NAME_TAKEN, entry(ErrorCode.NAME_TAKEN, 409)),
+          entry(Kind.VERSION_CONFLICT, entry(ErrorCode.VERSION_CONFLICT, 409)),
+          entry(Kind.STORE_BUSY, entry(ErrorCode.STORE_BUSY, 503)),
+          entry(Kind.STORE_FAILED, entry(ErrorCode.STORE_FAILED, 500)),
+          entry(Kind.STORED_CONNECTION_INVALID, entry(ErrorCode.STORED_CONNECTION_INVALID, 409)),
+          entry(Kind.PASSWORD_KEY_UNKNOWN, entry(ErrorCode.PASSWORD_KEY_UNKNOWN, 409)),
+          entry(Kind.PASSWORD_DAMAGED, entry(ErrorCode.PASSWORD_DAMAGED, 409)));
 
   @Test
   void mapsEveryErrorCodeToItsContractStatus() {
@@ -40,7 +68,24 @@ class ErrorHttpStatusTest {
 
   @Test
   void contractCoversExactlyTheDefinedCodes() {
+    assertThat(ErrorCode.values()).hasSize(22);
     assertThat(CONTRACT.keySet()).containsExactlyInAnyOrder(ErrorCode.values());
+  }
+
+  @Test
+  void theF6TableCoversEveryCatalogFailureKind() {
+    assertThat(F6.keySet()).containsExactlyInAnyOrder(Kind.values());
+  }
+
+  @ParameterizedTest
+  @EnumSource(Kind.class)
+  void everyCatalogFailureKindHasTheF6CodeAndStatus(Kind kind) {
+    Map.Entry<ErrorCode, Integer> expected = F6.get(kind);
+
+    assertThat(kind.errorCode()).as("%s 의 코드", kind).isEqualTo(expected.getKey());
+    assertThat(ErrorHttpStatus.of(kind.errorCode()).value())
+        .as("%s 의 상태", kind)
+        .isEqualTo(expected.getValue());
   }
 
   @Test

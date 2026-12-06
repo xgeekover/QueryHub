@@ -36,6 +36,15 @@ import java.util.Set;
  *       sslmode 에서도 그 파일을 읽지 않는다 (옵션 이름 sslcert, sslkey 는 고정 속성이라 대소문자와 상관없이 거부된다). {@code
  *       sslrootcert} 는 바꾸지 않는다: 빈 값이면 verify-ca, verify-full 이 그 경로를 열다가 실패한다. 그래서 두 모드는 여전히 {@code
  *       ~/.postgresql/root.crt} 를 읽는다 (BACKLOG P107-6).
+ *   <li>{@code requireAuth} (P1-09 F15, 사람의 결정 Q4 「검증 없는 TLS에서만 평문 차단」): 서버가 요구하는 인증 방식을 드라이버가 받기
+ *       전에 거른다. 서버를 검증하지 않는 TLS 모드(verify-ca 미만: disable, allow, prefer, require, 옵션이 없을 때의 기본값
+ *       prefer)에서는 {@link #REQUIRE_AUTH_UNVERIFIED} 로 평문 비밀번호({@code password})와 GSS/SSPI 를 막고,
+ *       verify-ca, verify-full 에서는 {@link #REQUIRE_AUTH_VERIFIED} 로 GSS/SSPI 만 막는다. scram-sha-256,
+ *       md5, 인증 없음(none)은 어느 모드에서도 막지 않는다. pgjdbc 42.7.14 의 동작 ({@code
+ *       AuthMethod.parseRequireAuth}, {@code ConnectionFactoryImpl.doAuthentication}): 값은 쉼표로 나눈 방식
+ *       이름(앞뒤 공백 무시, 대소문자 구분)이고 {@code !} 를 붙인 방식만 막는다(붙이지 않은 방식과 섞을 수 없다). 서버의 인증 요청(R 메시지)을 받으면
+ *       비밀번호를 보내기 전에 {@code checkAuth} 가 막힌 방식을 SQLState 08004 로 거부하므로 비밀번호는 연결에 실리지 않는다. 옵션 이름
+ *       requireAuth 는 고정 속성이라 대소문자와 상관없이 거부된다.
  * </ul>
  *
  * <p>비밀번호는 언제나 속성으로 가므로 pgjdbc 는 .pgpass 를 읽지 않는다. {@code service}(pg_service.conf) 를 포함해 TLS
@@ -65,6 +74,15 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
 
   static final Map<String, Set<String>> ALLOWED_OPTIONS =
       Map.of(TLS_MODE_ORDER.optionName(), SSL_MODES);
+
+  /** 서버 인증서와 (verify-full 은) 호스트 이름까지 검증하는 sslmode. 나머지 값과 기본값 prefer 는 서버를 검증하지 않는다. */
+  static final Set<String> SERVER_VERIFYING_SSL_MODES = Set.of("verify-ca", "verify-full");
+
+  /** verify-ca 미만의 requireAuth (Q4): 평문 비밀번호와 GSS, SSPI 를 막는다. */
+  static final String REQUIRE_AUTH_UNVERIFIED = "!password,!gss,!sspi";
+
+  /** verify-ca, verify-full 의 requireAuth (Q4): GSS 와 SSPI 만 막는다. */
+  static final String REQUIRE_AUTH_VERIFIED = "!gss,!sspi";
 
   /** loginTimeout 이 공통 제한 시간보다 늦게 오도록 더하는 시간 (여유 위에 1 초). */
   static final Duration LOGIN_TIMEOUT_MARGIN =
@@ -97,7 +115,20 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
     properties.put("readOnlyMode", "always");
     properties.put("sslcert", "");
     properties.put("sslkey", "");
+    properties.put("requireAuth", requireAuth(settings));
     return Collections.unmodifiableMap(properties);
+  }
+
+  /**
+   * 설정의 실제 TLS 모드(옵션이 없으면 기본값 prefer)에 맞는 requireAuth (Q4). 허용 값이 아닌 sslmode 는 공통 코드가 이 속성을 쓰기 전에
+   * 옵션 이름으로 거부하지만, 여기서도 서버를 검증하지 않는 쪽(더 좁은 값)으로 둔다.
+   */
+  static String requireAuth(ConnectionSettings settings) {
+    String mode =
+        settings.options().getOrDefault(TLS_MODE_ORDER.optionName(), TLS_MODE_ORDER.defaultValue());
+    return SERVER_VERIFYING_SSL_MODES.contains(mode)
+        ? REQUIRE_AUTH_VERIFIED
+        : REQUIRE_AUTH_UNVERIFIED;
   }
 
   @Override

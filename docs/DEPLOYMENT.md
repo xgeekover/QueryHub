@@ -177,6 +177,7 @@ sqlite3 "$db" ".timeout 5000" ".backup '/backup/queryhub-$(date +%Y%m%d-%H%M%S).
 - 손상으로 기동이 거부되었을 때도 이 순서다. 손상된 파일은 옮겨 두고 고치려 하지 않는다. 런타임은 거부할 때 `queryhub.db` 와 `-wal` 을 바꾸지 않으므로 2단계에서 옮기는 파일은 거부되던 때 그대로다(`-shm` 은 데이터가 없는 색인이라 SQLite 가 고쳐 쓸 수 있다).
 - `queryhub.db` 만 옮기고 `-wal` 을 남기면 다음 시작은 「데이터가 남아 있어」로 거부된다. SQLite 는 빈 DB 옆의 WAL 을 지우므로 런타임이 새 DB 를 만들기 전에 멈춘다.
 - 더 새 런타임이 마이그레이션한 저장소를 오래된 런타임으로 여는 경우는 감지하지 않는다(P1-06 범위 밖). 되살릴 때는 백업을 만든 런타임과 같거나 더 새 런타임을 쓴다.
+- 저장소에서 직접 바꿔 런타임이 읽지 못하는 연결 행이 하나라도 있으면(STRICT·CHECK 를 우회해 쓰인 행) 연결 목록 API 가 500 `STORE_FAILED` 이고 기동 때의 키 보고도 실패한다(기동은 계속). 그 행을 sqlite3 로 찾아 고치거나 지우는 절차는 [ADR-028](ADR/ADR-028-connection-storage.md) 결정 7 에 있다(P1-08b 리뷰 RA2, [BACKLOG.md](BACKLOG.md) P108-8). 실제 런타임의 저장소에서는 실행해 보지 않았다.
 
 ## 개발용 DB (P1-06 에서 없어졌다)
 
@@ -219,6 +220,7 @@ bash scripts/gate/build.sh
 - 서버: 시크릿 파일을 마운트하고 `QUERYHUB_ADMIN_TOKEN_FILE` 에 그 경로를 준다. Docker 이미지는 Phase 8 계획이다.
 - server 프로파일의 Host 검사: `queryhub.admin.allowed-hosts` 에 이름(호스트 이름, IPv4, `[IPv6]`. 와일드카드와 포트는 받지 않는다)을 주면 그 Host 만 받는다. 비워 두면 검사하지 않는다. 기본 설정에서는 리버스 프록시의 `X-Forwarded-*` 를 읽지 않는다(`server.forward-headers-strategy: none`, `server.tomcat.remoteip.*` 없음). server 프로파일(`allow-remote=true`)은 이 설정을 막지 않는다. `allow-remote=false` 로 두면 두 설정과 Tomcat 파이프라인의 RemoteIpValve 를 기동에서 거부한다.
 - 두 프로파일 모두 기동을 거부하는 설정은 아래 「기동 거부 설정」에 있다. 관리 체인이 보호하지 않는 경로·포트로 관리 API 나 actuator 를 옮기거나, 토큰이 로그에 남을 수 있는 설정이다.
+- 로그 수준: 실제 관리자 토큰이나 업무 DB 비밀번호가 오가는 곳에서는 `org.apache.coyote` 와 Spring JDBC 의 매개변수 로그(`org.springframework.jdbc`)를 TRACE 로 켜지 않는다. Tomcat 11.0.27 의 `Http11InputBuffer` 는 TRACE 에서 토큰과 본문의 평문 비밀번호가 든 원시 요청을 DEBUG 표시로 적고([BACKLOG.md](BACKLOG.md) P109-1), Spring JDBC 의 TRACE 는 저장하는 비밀번호의 암호문을 적는다(P108-2). 기동 검사는 이 둘을 막지 않는다([SECURITY.md](SECURITY.md)).
 - desktop 셸: 셸이 실행마다 토큰을 만들어 넘기므로 설정하지 않는다. 셸 자신의 환경에 있는 `QUERYHUB_ADMIN_TOKEN`, `QUERYHUB_ADMIN_TOKEN_FILE` 은 런타임에 넘어가지 않는다. desktop 프로파일의 JAR 을 손으로 실행하면 위 변수가 필요하고, 관리 요청은 루프백에서 `Host: localhost`·`127.0.0.1`·`[::1]` 로만 받는다.
 
 ### 기동 거부 설정 (P1-03, 두 프로파일)

@@ -27,8 +27,9 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  *   <li>그 밖의 예외: 500 INTERNAL_ERROR 와 고정 메시지. 예외 메시지는 응답에 넣지 않고 로그에만 남긴다.
  * </ul>
  *
- * <p>5xx 는 requestId 와 스택 트레이스를 ERROR 로 남긴다. 4xx 는 스택 트레이스 없이 남긴다. 응답의 Content-Type 은 요청의 Accept 와
- * 관계없이 application/json 으로 고정한다.
+ * <p>5xx 는 requestId 와 스택 트레이스를 ERROR 로 남긴다. 단 {@link QueryHubException} 의 503(STORE_BUSY 같은, 다시
+ * 시도하면 되는 상태)은 스택 트레이스 없는 WARN 한 줄이다 (P1-09 F7). 4xx 는 스택 트레이스 없이 남긴다. 응답의 Content-Type 은 요청의
+ * Accept 와 관계없이 application/json 으로 고정한다.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
@@ -38,21 +39,33 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
   @ExceptionHandler(QueryHubException.class)
   public ResponseEntity<ErrorEnvelope> handleQueryHubException(
       QueryHubException exception, WebRequest request) {
-    HttpStatus status = ErrorHttpStatus.of(exception.errorCode());
+    return queryHubErrorResponse(exception, null, request);
+  }
+
+  /**
+   * {@link QueryHubException} 의 오류 응답을 만들고 로그를 남긴다. 이 처리기와, 오류 본문에 field 를 붙이는 다른 처리기(예: 연결 컨트롤러의
+   * 처리기)가 같은 상태 대응과 로그 규칙을 쓰도록 공개한다.
+   *
+   * <p>로그 규칙: 503 은 스택 트레이스 없는 WARN 한 줄, 그 밖의 5xx 는 스택 트레이스가 있는 ERROR, 4xx 는 스택 트레이스 없는 INFO 다. 어느
+   * 줄에도 requestId, 상태, 코드만 있고 예외 메시지는 없다.
+   *
+   * @param field 오류 본문의 error.field (API 필드 이름). null 이면 붙이지 않는다
+   * @throws IllegalArgumentException field 가 필드 이름 형식이 아니면 ({@link ErrorEnvelope.Detail})
+   */
+  public static ResponseEntity<ErrorEnvelope> queryHubErrorResponse(
+      QueryHubException exception, @Nullable String field, WebRequest request) {
+    ErrorCode code = exception.errorCode();
+    HttpStatus status = ErrorHttpStatus.of(code);
     String requestId = RequestIds.currentOrGenerate(request);
-    if (status.is5xxServerError()) {
-      log.error("요청 처리 실패 (requestId={}, code={})", requestId, exception.errorCode(), exception);
+    ErrorEnvelope body = ErrorEnvelope.of(code, exception.clientMessage(), requestId, field);
+    if (status == HttpStatus.SERVICE_UNAVAILABLE) {
+      log.warn("요청 처리 보류 (requestId={}, status={}, code={})", requestId, status.value(), code);
+    } else if (status.is5xxServerError()) {
+      log.error("요청 처리 실패 (requestId={}, code={})", requestId, code, exception);
     } else {
-      log.info(
-          "요청 거부 (requestId={}, status={}, code={})",
-          requestId,
-          status.value(),
-          exception.errorCode());
+      log.info("요청 거부 (requestId={}, status={}, code={})", requestId, status.value(), code);
     }
-    return errorResponse(
-        status,
-        new HttpHeaders(),
-        ErrorEnvelope.of(exception.errorCode(), exception.clientMessage(), requestId));
+    return errorResponse(status, new HttpHeaders(), body);
   }
 
   @ExceptionHandler(Exception.class)

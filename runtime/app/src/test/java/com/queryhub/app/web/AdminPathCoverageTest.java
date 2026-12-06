@@ -37,9 +37,20 @@ class AdminPathCoverageTest {
   @Qualifier("requestMappingHandlerMapping")
   private RequestMappingHandlerMapping handlerMapping;
 
+  /** P1-09 의 연결 핸들러 전부 (메서드와 패턴). 열거한 핸들러가 이것과 정확히 같아야 한다. */
+  private static final Set<String> CONNECTION_HANDLERS =
+      Set.of(
+          "GET /admin/api/v1/connections",
+          "POST /admin/api/v1/connections",
+          "GET /admin/api/v1/connections/{id}",
+          "PUT /admin/api/v1/connections/{id}",
+          "DELETE /admin/api/v1/connections/{id}",
+          "POST /admin/api/v1/connections/{id}/test");
+
   @Test
   void everyAdminHandlerLivesUnderTheAdminApiAndNeedsTheToken() {
     List<String> adminPatterns = new ArrayList<>();
+    List<String> adminHandlers = new ArrayList<>();
     for (Map.Entry<RequestMappingInfo, HandlerMethod> entry :
         handlerMapping.getHandlerMethods().entrySet()) {
       Class<?> beanType = entry.getValue().getBeanType();
@@ -54,6 +65,7 @@ class AdminPathCoverageTest {
           adminPatterns.add(pattern);
           String target = sampleTarget(pattern);
           for (RequestMethod method : methods.isEmpty() ? Set.of(RequestMethod.GET) : methods) {
+            adminHandlers.add(method.name() + " " + pattern);
             RawHttp.Response response =
                 send(method.name() + " " + target + " HTTP/1.1", "Content-Length: 0");
             assertThat(response.status()).as("%s %s", method, pattern).isEqualTo(401);
@@ -66,7 +78,75 @@ class AdminPathCoverageTest {
             .noneMatch(p -> p.toLowerCase(java.util.Locale.ROOT).startsWith("/admin"));
       }
     }
-    assertThat(adminPatterns).as("관리 핸들러가 하나 이상 있어야 한다").contains("/admin/api/v1/runtime");
+    assertThat(adminPatterns)
+        .as("관리 핸들러가 하나 이상 있어야 한다")
+        .contains(
+            "/admin/api/v1/runtime",
+            "/admin/api/v1/connections",
+            "/admin/api/v1/connections/{id}",
+            "/admin/api/v1/connections/{id}/test");
+    // 저장소가 없는 이 문맥에서도 연결 컨트롤러가 등록되어 여섯 핸들러가 모두 열거된다 (P1-09 F10).
+    assertThat(adminHandlers.stream().filter(h -> h.contains("/admin/api/v1/connections")))
+        .containsExactlyInAnyOrderElementsOf(CONNECTION_HANDLERS);
+  }
+
+  /** P1-09: 연결 경로는 어느 메서드든 토큰이 없으면 401 이다 (매핑이 없는 메서드와 없는 ID 도 MVC 에 닿기 전에). */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "GET /admin/api/v1/connections",
+        "POST /admin/api/v1/connections",
+        "PUT /admin/api/v1/connections",
+        "PATCH /admin/api/v1/connections",
+        "DELETE /admin/api/v1/connections",
+        "OPTIONS /admin/api/v1/connections",
+        "GET /admin/api/v1/connections/c-1",
+        "PUT /admin/api/v1/connections/c-1",
+        "PATCH /admin/api/v1/connections/c-1",
+        "DELETE /admin/api/v1/connections/c-1",
+        "POST /admin/api/v1/connections/c-1",
+        "POST /admin/api/v1/connections/c-1/test",
+        "GET /admin/api/v1/connections/c-1/test",
+        // 인코딩된 공백 같은 경로는 토큰 검사 전에 방화벽이 400 으로 거부한다 (pathVariantsNeverReachTheRuntimeInfo 참고).
+        "DELETE /admin/api/v1/connections/no-such-connection"
+      })
+  void connectionPathsWithoutTokenAreUnauthorizedForEveryMethod(String methodAndTarget) {
+    RawHttp.Response response = sendJson(methodAndTarget + " HTTP/1.1", "{}");
+
+    RawHttp.assertErrorEnvelope(response, Set.of(401));
+    assertThat(response.header("WWW-Authenticate")).containsExactly("Bearer");
+  }
+
+  @Test
+  void headOnConnectionsWithoutTokenIsUnauthorized() {
+    RawHttp.Response response = send("HEAD /admin/api/v1/connections HTTP/1.1");
+
+    assertThat(response.status()).isEqualTo(401);
+    assertThat(response.header("WWW-Authenticate")).containsExactly("Bearer");
+  }
+
+  /**
+   * P1-09 F10: 이 문맥에는 Metadata 저장소와 카탈로그 빈이 없다. 토큰을 지난 연결 요청은 모두 500 INTERNAL_ERROR 이고 내부 정보가 없다.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "GET /admin/api/v1/connections",
+        "POST /admin/api/v1/connections",
+        "GET /admin/api/v1/connections/c-1",
+        "PUT /admin/api/v1/connections/c-1",
+        "DELETE /admin/api/v1/connections/c-1",
+        "POST /admin/api/v1/connections/c-1/test"
+      })
+  void withTheTokenButWithoutTheStoreEveryConnectionHandlerIsAnInternalError(
+      String methodAndTarget) {
+    RawHttp.Response response =
+        sendJson(
+            methodAndTarget + " HTTP/1.1", "{}", "Authorization: " + TestAdminToken.AUTHORIZATION);
+
+    assertThat(RawHttp.assertErrorEnvelope(response, Set.of(500)).path("code").stringValue())
+        .isEqualTo("INTERNAL_ERROR");
+    assertThat(response.body()).doesNotContain("ConnectionCatalog", "Exception", "at com.");
   }
 
   /**
@@ -170,6 +250,15 @@ class AdminPathCoverageTest {
     assertThat(response.status()).isEqualTo(200);
     assertThat(response.json().path("data").path("name").stringValue())
         .isEqualTo("queryhub-runtime");
+  }
+
+  /** JSON 본문이 있는 요청. 본문은 ASCII 만 쓴다 (Content-Length 가 글자 수와 같다). */
+  private RawHttp.Response sendJson(String requestLine, String body, String... headers) {
+    List<String> lines = new ArrayList<>(List.of("Host: 127.0.0.1:" + port));
+    lines.addAll(List.of(headers));
+    lines.add("Content-Type: application/json");
+    lines.add("Content-Length: " + body.length());
+    return RawHttp.send(port, RawHttp.request(requestLine, lines.toArray(String[]::new)) + body);
   }
 
   private RawHttp.Response send(String requestLine, String... headers) {

@@ -55,6 +55,20 @@ import org.springframework.transaction.support.TransactionOperations;
  * 나든 같다. 다른 {@link DataAccessException}, {@link TransactionException}, 읽은 행을 만들 수 없는 경우는 {@code
  * FAILED} 다. Spring 예외와 원인은 밖으로 내보내지 않는다. null 인자는 저장소에 닿기 전에 NPE 다.
  *
+ * <p>알려진 한계 두 가지 (P1-08b 리뷰 RA1, RA2. ADR-028 「결과」, BACKLOG P108-8):
+ *
+ * <ul>
+ *   <li>RA1: sqlite-jdbc 3.53.4.0 의 {@code rollback()} 은 {@code commit()} 처럼 {@code rollback;} 바로
+ *       뒤에 {@code begin immediate;} 를 다시 실행한다. 쓰기 트랜잭션 안에서 NAME_TAKEN, VERSION_CONFLICT, NOT_FOUND
+ *       를 던져 롤백하는 순간 다른 연결이 쓰기 잠금을 잡고 busy_timeout 보다 오래 쥐면, 롤백이 SQLITE_BUSY 로 실패하고 Spring 이 원래 예외
+ *       대신 롤백 예외를 던진다(ERROR 로그 "Application exception overridden by rollback exception"). 원인 사슬에
+ *       SQLITE_BUSY 가 있으므로 그 실패는 {@code BUSY} 로 보고된다. 드문 창이고 아무것도 쓰이지 않는다(롤백된 쓰기다). 로그에는 고정 메시지만
+ *       있다.
+ *   <li>RA2: 읽은 행 하나라도 행 값으로 만들 수 없으면(connection_id, row_version, created_at, updated_at 이
+ *       STRICT·CHECK 를 우회해 쓰인 행) {@link #find} 와 {@link #findAll} 전체가 {@code FAILED} 다. 그 행만 표시하지
+ *       않는다. 그래서 ConnectionCatalog.list() 와 기동 때의 키 보고도 전체가 실패한다. 그런 행은 sqlite3 로 고치거나 지운다.
+ * </ul>
+ *
  * <p>트랜잭션은 {@link #transactionManager(DataSource)} 가 만든 트랜잭션 관리자로 돌려야 한다. Spring 의 기본 관리자를 저장소 풀에
  * 그대로 쓰면, BEGIN IMMEDIATE 가 SQLITE_BUSY 로 실패한 풀 연결이 autocommit 이 꺼진 채(열린 트랜잭션 없이) 풀로 돌아가고, 그 연결의 다음
  * 쓰기는 트랜잭션 없이 문장마다 커밋된다(sqlite-jdbc 3.53.4.0 은 BEGIN 전에 autocommit 표시를 바꾸고, 실패해도 되돌리지 않는다).

@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
+import ch.qos.logback.classic.Level;
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.app.it.support.IntegrationHttp;
 import com.queryhub.app.it.support.IntegrationRuntime;
 import com.queryhub.application.connection.ConnectionCatalog;
 import com.queryhub.application.connection.ConnectionCatalog.ConnectionInput;
@@ -17,11 +19,13 @@ import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.StoredConnection;
 import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,6 +36,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -42,10 +47,13 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.JdbcDatabaseContainer;
+import tools.jackson.databind.JsonNode;
 
 /**
  * P1-07 AC18, AC19: 한 Provider 를 실제 서버(로컬 이미지 컨테이너)로 시험한다. 하위 클래스가 컨테이너 하나를 클래스 동안 띄운다 (한 번에 한 컨테이너
@@ -425,6 +433,182 @@ abstract class DatabaseProviderContainerTest {
       String latin1 =
           new String(secret.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
       assertThat(storeFiles).as("저장소 파일").noneMatch(bytes -> bytes.contains(latin1));
+    }
+  }
+
+  /**
+   * P1-09 AC14: 실제 런타임(임시 SQLite 저장소, 실제 AES-GCM 암호기, 실제 Provider)의 관리자 API 를 실제 HTTP(루프백의 실제 포트,
+   * 관리자 토큰)로 이 서버에 끝까지 돌린다. 순서: POST 201, POST {id}/test 성공(succeeded true), 비밀번호 없이 같은 강도의 명시적 기본
+   * TLS 모드로 PUT 200, 비밀번호 없이 한 단계 강한 모드로 PUT 200, 비밀번호 없이 약한 모드(기본값)로 PUT 400 PASSWORD_REQUIRED,
+   * DELETE 204, GET 404. 비밀번호는 로그(가장 낮은 수준까지)와 응답(본문, 헤더) 어디에도 없다.
+   *
+   * <p>접속 시험의 성공은 Q4 의 인증 제한(PostgreSQL requireAuth, MariaDB restrictedAuth)이 이 서버의 보통 인증을 막지 않는다는
+   * 것을 보인다. 그 인증 방식도 고정한다: PostgreSQL 은 이 Provider 의 연결로 본 {@code SYSTEM_USER} 가 scram-sha-256,
+   * MariaDB 는 읽기 사용자의 플러그인이 mysql_native_password 다.
+   */
+  @Test
+  void connectionLifecycleOverRealHttpAgainstTheRealServer(@TempDir Path storeDir)
+      throws Exception {
+    TlsModeOrder order = provider().tlsModeOrder().orElseThrow();
+    String option = order.optionName();
+    String standard = order.defaultValue();
+    String stronger = order.values().get(order.values().indexOf(standard) + 1);
+    String connections = "/admin/api/v1/connections";
+    String name = "http-e2e-" + spi().type() + "-" + UUID.randomUUID();
+    List<HttpResponse<String>> responses = new ArrayList<>();
+    String logs;
+    ConfigurableApplicationContext runtime = IntegrationRuntime.start(storeDir.resolve("data"));
+    Map<ch.qos.logback.classic.Logger, Level> rawRequestLoggers = new LinkedHashMap<>();
+    for (String loggerName : RAW_REQUEST_LOGGERS) {
+      ch.qos.logback.classic.Logger logger =
+          (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(loggerName);
+      rawRequestLoggers.put(logger, logger.getLevel());
+      logger.setLevel(Level.INFO);
+    }
+    try (SecretCapture capture = new SecretCapture()) {
+      int port = ((WebServerApplicationContext) runtime).getWebServer().getPort();
+
+      Map<String, Object> create = httpBody(name, Map.of());
+      create.put("password", readerPassword());
+      HttpResponse<String> created =
+          IntegrationHttp.adminPost(port, connections, IntegrationHttp.toJson(create));
+      responses.add(created);
+      assertThat(created.statusCode()).as("POST, body=%s", created.body()).isEqualTo(201);
+      JsonNode data = IntegrationHttp.json(created).path("data");
+      String id = data.path("id").stringValue();
+      String path = connections + "/" + id;
+      assertThat(created.headers().firstValue("Location")).hasValue(path);
+      assertThat(data.path("version").longValue()).isEqualTo(1);
+      assertThat(data.path("type").stringValue()).isEqualTo(spi().type().name());
+
+      HttpResponse<String> tested = IntegrationHttp.adminPost(port, path + "/test", "");
+      responses.add(tested);
+      assertThat(tested.statusCode()).as("POST test, body=%s", tested.body()).isEqualTo(200);
+      JsonNode result = IntegrationHttp.json(tested).path("data");
+      assertThat(result.path("succeeded").booleanValue()).as("body=%s", tested.body()).isTrue();
+      assertThat(result.path("productName").stringValue()).contains(productNameFragment());
+
+      HttpResponse<String> explicit =
+          IntegrationHttp.adminPut(port, path, versioned(name, Map.of(option, standard), 1));
+      responses.add(explicit);
+      assertThat(explicit.statusCode())
+          .as("같은 강도의 명시적 %s=%s, body=%s", option, standard, explicit.body())
+          .isEqualTo(200);
+      JsonNode afterExplicit = IntegrationHttp.json(explicit).path("data");
+      assertThat(afterExplicit.path("version").longValue()).isEqualTo(2);
+      assertThat(afterExplicit.path("options").path(option).stringValue()).isEqualTo(standard);
+
+      HttpResponse<String> strongerPut =
+          IntegrationHttp.adminPut(port, path, versioned(name, Map.of(option, stronger), 2));
+      responses.add(strongerPut);
+      assertThat(strongerPut.statusCode())
+          .as("한 단계 강한 %s=%s, body=%s", option, stronger, strongerPut.body())
+          .isEqualTo(200);
+      assertThat(IntegrationHttp.json(strongerPut).path("data").path("version").longValue())
+          .isEqualTo(3);
+
+      HttpResponse<String> weaker =
+          IntegrationHttp.adminPut(port, path, versioned(name, Map.of(), 3));
+      responses.add(weaker);
+      assertThat(weaker.statusCode())
+          .as("비밀번호 없이 약한 기본값 %s=%s, body=%s", option, standard, weaker.body())
+          .isEqualTo(400);
+      assertThat(IntegrationHttp.json(weaker).path("error").path("code").stringValue())
+          .isEqualTo("PASSWORD_REQUIRED");
+
+      HttpResponse<String> deleted = IntegrationHttp.adminDelete(port, path);
+      responses.add(deleted);
+      assertThat(deleted.statusCode()).as("DELETE, body=%s", deleted.body()).isEqualTo(204);
+      assertThat(deleted.body()).isEmpty();
+
+      HttpResponse<String> gone = IntegrationHttp.adminGet(port, path);
+      responses.add(gone);
+      assertThat(gone.statusCode()).as("GET, body=%s", gone.body()).isEqualTo(404);
+      assertThat(IntegrationHttp.json(gone).path("error").path("code").stringValue())
+          .isEqualTo("NOT_FOUND");
+
+      // 붙잡은 로그를 읽기 전에 런타임을 닫아 Tomcat 스레드가 더 쓰지 않게 한다 (finally 의 close 는 아무것도 하지 않는다).
+      runtime.close();
+      logs = capture.text();
+      assertThat(capture.eventCount()).as("붙잡은 로그가 있어야 검사가 뜻이 있다").isPositive();
+    } finally {
+      rawRequestLoggers.forEach(ch.qos.logback.classic.Logger::setLevel);
+      runtime.close();
+    }
+
+    assertThat(responses).hasSize(7);
+    assertThat(logs).as("서버 쪽 로그를 붙잡았다").contains("com.queryhub").contains("org.springframework");
+    for (HttpResponse<String> response : responses) {
+      assertThat(response.body()).as("응답 본문").doesNotContain(readerPassword());
+      assertThat(response.headers().map().toString()).as("응답 헤더").doesNotContain(readerPassword());
+    }
+    assertThat(logs).as("로그").doesNotContain(readerPassword());
+    assertThat(readerAuthenticationMethod())
+        .as("Q4 의 제한 아래에서 읽기 사용자의 인증 방식")
+        .isEqualTo(
+            spi().type() == DatabaseType.POSTGRESQL
+                ? "scram-sha-256:" + READER
+                : "mysql_native_password");
+  }
+
+  /**
+   * AC14 시험이 붙잡는 동안 INFO 로 두는 로거: 원시 요청 바이트를 그대로 적는 곳이라 단언 집합 밖이다. {@code jdk.internal.httpclient}
+   * 는 시험 쪽 HTTP 클라이언트(JDK HttpClient)가 자기가 보내는 요청 본문을 적는 디버그 로그다 (서버 로그가 아니다). {@code
+   * org.apache.coyote}, {@code org.apache.tomcat} 은 Tomcat 의 소켓 계층으로, 낮은 수준에서 읽은 원시 요청 버퍼를 남긴다 (AC4
+   * 를 고친 내용과 같다: ConnectionPasswordLeakTest 의 RAW_SOCKET_LOGGERS 와 그 잔여 위험 기록). 나머지
+   * 로거(com.queryhub, Spring, Catalina, HikariCP, 드라이버)는 SecretCapture 가 낮춘 가장 낮은 수준 그대로다.
+   */
+  private static final List<String> RAW_REQUEST_LOGGERS =
+      List.of("jdk.internal.httpclient", "org.apache.coyote", "org.apache.tomcat");
+
+  /** AC14 의 요청 본문 (비밀번호와 버전 없이). */
+  private Map<String, Object> httpBody(String name, Map<String, String> options) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("name", name);
+    body.put("type", spi().type().name());
+    body.put("host", LoopbackPorts.LOOPBACK);
+    body.put("port", mappedPort());
+    body.put("databaseName", DATABASE);
+    body.put("username", READER);
+    body.put("connectTimeoutSeconds", CONNECT_TIMEOUT.toSeconds());
+    body.put("maxPoolSize", 1);
+    body.put("options", options);
+    body.put("enabled", true);
+    return body;
+  }
+
+  /** 비밀번호 없는 PUT 본문. */
+  private String versioned(String name, Map<String, String> options, long version) {
+    Map<String, Object> body = httpBody(name, options);
+    body.put("version", version);
+    return IntegrationHttp.toJson(body);
+  }
+
+  /**
+   * 읽기 사용자의 인증 방식. PostgreSQL 은 이 Provider 의 고정 속성(requireAuth 포함)으로 연 풀의 연결에서 {@code SYSTEM_USER}
+   * (PostgreSQL 16: "방식:사용자"), MariaDB 는 관리자 연결로 읽은 그 사용자의 플러그인.
+   */
+  private String readerAuthenticationMethod() throws SQLException {
+    if (spi().type() == DatabaseType.POSTGRESQL) {
+      try (HikariConnectionPools pools = new HikariConnectionPools(List.of(spi()))) {
+        ConnectionId id = new ConnectionId("auth-method");
+        pools.open(id, readerSettings(DATABASE, CONNECT_TIMEOUT, 1), password(readerPassword()));
+        try (Connection connection = pools.getConnection(id);
+            Statement statement = connection.createStatement();
+            ResultSet rows = statement.executeQuery("SELECT SYSTEM_USER")) {
+          assertThat(rows.next()).isTrue();
+          return rows.getString(1);
+        }
+      }
+    }
+    try (Connection admin = adminConnection();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT plugin FROM mysql.user WHERE User = ?")) {
+      statement.setString(1, READER);
+      try (ResultSet rows = statement.executeQuery()) {
+        assertThat(rows.next()).isTrue();
+        return rows.getString(1);
+      }
     }
   }
 

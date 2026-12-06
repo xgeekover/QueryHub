@@ -15,9 +15,18 @@ import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.TlsModeOrder;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverPropertyInfo;
@@ -25,15 +34,22 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.PGProperty;
+import org.postgresql.core.AuthMethod;
 import org.postgresql.jdbc.SslMode;
 
 /** P1-07 AC17: PostgreSQL Provider 의 URL, 고정 속성, 옵션 허용 목록, 오류 분류. 네트워크는 닫힌 로컬 포트만 쓴다. */
@@ -100,7 +116,8 @@ class PostgreSqlJdbcProviderTest {
             entry("loginTimeout", "8"),
             entry("readOnlyMode", "always"),
             entry("sslcert", ""),
-            entry("sslkey", ""));
+            entry("sslkey", ""),
+            entry("requireAuth", "!password,!gss,!sspi"));
     // 초 단위 올림: 1.2 초는 2 초다.
     assertThat(provider.fixedProperties(settings("db", Duration.ofMillis(1200), Map.of())))
         .containsEntry("connectTimeout", "2")
@@ -143,7 +160,11 @@ class PostgreSqlJdbcProviderTest {
         "connectTimeout",
         "password",
         "USER",
-        "sslMode"
+        "sslMode",
+        "requireAuth",
+        "requireauth",
+        "REQUIREAUTH",
+        "RequireAuth"
       })
   void optionsOutsideTheAllowListAreRefusedByNameBeforeAnyConnection(String option)
       throws IOException {
@@ -337,6 +358,279 @@ class PostgreSqlJdbcProviderTest {
                 assertThat(failure.getMessage())
                     .isEqualTo(ConnectionFailureKind.OPTION_REJECTED.message(name));
               });
+    }
+  }
+
+  /**
+   * P1-09 AC18 (Q4 c): requireAuth 는 실제 TLS 모드를 따른다. verify-ca 미만(옵션이 없을 때의 prefer 포함)은 평문 비밀번호와
+   * GSS/SSPI 를 막고, verify-ca, verify-full 은 GSS/SSPI 만 막는다. 공통 코드가 드라이버에 주는 속성도 같고, pgjdbc 42.7.14
+   * 가 그 값을 읽은 결과(허용되는 방식 집합)도 고정한다.
+   */
+  @ParameterizedTest
+  @CsvSource(
+      nullValues = "ABSENT",
+      value = {
+        "ABSENT, '!password,!gss,!sspi'",
+        "disable, '!password,!gss,!sspi'",
+        "allow, '!password,!gss,!sspi'",
+        "prefer, '!password,!gss,!sspi'",
+        "require, '!password,!gss,!sspi'",
+        "verify-ca, '!gss,!sspi'",
+        "verify-full, '!gss,!sspi'"
+      })
+  void requireAuthFollowsTheTlsMode(String sslmode, String expected) throws Exception {
+    Map<String, String> options = sslmode == null ? Map.of() : Map.of("sslmode", sslmode);
+
+    assertThat(provider.fixedProperties(settings("db", options)))
+        .as("%s", sslmode)
+        .containsEntry("requireAuth", expected);
+    Captured captured = capture(onPort(closedLocalPort(), options));
+    assertThat(captured.properties().getProperty("requireAuth")).isEqualTo(expected);
+
+    EnumSet<AuthMethod> allowed =
+        AuthMethod.parseRequireAuth(PGProperty.REQUIRE_AUTH.getOrDefault(captured.properties()));
+    boolean verifying = sslmode != null && sslmode.startsWith("verify-");
+    if (verifying) {
+      assertThat(allowed)
+          .containsExactlyInAnyOrder(
+              AuthMethod.NONE, AuthMethod.PASSWORD, AuthMethod.MD5, AuthMethod.SCRAM_SHA_256);
+    } else {
+      assertThat(allowed)
+          .containsExactlyInAnyOrder(AuthMethod.NONE, AuthMethod.MD5, AuthMethod.SCRAM_SHA_256);
+    }
+    assertThat(allowed).doesNotContain(AuthMethod.GSS, AuthMethod.SSPI);
+    assertThat(EnumSet.allOf(AuthMethod.class))
+        .as("pgjdbc 의 인증 방식이 늘면 이 규칙을 다시 본다")
+        .containsExactlyInAnyOrder(
+            AuthMethod.NONE,
+            AuthMethod.PASSWORD,
+            AuthMethod.MD5,
+            AuthMethod.GSS,
+            AuthMethod.SSPI,
+            AuthMethod.SCRAM_SHA_256);
+  }
+
+  /** 허용 값이 아닌 sslmode 에서도 fixedProperties 는 던지지 않고 좁은 값을 준다 (거부는 공통 코드가 옵션 이름으로 한다). */
+  @ParameterizedTest
+  @ValueSource(strings = {"VERIFY-FULL", "verify_ca", "Verify-ca", ""})
+  void requireAuthForAnUnknownTlsModeValueIsTheNarrowOne(String value) {
+    assertThat(provider.fixedProperties(settings("db", Map.of("sslmode", value))))
+        .containsEntry("requireAuth", PostgreSqlJdbcProvider.REQUIRE_AUTH_UNVERIFIED);
+  }
+
+  /**
+   * P1-09 AC18: 평문 비밀번호를 요구하는 가짜 서버(로컬 소켓, AuthenticationCleartextPassword)에 서버를 검증하지 않는 모드로 접속하면
+   * 드라이버는 비밀번호 바이트를 보내지 않고 실패한다. 서버는 SSLRequest 에 'N' 으로 답하고, 시작 메시지에 평문 요청을 보낸 뒤 클라이언트가 보낸 바이트를 모두
+   * 남긴다.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"ABSENT", "disable", "allow", "prefer"})
+  void cleartextPasswordRequestIsRefusedBeforeThePasswordIsSent(String sslmode) throws Exception {
+    String secret = "qh-ac18-" + UUID.randomUUID();
+    Map<String, String> options = sslmode.equals("ABSENT") ? Map.of() : Map.of("sslmode", sslmode);
+    ConnectionTestResult result;
+    CleartextPasswordServer server = new CleartextPasswordServer();
+    try (server) {
+      result =
+          new JdbcDatabaseProvider(provider)
+              .testConnection(
+                  onPort(server.port(), options), ConnectionPassword.of(secret.toCharArray()));
+    }
+
+    assertThat(result.succeeded()).isFalse();
+    assertThat(result.failureKind()).as("%s", result).isEqualTo(ConnectionFailureKind.UNREACHABLE);
+    assertThat(result.toString()).doesNotContain(secret);
+    assertThat(server.authenticationRequests()).as("평문 요청까지 갔다").isPositive();
+    assertThat(server.startupUsers()).allMatch("reader"::equals);
+    assertThat(server.messagesAfterTheRequest())
+        .as("요청 뒤에 클라이언트가 보낸 메시지 형식 (p 는 PasswordMessage)")
+        .noneMatch(type -> type == 'p');
+    assertNoSecretIn(server.received(), secret);
+  }
+
+  /**
+   * AC18 대조: requireAuth 없이 드라이버를 그대로 쓰면 같은 가짜 서버가 PasswordMessage 와 그 안의 비밀번호 바이트를 받는다. 위 시험의 검사가
+   * 비밀번호를 볼 수 있다는 것을 보인다.
+   */
+  @Test
+  void withoutRequireAuthTheDriverSendsTheCleartextPassword() throws Exception {
+    String secret = "qh-ac18-control-" + UUID.randomUUID();
+    CleartextPasswordServer server = new CleartextPasswordServer();
+    try (server) {
+      Properties properties = new Properties();
+      properties.setProperty("user", "reader");
+      properties.setProperty("password", secret);
+      properties.setProperty("sslmode", "disable");
+      properties.setProperty("connectTimeout", "5");
+      properties.setProperty("socketTimeout", "5");
+      assertThatThrownBy(
+              () ->
+                  new org.postgresql.Driver()
+                      .connect(
+                          "jdbc:postgresql://127.0.0.1:" + server.port() + "/app_db", properties))
+          .isInstanceOf(SQLException.class);
+    }
+
+    assertThat(server.authenticationRequests()).isEqualTo(1);
+    assertThat(server.messagesAfterTheRequest()).containsExactly((int) 'p');
+    assertThat(contains(server.received(), secret.getBytes(StandardCharsets.UTF_8))).isTrue();
+  }
+
+  private static void assertNoSecretIn(byte[] received, String secret) {
+    assertThat(received.length).as("가짜 서버가 시작 메시지를 받았다").isPositive();
+    assertThat(contains(received, secret.getBytes(StandardCharsets.UTF_8)))
+        .as("가짜 서버가 받은 바이트 (16진수 %s)", HexFormat.of().formatHex(received))
+        .isFalse();
+  }
+
+  private static boolean contains(byte[] haystack, byte[] needle) {
+    outer:
+    for (int i = 0; i + needle.length <= haystack.length; i++) {
+      for (int j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          continue outer;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * PostgreSQL 프로토콜 3 의 처음만 흉내 내는 로컬 서버. 연결마다 SSLRequest/GSSENCRequest 에 'N' 으로 답하고, 시작 메시지를 받으면
+   * AuthenticationCleartextPassword (R, 길이 8, 코드 3)를 보낸 뒤 클라이언트의 다음 메시지 하나(또는 연결 끝)까지 읽고 끊는다. 받은
+   * 바이트는 모두 남긴다.
+   */
+  private static final class CleartextPasswordServer implements AutoCloseable {
+    private static final int SSL_REQUEST = 80877103;
+    private static final int GSSENC_REQUEST = 80877104;
+
+    private final ServerSocket socket = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
+    private final ByteArrayOutputStream received = new ByteArrayOutputStream();
+    private final List<String> startupUsers = new CopyOnWriteArrayList<>();
+    private final List<Integer> messagesAfterTheRequest = new CopyOnWriteArrayList<>();
+    private volatile int authenticationRequests;
+    private final Thread acceptor = new Thread(this::serve, "fake-pg-cleartext");
+
+    CleartextPasswordServer() throws IOException {
+      acceptor.setDaemon(true);
+      acceptor.start();
+    }
+
+    int port() {
+      return socket.getLocalPort();
+    }
+
+    int authenticationRequests() {
+      return authenticationRequests;
+    }
+
+    List<String> startupUsers() {
+      return startupUsers;
+    }
+
+    List<Integer> messagesAfterTheRequest() {
+      return messagesAfterTheRequest;
+    }
+
+    byte[] received() {
+      synchronized (received) {
+        return received.toByteArray();
+      }
+    }
+
+    private void serve() {
+      while (!socket.isClosed()) {
+        try (Socket client = socket.accept()) {
+          client.setSoTimeout(5_000);
+          handle(client);
+        } catch (IOException endOfConnectionOrServer) {
+          // 다음 연결을 기다리거나, 서버가 닫혔으면 끝난다.
+        }
+      }
+    }
+
+    private void handle(Socket client) throws IOException {
+      DataInputStream in = new DataInputStream(new Recording(client.getInputStream()));
+      OutputStream out = client.getOutputStream();
+      while (true) {
+        int length = in.readInt();
+        int code = in.readInt();
+        if (length == 8 && (code == SSL_REQUEST || code == GSSENC_REQUEST)) {
+          out.write('N');
+          out.flush();
+          continue;
+        }
+        byte[] parameters = new byte[length - 8];
+        in.readFully(parameters);
+        startupUsers.add(startupParameter(parameters, "user"));
+        break;
+      }
+      out.write(new byte[] {'R', 0, 0, 0, 8, 0, 0, 0, 3});
+      out.flush();
+      authenticationRequests++;
+      try {
+        int type = in.read();
+        if (type < 0) {
+          return;
+        }
+        messagesAfterTheRequest.add(type);
+        int length = in.readInt();
+        in.readFully(new byte[Math.max(0, length - 4)]);
+      } catch (EOFException | SocketTimeoutException ended) {
+        // 클라이언트가 끊었거나 더 보내지 않았다.
+      }
+    }
+
+    private static String startupParameter(byte[] parameters, String name) {
+      String[] parts = new String(parameters, StandardCharsets.UTF_8).split("\0");
+      for (int i = 0; i + 1 < parts.length; i += 2) {
+        if (parts[i].equals(name)) {
+          return parts[i + 1];
+        }
+      }
+      return null;
+    }
+
+    @Override
+    public void close() throws IOException {
+      socket.close();
+      try {
+        acceptor.join(10_000);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IOException("가짜 서버 스레드를 기다리다 끊겼다", interrupted);
+      }
+      assertThat(acceptor.isAlive()).as("가짜 서버 스레드가 끝났다").isFalse();
+    }
+
+    /** 읽은 바이트를 모두 received 에 남기는 입력. */
+    private final class Recording extends FilterInputStream {
+      Recording(InputStream in) {
+        super(in);
+      }
+
+      @Override
+      public int read() throws IOException {
+        int value = super.read();
+        if (value >= 0) {
+          synchronized (received) {
+            received.write(value);
+          }
+        }
+        return value;
+      }
+
+      @Override
+      public int read(byte[] buffer, int offset, int length) throws IOException {
+        int count = super.read(buffer, offset, length);
+        if (count > 0) {
+          synchronized (received) {
+            received.write(buffer, offset, count);
+          }
+        }
+        return count;
+      }
     }
   }
 

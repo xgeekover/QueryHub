@@ -2,7 +2,7 @@
 
 - 상태: 제안
 - 날짜: 2026-11-23
-- 구현: 일부 구현 (P1-04, 037385b (2026-11-23)). 형식 v1, 키 id, 여러 키 복호화, `needsReencryption`, `reencrypt` 는 구현했다. 이전 키 입력과 일괄 재암호화는 계획이다([BACKLOG](../BACKLOG.md) P104-4). P1-08b(커밋 전)가 포트에 `char[]` 메서드 둘과 이유 `INVALID_PLAINTEXT` 를 더했고(결정 1), 연결 비밀번호의 recordId 를 접속 대상에 묶었다(결정 11, [ADR-028](ADR-028-connection-storage.md))
+- 구현: 일부 구현 (P1-04, 037385b (2026-11-23)). 형식 v1, 키 id, 여러 키 복호화, `needsReencryption`, `reencrypt` 는 구현했다. 이전 키 입력과 일괄 재암호화는 계획이다([BACKLOG](../BACKLOG.md) P104-4). P1-08b(1b04434 (2026-12-06))가 포트에 `char[]` 메서드 둘과 이유 `INVALID_PLAINTEXT` 를 더했고(결정 1), 연결 비밀번호의 recordId 를 접속 대상에 묶었다(결정 11, [ADR-028](ADR-028-connection-storage.md))
 
 ## 맥락
 

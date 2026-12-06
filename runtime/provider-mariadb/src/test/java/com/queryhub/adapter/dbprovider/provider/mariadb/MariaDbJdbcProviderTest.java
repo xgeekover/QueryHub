@@ -28,18 +28,24 @@ import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLSyntaxErrorException;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mariadb.jdbc.Configuration;
+import org.mariadb.jdbc.NonRegisteringDriver;
 import org.mariadb.jdbc.export.SslMode;
+import org.mariadb.jdbc.plugin.AuthenticationPluginFactory;
+import org.mariadb.jdbc.plugin.authentication.AuthenticationPluginLoader;
 
 /** P1-07 AC17: MariaDB Provider 의 URL, 고정 속성, 옵션 허용 목록, 오류 분류. 네트워크는 닫힌 로컬 포트만 쓴다. */
 class MariaDbJdbcProviderTest {
@@ -102,7 +108,8 @@ class MariaDbJdbcProviderTest {
             entry("socketTimeout", "7000"),
             entry("allowLocalInfile", "false"),
             entry("readOnlyPropagatesToServer", "true"),
-            entry("permitRedirect", "false"));
+            entry("permitRedirect", "false"),
+            entry("restrictedAuth", "mysql_native_password,client_ed25519,parsec"));
     assertThat(provider.allowedOptions()).containsOnlyKeys("sslMode");
     assertThat(provider.allowedOptions().get("sslMode"))
         .containsExactlyInAnyOrder("disable", "trust", "verify-ca", "verify-full");
@@ -126,7 +133,11 @@ class MariaDbJdbcProviderTest {
         "permitRedirect",
         "user",
         "Password",
-        "sslmode"
+        "sslmode",
+        "restrictedAuth",
+        "restrictedauth",
+        "RESTRICTEDAUTH",
+        "RestrictedAuth"
       })
   void optionsOutsideTheAllowListAreRefusedByNameBeforeAnyConnection(String option)
       throws IOException {
@@ -334,6 +345,97 @@ class MariaDbJdbcProviderTest {
                     .isEqualTo(ConnectionFailureKind.OPTION_REJECTED.message(name));
               });
     }
+  }
+
+  /** Connector/J 3.5.11 의 인증 플러그인 일곱 개. */
+  private static final Set<String> DRIVER_AUTH_PLUGINS =
+      Set.of(
+          "mysql_native_password",
+          "client_ed25519",
+          "caching_sha2_password",
+          "parsec",
+          "mysql_clear_password",
+          "dialog",
+          "auth_gssapi_client");
+
+  /**
+   * P1-09 AC18 (Q4 c), cycle 2 RA1: restrictedAuth 는 실제 TLS 모드를 따른다. verify-ca 미만(옵션이 없을 때의 disable
+   * 포함)은 평문 계열, caching_sha2_password(trust 에서 전체 인증이면 평문을 보낸다), GSSAPI 를 빼고, verify-ca,
+   * verify-full 은 GSSAPI 만 뺀다. 공통 코드가 드라이버에 주는 속성도 같고, 드라이버의 설정 해석({@code Configuration.parse})과
+   * 플러그인 선택({@code AuthenticationPluginLoader.get}: 첫 인사와 인증 전환 요청이 응답 전에 거치는 검사)이 그 목록을 그대로 따른다.
+   * 막힌 플러그인은 SQLState 08004, 오류 코드 1251 이다.
+   */
+  @ParameterizedTest
+  @CsvSource(
+      nullValues = "ABSENT",
+      value = {
+        "ABSENT, 'mysql_native_password,client_ed25519,parsec'",
+        "disable, 'mysql_native_password,client_ed25519,parsec'",
+        "trust, 'mysql_native_password,client_ed25519,parsec'",
+        "verify-ca, 'mysql_native_password,client_ed25519,parsec,caching_sha2_password,"
+            + "mysql_clear_password,dialog'",
+        "verify-full, 'mysql_native_password,client_ed25519,parsec,caching_sha2_password,"
+            + "mysql_clear_password,dialog'"
+      })
+  void restrictedAuthFollowsTheTlsMode(String sslMode, String expected) throws Exception {
+    Map<String, String> options = sslMode == null ? Map.of() : Map.of("sslMode", sslMode);
+
+    assertThat(provider.fixedProperties(settings("db", options)))
+        .as("%s", sslMode)
+        .containsEntry("restrictedAuth", expected);
+    Captured captured = capture(onPort(closedLocalPort(), options));
+    assertThat(captured.properties().getProperty("restrictedAuth")).isEqualTo(expected);
+    Configuration configuration = Configuration.parse(captured.url(), captured.properties());
+    assertThat(configuration.restrictedAuth()).isEqualTo(expected);
+
+    boolean verifying = sslMode != null && sslMode.startsWith("verify-");
+    Set<String> allowed =
+        verifying
+            ? Set.of(
+                "mysql_native_password",
+                "client_ed25519",
+                "caching_sha2_password",
+                "parsec",
+                "mysql_clear_password",
+                "dialog")
+            : Set.of("mysql_native_password", "client_ed25519", "parsec");
+    for (String plugin : DRIVER_AUTH_PLUGINS) {
+      if (allowed.contains(plugin)) {
+        assertThat(AuthenticationPluginLoader.get(plugin, configuration).type())
+            .as("%s 에서 %s", sslMode, plugin)
+            .isEqualTo(plugin);
+      } else {
+        assertThatThrownBy(() -> AuthenticationPluginLoader.get(plugin, configuration))
+            .as("%s 에서 %s", sslMode, plugin)
+            .isInstanceOfSatisfying(
+                SQLException.class,
+                refused -> {
+                  assertThat(refused.getSQLState()).isEqualTo("08004");
+                  assertThat(refused.getErrorCode()).isEqualTo(1251);
+                  assertThat(refused.getMessage()).contains("restrictedAuth");
+                });
+      }
+    }
+  }
+
+  /** 드라이버의 플러그인이 바뀌면(드라이버를 올리면) 허용 목록을 다시 검토한다. */
+  @Test
+  void theDriverShipsExactlyTheReviewedAuthenticationPlugins() {
+    Set<String> shipped = new HashSet<>();
+    for (AuthenticationPluginFactory factory :
+        ServiceLoader.load(
+            AuthenticationPluginFactory.class, NonRegisteringDriver.class.getClassLoader())) {
+      shipped.add(factory.type());
+    }
+    assertThat(shipped).isEqualTo(DRIVER_AUTH_PLUGINS);
+  }
+
+  /** 허용 값이 아닌 sslMode 에서도 fixedProperties 는 던지지 않고 좁은 목록을 준다 (거부는 공통 코드가 옵션 이름으로 한다). */
+  @ParameterizedTest
+  @ValueSource(strings = {"VERIFY_CA", "VERIFY_IDENTITY", "Verify-full", "allow", ""})
+  void restrictedAuthForAnUnknownTlsModeValueIsTheNarrowOne(String value) {
+    assertThat(provider.fixedProperties(settings("db", Map.of("sslMode", value))))
+        .containsEntry("restrictedAuth", MariaDbJdbcProvider.RESTRICTED_AUTH_UNVERIFIED);
   }
 
   /** 공통 코드(JdbcDatabaseProvider, ConnectionProperties)가 드라이버에 주는 URL 과 속성. */

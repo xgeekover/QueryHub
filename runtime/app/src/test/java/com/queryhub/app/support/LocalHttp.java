@@ -12,6 +12,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.MediaType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -66,6 +67,31 @@ public final class LocalHttp {
     return send(adminRequest(path).header(RequestIds.HEADER, requestId).GET().build());
   }
 
+  /**
+   * 테스트 관리자 토큰과 {@code Content-Type: application/json} 을 붙여 본문을 보낸다. 본문은 UTF-8 로 보내고 Content-Length
+   * 는 바이트 수다(한글 같은 비 ASCII 본문도 그대로 보낼 수 있다).
+   *
+   * @param method POST, PUT 같은 HTTP 메서드
+   * @param json 보낼 본문. 올바른 JSON 이 아니어도 그대로 보낸다
+   */
+  public HttpResponse<String> adminJson(String method, String path, String json) {
+    return send(
+        adminRequest(path)
+            .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+            .method(method, HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+            .build());
+  }
+
+  /** 테스트 관리자 토큰을 붙인 JSON POST ({@link #adminJson}). */
+  public HttpResponse<String> adminPost(String path, String json) {
+    return adminJson("POST", path, json);
+  }
+
+  /** 테스트 관리자 토큰을 붙인 JSON PUT ({@link #adminJson}). */
+  public HttpResponse<String> adminPut(String path, String json) {
+    return adminJson("PUT", path, json);
+  }
+
   public HttpResponse<String> send(HttpRequest request) {
     try {
       return CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -107,6 +133,21 @@ public final class LocalHttp {
    */
   public static JsonNode assertErrorEnvelope(
       HttpResponse<String> response, int expectedStatus, ErrorCode expectedCode) {
+    return assertErrorEnvelope(response, expectedStatus, expectedCode, null);
+  }
+
+  /**
+   * {@link #assertErrorEnvelope(HttpResponse, int, ErrorCode)} 와 같고, error.field 도 본다(P1-09 F7).
+   * expectedField 가 null 이면 field 키가 없어야 하고, 아니면 error 의 키는 code, message, requestId, field 이고
+   * field 가 그 값이다.
+   *
+   * @return 추가 검사를 위한 error 노드
+   */
+  public static JsonNode assertErrorEnvelope(
+      HttpResponse<String> response,
+      int expectedStatus,
+      ErrorCode expectedCode,
+      @Nullable String expectedField) {
     assertThat(response.statusCode())
         .as("status, body=%s", response.body())
         .isEqualTo(expectedStatus);
@@ -120,7 +161,13 @@ public final class LocalHttp {
     assertThat(body.path("success").booleanValue()).isFalse();
 
     JsonNode error = body.path("error");
-    assertThat(error.propertyNames()).containsExactlyInAnyOrder("code", "message", "requestId");
+    if (expectedField == null) {
+      assertThat(error.propertyNames()).containsExactlyInAnyOrder("code", "message", "requestId");
+    } else {
+      assertThat(error.propertyNames())
+          .containsExactlyInAnyOrder("code", "message", "requestId", "field");
+      assertThat(error.path("field").stringValue()).as("error.field").isEqualTo(expectedField);
+    }
     assertThat(error.path("code").stringValue()).isEqualTo(expectedCode.name());
     assertThat(error.path("message").stringValue()).isNotBlank();
     assertThat(error.path("requestId").stringValue()).isEqualTo(headerId);

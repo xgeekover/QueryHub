@@ -151,6 +151,12 @@ class ConnectionCatalogTest {
     return Stream.of(
         Arguments.of(
             "(1) type PG -> MariaDB", In.pg(null), In.maria(null), Decision.PASSWORD_REQUIRED),
+        // RB1: 종류만 다르다 (PG db-01:5432 -> MariaDB db-01:5432, 같은 사용자와 데이터베이스, 옵션 없음).
+        Arguments.of(
+            "(1) type only PG -> MariaDB at the same host and port",
+            In.pg(null),
+            In.pg(null).type(DatabaseType.MARIADB),
+            Decision.PASSWORD_REQUIRED),
         Arguments.of(
             "(2) host",
             In.pg(null),

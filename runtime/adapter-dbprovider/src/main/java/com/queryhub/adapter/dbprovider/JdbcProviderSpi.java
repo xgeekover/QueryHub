@@ -45,6 +45,12 @@ public interface JdbcProviderSpi {
    *
    * <p>모든 옵션은 비어 있지 않은 값 집합을 가져야 한다. 값 집합이 없거나(null) 비어 있으면 공통 코드가 {@link IllegalStateException} 을
    * 던진다 (값을 검사하지 않는 옵션은 둘 수 없다).
+   *
+   * <p>보안 규칙 (P1-08b 리뷰 RA3, BACKLOG P108-4): TLS 검증(인증서·호스트 이름 검사, 신뢰 출처, 소켓 팩토리 같은 것)이나 접속 대상에
+   * 영향을 주는 옵션을 허용 목록에 더하려면, 그 옵션이 {@link #tlsModeOrder()} 의 TLS 모드 옵션이거나 비밀번호 없이 바꿀 때 {@code
+   * PasswordRebindPolicy} 가 PASSWORD_REQUIRED 로 분류해야 한다. 정책은 TLS 모드 옵션 밖의 옵션 변경(그리고 TLS 모드 순서가 빈
+   * Provider 의 모든 옵션 변경)을 다시 암호화(REENCRYPT)로 보므로, 그런 옵션을 그냥 더하면 비밀번호 없이 검증을 약하게 하거나 대상을 옮길 수 있다. 지금
+   * 두 Provider 는 TLS 모드 옵션 하나만 허용한다.
    */
   Map<String, Set<String>> allowedOptions();
 

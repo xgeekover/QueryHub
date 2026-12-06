@@ -1,7 +1,8 @@
 // 관리 API(HTTP) 호출은 이 파일에만 있다. 앱에서는 http://127.0.0.1:18580 에 직접(런타임 CORS 가 tauri://localhost 를
 // 허용한다), 개발 서버에서는 같은 출처의 /admin/api 로 요청하고 Vite 프록시가 Origin 을 지워 런타임으로 넘긴다.
 // 요청마다 Authorization: Bearer <토큰> 헤더 하나만 더한다(ADR-021). 앱에서는 이 헤더 때문에 CORS 사전 요청(OPTIONS)이 생기고,
-// 런타임은 토큰 없이 그 사전 요청에 답한다(허용 헤더는 Authorization 하나, 메서드는 GET). 토큰이 없으면 요청하지 않는다.
+// 런타임은 토큰 없이 그 사전 요청에 답한다(P1-09 부터 허용 헤더는 Authorization·Content-Type, 메서드는 GET·POST·PUT·DELETE.
+// 이 파일은 아직 GET 만 보낸다). 토큰이 없으면 요청하지 않는다.
 // 오류 문장에는 토큰을 넣지 않는다.
 import type { RuntimeInfo, RuntimeInfoResult } from "./types";
 

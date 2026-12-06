@@ -71,6 +71,19 @@ class PasswordRebindPolicyTest {
     return Stream.of(
         // 접속 대상이 바뀌면 다시 받는다.
         Arguments.of("type", pg(null), maria(null), Decision.PASSWORD_REQUIRED),
+        // RB1: 종류만 다르다 (같은 호스트, 포트, 사용자, 데이터베이스, 옵션 없음). 종류 비교만 이 결정을 낸다.
+        Arguments.of(
+            "type only (PG db-01:5432 -> MariaDB db-01:5432)",
+            pg(null),
+            settings(
+                DatabaseType.MARIADB,
+                "db-01.example.com",
+                5432,
+                "app",
+                "app_user",
+                "sslMode",
+                null),
+            Decision.PASSWORD_REQUIRED),
         Arguments.of(
             "host",
             pg(null),

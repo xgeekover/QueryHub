@@ -7,6 +7,7 @@ import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
 import com.queryhub.domain.error.ErrorCode;
 import com.queryhub.domain.error.QueryHubException;
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -74,29 +75,48 @@ class ConnectionCatalogExceptionTest {
     assertThat(e.getSuppressed()).isEmpty();
   }
 
+  /** P1-09 F6 의 최종 대응. 테스트가 독립적으로 적은 표이고 모든 분류를 담는다. */
+  private static final Map<Kind, ErrorCode> F6 =
+      Map.ofEntries(
+          Map.entry(Kind.NOT_FOUND, ErrorCode.NOT_FOUND),
+          Map.entry(Kind.NAME_TAKEN, ErrorCode.NAME_TAKEN),
+          Map.entry(Kind.VERSION_CONFLICT, ErrorCode.VERSION_CONFLICT),
+          Map.entry(Kind.STORE_BUSY, ErrorCode.STORE_BUSY),
+          Map.entry(Kind.STORE_FAILED, ErrorCode.STORE_FAILED),
+          Map.entry(Kind.INVALID_SETTINGS, ErrorCode.INVALID_PARAMETER),
+          Map.entry(Kind.OPTION_REJECTED, ErrorCode.INVALID_PARAMETER),
+          Map.entry(Kind.UNSUPPORTED_DATABASE_TYPE, ErrorCode.INVALID_PARAMETER),
+          Map.entry(Kind.STORED_CONNECTION_INVALID, ErrorCode.STORED_CONNECTION_INVALID),
+          Map.entry(Kind.PASSWORD_REQUIRED, ErrorCode.PASSWORD_REQUIRED),
+          Map.entry(Kind.INVALID_PASSWORD, ErrorCode.INVALID_PARAMETER),
+          Map.entry(Kind.PASSWORD_KEY_UNKNOWN, ErrorCode.PASSWORD_KEY_UNKNOWN),
+          Map.entry(Kind.PASSWORD_DAMAGED, ErrorCode.PASSWORD_DAMAGED));
+
   @Test
-  void provisionalErrorCodes() {
-    assertThat(Kind.NOT_FOUND.errorCode()).isEqualTo(ErrorCode.NOT_FOUND);
-    for (Kind kind :
-        EnumSet.of(
-            Kind.NAME_TAKEN,
-            Kind.VERSION_CONFLICT,
-            Kind.INVALID_SETTINGS,
-            Kind.OPTION_REJECTED,
-            Kind.UNSUPPORTED_DATABASE_TYPE,
-            Kind.PASSWORD_REQUIRED,
-            Kind.INVALID_PASSWORD)) {
-      assertThat(kind.errorCode()).as("%s", kind).isEqualTo(ErrorCode.INVALID_PARAMETER);
-    }
-    for (Kind kind :
-        EnumSet.of(
-            Kind.STORE_BUSY,
-            Kind.STORE_FAILED,
-            Kind.STORED_CONNECTION_INVALID,
-            Kind.PASSWORD_KEY_UNKNOWN,
-            Kind.PASSWORD_DAMAGED)) {
-      assertThat(kind.errorCode()).as("%s", kind).isEqualTo(ErrorCode.INTERNAL_ERROR);
-    }
+  void theF6TableCoversEveryKind() {
+    assertThat(F6.keySet()).containsExactlyInAnyOrder(Kind.values());
+  }
+
+  @ParameterizedTest
+  @EnumSource(Kind.class)
+  void everyKindUsesTheFinalErrorCodeOfF6(Kind kind) {
+    assertThat(kind.errorCode()).as("%s", kind).isEqualTo(F6.get(kind));
+    // 만든 예외도 같은 코드를 쓴다 (이름이 붙는 분류는 전용 메서드로 만든다).
+    ConnectionCatalogException e =
+        switch (kind) {
+          case INVALID_SETTINGS -> ConnectionCatalogException.invalidSettings("host");
+          case STORED_CONNECTION_INVALID ->
+              ConnectionCatalogException.storedConnectionInvalid("host");
+          case OPTION_REJECTED -> ConnectionCatalogException.optionRejected("sslmode");
+          default -> ConnectionCatalogException.of(kind);
+        };
+    assertThat(e.errorCode()).as("%s", kind).isEqualTo(F6.get(kind));
+  }
+
+  @Test
+  void noKindIsAnInternalError() {
+    // 저장된 상태와 저장소의 실패도 전용 코드다. INTERNAL_ERROR(500 의 일반 코드)를 쓰는 분류는 없다.
+    assertThat(Kind.values()).extracting(Kind::errorCode).doesNotContain(ErrorCode.INTERNAL_ERROR);
   }
 
   @Test
@@ -121,7 +141,7 @@ class ConnectionCatalogExceptionTest {
     assertThat(e.rejectedOption()).isNull();
     assertThat(e.getMessage())
         .isEqualTo(Kind.STORED_CONNECTION_INVALID.message() + " 필드: connectTimeout");
-    assertThat(e.errorCode()).isEqualTo(ErrorCode.INTERNAL_ERROR);
+    assertThat(e.errorCode()).isEqualTo(ErrorCode.STORED_CONNECTION_INVALID);
   }
 
   @Test

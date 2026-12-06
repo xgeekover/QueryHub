@@ -3,6 +3,7 @@ package com.queryhub.app.web;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.adapter.web.common.requestid.RequestIds;
+import com.queryhub.adapter.web.common.response.ErrorEnvelope;
 import com.queryhub.app.support.ErrorProbeTestConfiguration;
 import com.queryhub.app.support.LocalHttp;
 import com.queryhub.app.support.QueryHubWebTest;
@@ -15,22 +16,30 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * AC-10: 실제 HTTP 로 확인하는 공통 오류 형식.
  *
  * <p>Spring MVC 안의 오류(GlobalExceptionHandler)와 서블릿 컨테이너 수준의 오류(필터 예외 -> /error ->
  * QueryHubErrorController)가 같은 형식을 쓰는지, 그리고 내부 정보가 응답에 새지 않는지 본다.
+ *
+ * <p>오류 코드는 22개다(P1-09 F6, 코드와 상태의 전체 표는 adapter-web 의 ErrorHttpStatusTest). 여기의 오류 응답은 모두
+ * error.field 가 없는 형식이다: {@link LocalHttp#assertErrorEnvelope} 가 error 의 키를 정확히 code, message,
+ * requestId 로 본다. field 가 붙는 응답은 연결 API 시험이 실제 HTTP 로 본다.
  */
 @QueryHubWebTest
 @ExtendWith(OutputCaptureExtension.class)
 class ErrorFormatTest {
 
   @LocalServerPort private int port;
+
+  @Autowired private JsonMapper jsonMapper;
 
   private LocalHttp http;
 
@@ -164,6 +173,27 @@ class ErrorFormatTest {
     JsonNode error = LocalHttp.assertErrorEnvelope(response, 404, ErrorCode.NOT_FOUND);
     assertThat(error.path("requestId").stringValue()).isEqualTo("trace-me-42");
     assertThat(response.headers().firstValue(RequestIds.HEADER)).hasValue("trace-me-42");
+  }
+
+  @Test
+  void theApplicationJsonMapperOmitsANullFieldAndWritesAGivenField() {
+    // 응답을 쓰는 것과 같은 JsonMapper 빈: field 가 없으면 키도 없어 기존 오류 응답은 그대로다 (P1-09 F7).
+    JsonNode without =
+        jsonMapper.readTree(
+            jsonMapper.writeValueAsString(
+                ErrorEnvelope.of(ErrorCode.STORE_BUSY, "잠시 후", "req-without")));
+    assertThat(without.propertyNames()).containsExactlyInAnyOrder("success", "error");
+    assertThat(without.path("error").propertyNames())
+        .containsExactlyInAnyOrder("code", "message", "requestId");
+
+    JsonNode with =
+        jsonMapper.readTree(
+            jsonMapper.writeValueAsString(
+                ErrorEnvelope.of(ErrorCode.INVALID_PARAMETER, "틀림", "req-with", "port")));
+    assertThat(with.path("error").propertyNames())
+        .containsExactlyInAnyOrder("code", "message", "requestId", "field");
+    assertThat(with.path("error").path("field").stringValue()).isEqualTo("port");
+    assertThat(with.path("error").path("code").stringValue()).isEqualTo("INVALID_PARAMETER");
   }
 
   private HttpResponse<String> postJson(String path, String json) {

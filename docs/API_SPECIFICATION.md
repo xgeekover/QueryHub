@@ -1,8 +1,8 @@
 # QueryHub API 명세
 
-런타임은 HTTP 포트 하나에서 관리 API(`/admin/api/v1/**`)와 데이터 API(`/api/v1/**`)를 경로로 나눈다([ADR-002](ADR/ADR-002-single-http-port.md)). 앞부분은 f84c628 에 **구현된** 것이고, 「계획」 절은 설계 §5 의 초안이다. 포트와 바인딩은 [ARCHITECTURE.md](ARCHITECTURE.md), 보안 통제는 [SECURITY.md](SECURITY.md)에 있다.
+런타임은 HTTP 포트 하나에서 관리 API(`/admin/api/v1/**`)와 데이터 API(`/api/v1/**`)를 경로로 나눈다([ADR-002](ADR/ADR-002-single-http-port.md)). 앞부분은 **구현된** 것이고(절마다 태스크와 커밋을 적는다), 「계획」 절은 설계 §5 의 초안이다. 포트와 바인딩은 [ARCHITECTURE.md](ARCHITECTURE.md), 보안 통제는 [SECURITY.md](SECURITY.md)에 있다.
 
-## 구현된 API (P0-A, P0-B)
+## 구현된 API (P0-A, P0-B, P1-03, P1-09)
 
 ### 엔드포인트
 
@@ -12,6 +12,7 @@
 | `GET /actuator/health/liveness` | 200 `{"status":"UP"}` |
 | `GET /actuator/health/readiness` | 200 `{"status":"UP"}`. Metadata 저장소를 포함하지 않는다(넣을지는 계획) |
 | `GET /admin/api/v1/runtime` | 200 런타임 상태 (아래 예) |
+| `GET`·`POST /admin/api/v1/connections`, `GET`·`PUT`·`DELETE /admin/api/v1/connections/{id}`, `POST /admin/api/v1/connections/{id}/test` | 연결 리소스 (P1-09 (커밋 전), 아래 「연결 리소스」) |
 | 그 밖의 모든 경로 (다른 actuator 엔드포인트, `/api/v1/**` 포함) | 404 `NOT_FOUND` |
 
 - actuator 는 `health` 만 공개한다(`runtime/app/src/main/resources/application.yml` 의 `management.endpoints.web.exposure.include: health`, `show-details: never`, `probes.enabled: true`).
@@ -52,31 +53,40 @@
 }
 ```
 
+- 선택 키 `field` (P1-09 (커밋 전)): 요청의 어느 필드가 틀렸는지 API 필드 이름으로 말한다(예: `"field": "port"`). 값은 `[a-z][A-Za-z0-9]{0,63}` 만이고 요청이 보낸 속성 이름은 들어가지 않는다. 필드가 없는 오류에는 키 자체가 없으므로 다른 응답은 P1-08b 까지와 같다. 지금은 연결 리소스만 쓴다(아래 「연결 리소스」의 오류 표).
 - 응답에는 예외 메시지, 클래스 이름, 스택 트레이스, SQL, DB 정보를 넣지 않는다. 500 의 상세 내용은 서버 로그에 `requestId` 와 함께 ERROR 로 남는다(`GlobalExceptionHandler`, `QueryHubErrorController`; Boot 기본 오류 속성도 `application.yml` 의 `spring.web.error.include-*` 로 막는다).
 - 없는 경로(404), 지원하지 않는 메서드(405, `Allow` 헤더 포함), 지원하지 않는 Content-Type(415), 깨진 요청(400)도 같은 형식이다.
 
 ### 오류 코드
 
-`ErrorCode`(`runtime/domain/src/main/java/com/queryhub/domain/error/ErrorCode.java`)의 14개 값과 HTTP 상태(`runtime/adapter-web/src/main/java/com/queryhub/adapter/web/common/error/ErrorHttpStatus.java`)다. 메시지는 `ErrorCode` 의 한국어 기본 문구다.
+`ErrorCode`(`runtime/domain/src/main/java/com/queryhub/domain/error/ErrorCode.java`)의 22개 값과 HTTP 상태(`runtime/adapter-web/src/main/java/com/queryhub/adapter/web/common/error/ErrorHttpStatus.java`)다. 메시지는 `ErrorCode` 의 한국어 기본 문구다.
 
 | 코드 | HTTP | 쓰임 |
 |---|---|---|
-| `INVALID_REQUEST` | 400 | 깨진 요청 (구현됨) |
-| `INVALID_PARAMETER` | 400 | 파라미터 누락·타입 오류 (데이터 API, 계획) |
+| `INVALID_REQUEST` | 400 | 깨진 요청 (구현됨). 연결 리소스에서는 깨진 JSON, 빈 본문, 알 수 없는 속성, 크기 상한(본문 64 KiB, 문자열 값 4096 자)을 넘은 본문(P1-09) |
+| `INVALID_PARAMETER` | 400 | 값의 누락·타입·규칙 오류. 연결 리소스에서 구현됨(P1-09, `field` 가 붙는다). 데이터 API 는 계획 |
+| `PASSWORD_REQUIRED` | 400 | 새 비밀번호 없는 연결 수정이 정책에 걸렸다 (구현됨, P1-09) |
 | `UNAUTHORIZED` | 401 | 관리자 토큰이 없거나 틀리다 (구현됨, P1-03). 데이터 API 의 API Key 실패는 계획 |
 | `FORBIDDEN` | 403 | desktop 관리 요청의 루프백·Host 검사 실패 (구현됨, P1-03). API 별 권한은 계획 |
-| `NOT_FOUND` | 404 | 없는 경로 (구현됨) |
+| `NOT_FOUND` | 404 | 없는 경로, 없는 연결 (구현됨) |
 | `API_NOT_FOUND` | 404 | 없는 URL, 비활성 API (데이터 API, 계획) |
 | `METHOD_NOT_ALLOWED` | 405 | 지원하지 않는 메서드, `Allow` 헤더 포함 (구현됨) |
+| `NAME_TAKEN` | 409 | 같은 이름이 이미 있다 (구현됨, P1-09: 연결 이름, 대소문자 무시) |
+| `VERSION_CONFLICT` | 409 | 다른 곳에서 먼저 고쳤다. 다시 읽고 고친다 (구현됨, P1-09) |
+| `STORED_CONNECTION_INVALID` | 409 | 저장된 접속 정보가 규칙에 맞지 않는다 (구현됨, P1-09, `field` 가 붙는다) |
+| `PASSWORD_KEY_UNKNOWN` | 409 | 저장된 비밀번호를 암호화한 마스터 키가 없다 (구현됨, P1-09) |
+| `PASSWORD_DAMAGED` | 409 | 저장된 비밀번호를 복호화하지 못했다 (구현됨, P1-09) |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | 지원하지 않는 Content-Type (구현됨) |
 | `ROW_LIMIT_EXCEEDED` | 422 | XLSX 행 한도 초과 (계획) |
 | `RATE_LIMITED` | 429 | 속도·동시 실행 한도 초과 (계획) |
 | `INTERNAL_ERROR` | 500 | 그 밖의 서버 오류 (구현됨) |
 | `QUERY_FAILED` | 500 | SQL 실행 오류 (계획) |
+| `STORE_FAILED` | 500 | 저장소 작업 실패 (구현됨, P1-09) |
 | `SERVICE_STOPPED` | 503 | API 서비스 중지 (계획) |
+| `STORE_BUSY` | 503 | 저장소가 사용 중이다. 잠시 뒤 다시 시도한다 (구현됨, P1-09) |
 | `QUERY_TIMEOUT` | 504 | 쿼리·API timeout (계획) |
 
-코드와 상태의 대응은 14개 모두 구현됐다. 「계획」은 그 코드를 내는 기능이 아직 없다는 뜻이다. 컨테이너 오류의 HTTP 상태를 코드로 바꿀 때는 404, 405, 415 가 각자의 코드가 되고, 그 밖의 4xx 는 `INVALID_REQUEST`, 나머지는 `INTERNAL_ERROR` 가 된다(`ErrorHttpStatus`).
+코드와 상태의 대응은 22개 모두 구현됐다(P1-09 에서 관리 리소스 코드 여덟 개 `NAME_TAKEN`, `VERSION_CONFLICT`, `STORE_BUSY`, `STORE_FAILED`, `PASSWORD_REQUIRED`, `STORED_CONNECTION_INVALID`, `PASSWORD_KEY_UNKNOWN`, `PASSWORD_DAMAGED` 를 더했다, [ADR-029](ADR/ADR-029-connection-admin-api.md)). 「계획」은 그 코드를 내는 기능이 아직 없다는 뜻이다. 앞의 넷은 다른 리소스도 쓸 수 있는 일반 이름이고, 연결 리소스의 응답 메시지는 표의 기본 문구가 아니라 연결용 고정 문구다. 503 은 WARN 한 줄(스택 트레이스 없음), 그 밖의 5xx 는 ERROR 와 예외, 4xx 는 INFO 로 남는다(`GlobalExceptionHandler`). 컨테이너 오류의 HTTP 상태를 코드로 바꿀 때는 404, 405, 415 가 각자의 코드가 되고, 그 밖의 4xx 는 `INVALID_REQUEST`, 나머지는 `INTERNAL_ERROR` 가 된다(`ErrorHttpStatus`).
 
 ### X-Request-Id
 
@@ -97,15 +107,149 @@
 - **기동 검사 (P1-03):** 관리 체인을 끄거나 관리·actuator 핸들러를 체인 밖이나 열린 health 경로로 옮기는 설정이면 런타임이 기동을 거부한다(목록은 [SECURITY.md](SECURITY.md) 「관리 체인의 기동 검사」). 기동 직후 자기 점검에서 토큰 없는 `/admin/api/v1/runtime` 이 401 이나 403 이 아니면 런타임이 멈춘다. 토큰 없이 여는 경로는 health 세 경로다. `/livez`, `/readyz` 같은 health 추가 경로를 켜는 설정은 기동 거부다.
 - **토큰 설정:** desktop 은 셸이 실행마다 만든다. server 와 손으로 실행한 JAR 은 [DEPLOYMENT.md](DEPLOYMENT.md)의 「관리자 토큰」을 본다. 토큰이 없으면 런타임은 기동을 거부한다.
 
-### 관리 API CORS (desktop 프로파일, 구현됨 P0-C, P1-03 변경)
+### 관리 API CORS (desktop 프로파일, 구현됨 P0-C, P1-03·P1-09 변경)
 
 결정과 이유는 [ADR-015](ADR/ADR-015-desktop-fixed-port-and-cors.md)(제안)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/cors/AdminCorsConfiguration.java`, `AdminCorsProperties.java`, 설정 `runtime/app/src/main/resources/application-desktop.yml` 의 `queryhub.admin.cors.allowed-origins`.
 
 - 허용 출처: `tauri://localhost`(macOS·Linux 의 WebView), `http://tauri.localhost`(Windows, 미검증) 두 개뿐이다.
-- 범위: `/admin/api/v1/**` 만(`PATH_PATTERN`), GET 만(`ALLOWED_METHODS`), 요청 헤더는 `Authorization` 하나(P1-03. 사전 요청은 토큰 없이 답하고, 요청한 헤더가 모두 허용될 때만 통과한다), 자격 증명 없음, 노출 헤더 `X-Request-Id`, preflight 캐시 1800 초(`MAX_AGE_SECONDS`).
-- server 프로파일과 기본 설정에는 CORS 가 없다. 거부된 CORS 요청은 공통 오류 형식이 아니라 Spring 의 403 본문(`Invalid CORS request`)이다(P1-03 에서 다시 보고 그대로 두었다). P1-03 부터 CORS 는 관리 보안 체인 안에서 처리하므로 허용 출처의 401·403 에도 `Access-Control-Allow-Origin` 이 한 번 붙는다.
+- 범위: `/admin/api/v1/**` 만(`PATH_PATTERN`). 메서드는 GET, POST, PUT, DELETE(`ALLOWED_METHODS`, P1-09 (커밋 전), 사람의 결정 Q1. P1-08b 까지는 GET 만). 사전 요청의 `Access-Control-Allow-Methods` 는 `GET,POST,PUT,DELETE` 한 줄이다. PATCH 와 HEAD 의 사전 요청은 거부된다.
+- 요청 헤더는 `Authorization` 과 `Content-Type` 만(`ALLOWED_HEADERS`. `Content-Type` 은 P1-09). 요청한 헤더가 모두 허용될 때만 사전 요청이 통과하고, `Access-Control-Allow-Headers` 는 허용된 요청 헤더를 되돌려준다. 다른 헤더(`If-Match`, `X-Foo` 등)가 하나라도 있으면 사전 요청 전체가 거부된다.
+- 자격 증명 없음(`Access-Control-Allow-Credentials` 없음), 노출 헤더 `X-Request-Id`, 사전 요청 캐시 1800 초(`MAX_AGE_SECONDS`), `Vary: Origin`.
+- 토큰: 사전 요청(OPTIONS)에는 토큰 없이 답한다. 실제 요청은 쓰기를 포함해 모두 관리자 토큰이 필요하다. 허용 출처의 토큰 없는 요청은 401 `UNAUTHORIZED` 와 `WWW-Authenticate: Bearer` 이고 `Access-Control-Allow-Origin` 이 한 번 붙는다. P1-03 부터 CORS 는 관리 보안 체인 안에서 처리하므로 허용 출처의 401·403 에도 그 헤더가 붙는다. Origin 없는 토큰 없는 `text/plain` 단순 POST 도 401 이다.
+- 거부: 다른 출처(`http://localhost:1420`, `null`, `tauri://localhost.evil.example`, `https://tauri.localhost` 등)의 요청과 허용하지 않는 메서드·헤더의 사전 요청은 토큰 검사 전에 403 이다. 본문은 공통 오류 형식이 아니라 Spring 의 `Invalid CORS request` 그대로이고(사람의 결정 Q2, `AdminCorsTest.rejectedCorsRequestsKeepSpringsInvalidCorsRequestBody`), `X-Request-Id` 는 붙고 `Access-Control-Allow-*` 와 `WWW-Authenticate` 는 없다. 토큰이 있어도 같다. 브라우저는 이 본문을 화면 코드에 보이지 않는다.
+- server 프로파일과 기본 설정에는 CORS 가 없다(Tauri 출처의 사전 요청에도 `Access-Control-*` 헤더가 없다).
 - 출처 값은 `scheme://host[:port]`(http, https, tauri)만 받는다. `*`, `null`, 경로가 있는 값은 기동을 실패시킨다.
 - 개발 서버(`http://localhost:1420`)의 UI 는 같은 출처의 `/admin/api` 로 요청하고, Vite 프록시가 Origin 헤더를 지워 `http://127.0.0.1:18580` 으로 넘긴다(`desktop/vite.config.ts`). 그래서 런타임은 개발 출처를 허용하지 않는다.
+
+### 연결 리소스 (구현됨, P1-09 (커밋 전))
+
+결정은 [ADR-029](ADR/ADR-029-connection-admin-api.md)(제안. CORS, JDBC URL, 인증 제한은 사람의 결정 Q1–Q5)에 있고, 저장 규칙과 새 비밀번호 없는 수정의 정책은 [ADR-028](ADR/ADR-028-connection-storage.md)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/connection/`. 모든 경로는 위 「관리자 토큰 인증」의 토큰과 desktop 의 루프백·Host 검사를 거친다(토큰이 없으면 매핑하지 않은 메서드도 401). 응답 본문과 헤더, 로그에는 비밀번호와 암호문이 나오지 않는다([SECURITY.md](SECURITY.md) 「연결 관리 API」).
+
+| 메서드·경로 | 성공 | 본문 |
+|---|---|---|
+| `GET /admin/api/v1/connections` | 200 | `data`: 목록 항목의 배열(이름 키 순서) |
+| `POST /admin/api/v1/connections` | 201, `Location: /admin/api/v1/connections/{id}` | `data`: 연결(version 1) |
+| `GET /admin/api/v1/connections/{id}` | 200 | `data`: 연결 |
+| `PUT /admin/api/v1/connections/{id}` | 200 | `data`: 연결(version + 1) |
+| `DELETE /admin/api/v1/connections/{id}` | 204 | 없음 (`X-Request-Id` 헤더는 있다) |
+| `POST /admin/api/v1/connections/{id}/test` | 200 | `data`: 시험 결과. 요청 본문은 보지 않는다 |
+
+- POST 와 PUT 은 `Content-Type: application/json` 만 받는다(아니거나 없으면 415). 매핑하지 않은 메서드(모든 PATCH, 컬렉션의 PUT·DELETE, `/{id}` 의 POST, `/{id}/test` 의 GET)는 405 와 `Allow` 다.
+- `{id}` 가 `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` 에 맞지 않으면 없는 id 와 같은 404 `NOT_FOUND` 다. 방화벽이 거부하는 경로(`%20` 등)는 400 이다(위 「깨진 경로」).
+
+연결 (`POST`·`GET`·`PUT` 의 `data`). 키는 이 순서로 정확히 열네 개다.
+
+```json
+{
+  "id": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "name": "Sales",
+  "type": "POSTGRESQL",
+  "host": "db-01",
+  "port": 5432,
+  "databaseName": "sales",
+  "username": "reader",
+  "connectTimeoutSeconds": 15,
+  "maxPoolSize": 4,
+  "options": { "sslmode": "verify-full" },
+  "enabled": true,
+  "version": 3,
+  "createdAt": "2026-12-06T01:02:03Z",
+  "updatedAt": "2026-12-06T04:05:06.789Z"
+}
+```
+
+- `options` 는 늘 객체다(이름 순서, 없으면 `{}`). 시각은 ISO-8601 UTC 다. 비밀번호, 암호문, 키 id 는 어떤 응답에도 없다.
+- 목록 항목: 정상 행은 `"valid": true` 뒤에 위의 열네 키, 저장된 행이 규칙을 어기면 정확히 `{"valid": false, "id": "<id>"}` 다. 그런 행이 있어도 나머지는 보이고, 그 행의 GET·새 비밀번호 없는 PUT·시험은 409 `STORED_CONNECTION_INVALID`(field 있음), DELETE 는 204 다. 새 비밀번호를 담은 PUT(규칙에 맞는 값)은 그 행을 고치고 200 이다.
+- 시험 결과: 키 여덟 개가 null 이어도 늘 있다. 연결하지 못해도 200 이고 `succeeded` 와 `failureKind`, 고정 메시지로 말한다.
+
+```json
+{
+  "succeeded": false,
+  "outcome": "FAILURE",
+  "failureKind": "UNREACHABLE",
+  "message": "DB 서버에 연결할 수 없습니다. 호스트와 포트를 확인하세요.",
+  "productName": null,
+  "productVersion": null,
+  "elapsedMillis": 2000,
+  "rejectedOption": null
+}
+```
+
+성공이면 `outcome` 은 `SUCCESS`, `failureKind` 는 null 이다. `rejectedOption` 은 옵션 거부일 때만 이름이 붙는다. 드라이버가 인증 방식을 거부한 경우(아래 「인증 방식의 제한」)도 지금은 `UNREACHABLE` 로 보인다.
+
+요청 (`POST`). PUT 은 같은 키에 `version` 이 더해진다.
+
+```json
+{
+  "name": "Sales",
+  "type": "POSTGRESQL",
+  "host": "db-01",
+  "port": 5432,
+  "databaseName": "sales",
+  "username": "reader",
+  "connectTimeoutSeconds": 10,
+  "maxPoolSize": 5,
+  "options": { "sslmode": "verify-full" },
+  "enabled": true,
+  "password": "<비밀번호>"
+}
+```
+
+| 필드 | 타입 | 규칙 |
+|---|---|---|
+| `name` | 문자열 | NFC 로 정규화한 뒤 1–100 코드 포인트, 제어·서식 문자와 앞뒤 공백 없음. 대소문자를 무시하고 유일하다(아니면 409 `NAME_TAKEN`) |
+| `type` | 문자열 | `POSTGRESQL` 또는 `MARIADB`, 대소문자까지 정확히. 다른 `DatabaseType` 이름(`ORACLE` 등)은 field 없는 400 `INVALID_PARAMETER` |
+| `host` | 문자열 | 호스트 이름이나 IP 주소(IPv6 는 대괄호 없이). 공백 없음. 저장한 문자열 그대로 비교한다(아래) |
+| `port` | 정수 | 1–65535 |
+| `databaseName` | 문자열 | 1–128 자의 글자, 숫자, `_ $ - .` |
+| `username` | 문자열 | 1–128 자, 제어 문자와 앞뒤 공백 없음 |
+| `connectTimeoutSeconds` | 정수 | 1–120 |
+| `maxPoolSize` | 정수 | 1–20 |
+| `options` | 객체(문자열 → 문자열) | Provider 의 허용 목록만: PostgreSQL `sslmode`(disable, allow, prefer, require, verify-ca, verify-full), MariaDB `sslMode`(disable, trust, verify-ca, verify-full). 그 밖의 이름과 값은 field `options` 의 400 |
+| `enabled` | 불리언 | 필수 |
+| `password` | 문자열 | POST 는 필수. PUT 은 없거나 null 이면 새 비밀번호 없음. 1–1024 자, 짝 없는 서로게이트 없음 |
+| `version` | 정수 | PUT 만, 필수. 마지막으로 읽은 `version`. POST 에 있으면 알 수 없는 속성이다 |
+
+- 타입은 엄격하다: `"5432"`, `5432.7`, `"true"`, `1`(불리언 자리), 문자열 자리의 숫자는 모두 그 필드의 400 이다. 여러 오류가 있으면 문서 순서의 첫째가 답이 된다.
+- 원시 JDBC URL 은 받지 않는다(사람의 결정 Q3). `jdbcUrl` 을 포함해 위 표에 없는 속성은 모두 field 없는 400 `INVALID_REQUEST` 이고, 이름도 값도 응답에 나오지 않는다.
+- **새 비밀번호 없는 PUT (ADR-028 결정 4).** 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면 400 `PASSWORD_REQUIRED` 이고 아무것도 쓰지 않는다. 옵션을 지우면 드라이버 기본값(PostgreSQL `prefer`, MariaDB `disable`)으로 옮긴 것으로 본다. 데이터베이스 이름, TLS 가 아닌 옵션, 같거나 강한 TLS 모드만 바꾸면 200 이다(비밀번호를 다시 암호화한다). 이름, 접속 제한 시간, 풀 크기, 사용 여부만 바꾸면 저장된 암호문이 그대로다.
+- **호스트는 문자열로 비교한다 (P108-3).** 대소문자(`DB-01` 과 `db-01`), IPv6 표기(`::1` 과 `0:0:0:0:0:0:0:1`), 같은 서버의 다른 이름이나 주소로만 바꿔도 「호스트가 바뀐 것」이라 비밀번호를 함께 보내야 한다. 실패 닫힘이고 설계대로다. 반대로 같은 이름이 DNS 에서 다른 주소로 풀리는 것은 이 비교로 막지 못한다.
+- **동시성.** PUT 의 `version` 이 저장된 버전과 다르면 409 `VERSION_CONFLICT` 이고 아무것도 쓰지 않는다. 다시 GET 한 뒤 고친다. DELETE 는 버전을 보지 않으므로 다른 사람이 방금 고친 연결도 지운다.
+- **드문 503.** 쓰기 중의 `NAME_TAKEN`, `VERSION_CONFLICT`, `NOT_FOUND` 가 드물게 503 `STORE_BUSY` 로 보일 수 있다. 롤백 순간에 다른 프로세스(예: 저장소 파일을 연 `sqlite3`)가 쓰기 잠금을 5 초보다 오래 쥐었을 때이고 아무것도 쓰이지 않았다(ADR-028 「결과」, P108-8). 커밋된 쓰기가 같은 창에서 503 으로 보고될 수도 있으므로 503 뒤에는 GET 으로 상태를 확인한다.
+
+오류 (모두 공통 오류 형식):
+
+| 상황 | HTTP | code | field |
+|---|---|---|---|
+| 깨진 JSON, 빈 본문, 객체가 아닌 최상위 값, 중복 키, 뒤따르는 토큰 | 400 | `INVALID_REQUEST` | 없음 |
+| 알 수 없는 속성(`jdbcUrl`, `encryptedPassword`, POST 의 `version` 등) | 400 | `INVALID_REQUEST` | 없음 |
+| 본문이 64 KiB(65,536 바이트)를 넘거나 문자열 값 하나가 4096 자를 넘음(그 필드와 상관없이, 읽기는 거기서 멈춘다) | 400 | `INVALID_REQUEST` | 없음 |
+| 빠진 필수 값, 타입 오류, 범위·형식 오류 | 400 | `INVALID_PARAMETER` | 그 필드 |
+| PUT 의 `version` 이 없거나 null 이거나 정수가 아님 | 400 | `INVALID_PARAMETER` | `version` |
+| 빈 비밀번호, 1024 자 초과, 짝 없는 서로게이트 | 400 | `INVALID_PARAMETER` | `password` |
+| 허용하지 않는 옵션 이름이나 값 | 400 | `INVALID_PARAMETER` | `options` (메시지 끝의 「옵션: <이름>」은 요청의 옵션 이름을 그대로 돌려준다. 이름은 `[A-Za-z][A-Za-z0-9_.-]{0,63}` 만 받고, 값은 어디에도 나오지 않는다) |
+| 저장하지 못하는 DB 종류(`ORACLE` 등) | 400 | `INVALID_PARAMETER` | 없음 |
+| 새 비밀번호 없는 수정이 정책에 걸림 | 400 | `PASSWORD_REQUIRED` | 없음 |
+| 토큰 없음·틀림 | 401 | `UNAUTHORIZED` | 없음 |
+| desktop 의 루프백·Host 검사 실패 | 403 | `FORBIDDEN` | 없음 |
+| 없는 id, 형식이 틀린 id | 404 | `NOT_FOUND` | 없음 |
+| 매핑하지 않은 메서드 | 405 | `METHOD_NOT_ALLOWED` | 없음 |
+| 같은 이름(대소문자 무시) | 409 | `NAME_TAKEN` | 없음 |
+| 버전이 다름 | 409 | `VERSION_CONFLICT` | 없음 |
+| 저장된 행이 규칙을 어김 | 409 | `STORED_CONNECTION_INVALID` | 어긴 필드 |
+| 저장된 비밀번호의 키가 없음 | 409 | `PASSWORD_KEY_UNKNOWN` | 없음 |
+| 저장된 비밀번호를 복호화하지 못함 | 409 | `PASSWORD_DAMAGED` | 없음 |
+| JSON 이 아닌 Content-Type | 415 | `UNSUPPORTED_MEDIA_TYPE` | 없음 |
+| 저장소 실패 | 500 | `STORE_FAILED` | 없음 |
+| 저장소를 쓸 수 없는 문맥(저장소를 뺀 시험 구성) | 500 | `INTERNAL_ERROR` | 없음 |
+| 저장소 사용 중 | 503 | `STORE_BUSY` | 없음 |
+
+- 값 오류의 메시지는 「접속 설정이 올바르지 않습니다. 필드: <필드>」처럼 필드 이름만 말한다(`connectTimeoutSeconds` 는 API 이름 그대로). 거부된 값은 메시지에 없다.
+- 검사 순서: JSON 읽기 → 빠진 값 → (PUT) `version` → 비밀번호 → (PUT) id 형식 → 도메인 규칙과 저장. 그래서 본문이 틀린 PUT 은 id 가 없어도 400 이다.
+
+#### 인증 방식의 제한 (P1-09, 사람의 결정 Q4)
+
+연결 시험과 풀은 TLS 모드에 따라 드라이버가 받아들일 인증 방식을 좁힌다([ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 10). 서버를 검증하지 않는 모드(PostgreSQL 은 옵션 없음·disable·allow·prefer·require, MariaDB 는 옵션 없음·disable·trust)에서는 평문 계열 인증(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`)과 MariaDB `caching_sha2_password`(Connector/J 3.5.11 은 trust 에서 전체 인증이면 평문 비밀번호를 보낸다)를 쓰는 서버에 접속할 수 없다. GSS/Kerberos·SSPI 는 모든 모드에서 막힌다. verify-ca·verify-full 에서는 평문·PAM 인증과 `caching_sha2_password` 가 된다. scram-sha-256, md5, mysql_native_password, client_ed25519, parsec 은 영향이 없다. 거부는 막힌 방식에 아무것도 보내기 전에 일어나고, 시험 결과로는 `UNREACHABLE` 이다.
 
 ## 계획
 
@@ -138,8 +282,8 @@
 
 설계 §5.3.
 
-- 리소스: `connections`, `sql-definitions`, `api-definitions`, `api-keys`, `executions`, `dashboard`, `exports`, `runtime`(구현됨: `GET` 하나), `settings`.
-- 주요 동작: 연결 테스트, SQL 파라미터 감지·테스트 실행·이력, 엔드포인트 중복 검사, API 활성·비활성, API 서비스 시작·중지, 런타임 상태.
+- 리소스: `connections`(구현됨, P1-09 (커밋 전): 목록·만들기·읽기·고치기·지우기와 저장된 연결의 시험, 위 「연결 리소스」), `sql-definitions`, `api-definitions`, `api-keys`, `executions`, `dashboard`, `exports`, `runtime`(구현됨: `GET` 하나), `settings`.
+- 주요 동작: 연결 테스트(저장된 연결은 구현됨. 저장하지 않은 초안의 시험 `POST /admin/api/v1/connections/test` 는 연결 화면과 함께 검토한다, Phase 6), SQL 파라미터 감지·테스트 실행·이력, 엔드포인트 중복 검사, API 활성·비활성, API 서비스 시작·중지, 런타임 상태.
 - API Key 원문은 생성 응답에서 한 번만 내려간다([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md), Phase 4).
 - 헬스 체크는 인증 없이 접근할 수 있어야 한다(Tauri 감독, Docker healthcheck).
 

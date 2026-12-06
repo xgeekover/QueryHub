@@ -25,9 +25,12 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  *   <li>{@link AdminCorsProperties#ALLOWED_ORIGINS} 가 비어 있으면 설정을 하나도 등록하지 않는다(server 프로파일, 프로파일 공통
  *       설정).
  *   <li>설정은 관리 API 경로에만 둔다. 데이터 API(/api/v1)와 actuator 에는 CORS 가 없다.
- *   <li>메서드는 GET 만, 요청 헤더는 Authorization 만 허용한다(요청한 헤더가 모두 허용될 때만 preflight 를 통과시킨다). 응답 헤더는
- *       X-Request-Id 만 노출하고 자격 증명(쿠키 등)은 허용하지 않는다.
- *   <li>거부된 CORS 요청은 Spring 의 403 "Invalid CORS request" 본문을 받는다(공통 오류 형식이 아니다).
+ *   <li>메서드는 GET, POST, PUT, DELETE 만, 요청 헤더는 Authorization 과 Content-Type 만 허용한다(P1-09 사람의 결정 Q1:
+ *       연결 관리의 쓰기 요청). 요청한 헤더가 모두 허용될 때만 preflight 를 통과시킨다. PATCH, HEAD 같은 다른 메서드와 If-Match 같은 다른
+ *       요청 헤더는 거부한다. 응답 헤더는 X-Request-Id 만 노출하고 자격 증명(쿠키 등)은 허용하지 않는다. 쓰기 요청에도 관리자 토큰이 필요하다(CORS 는
+ *       브라우저의 읽기 허용일 뿐 인증이 아니다).
+ *   <li>거부된 CORS 요청은 Spring 의 403 "Invalid CORS request" 본문을 받는다(공통 오류 형식이 아니다). P1-09 사람의 결정 Q2 로
+ *       정했다: 브라우저는 CORS 로 거부된 응답 본문을 화면 코드에 보여 주지 않고, X-Request-Id 헤더는 붙는다.
  * </ul>
  *
  * <p>lazy 초기화에서도 설정 검사가 기동 중에 일어나도록 이 빈은 늘 즉시 만든다({@code @Lazy(false)}). 그래서 잘못된 출처는 웹 서버가 포트를 열기
@@ -41,11 +44,12 @@ public class AdminCorsConfiguration {
   /** CORS 를 적용하는 경로. */
   public static final String PATH_PATTERN = "/admin/api/v1/**";
 
-  /** 허용하는 메서드(GET 만). */
-  static final List<String> ALLOWED_METHODS = List.of("GET");
+  /** 허용하는 메서드(GET, POST, PUT, DELETE 만). PATCH 와 HEAD 는 없다. */
+  static final List<String> ALLOWED_METHODS = List.of("GET", "POST", "PUT", "DELETE");
 
-  /** 허용하는 요청 헤더(Authorization 만). */
-  static final List<String> ALLOWED_HEADERS = List.of(HttpHeaders.AUTHORIZATION);
+  /** 허용하는 요청 헤더(Authorization 과 Content-Type 만). */
+  static final List<String> ALLOWED_HEADERS =
+      List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE);
 
   /** 브라우저가 preflight 결과를 캐시하는 시간(초). Spring 기본값과 같지만 명시해 둔다. */
   static final long MAX_AGE_SECONDS = 1800;
@@ -83,7 +87,8 @@ public class AdminCorsConfiguration {
 
   /**
    * Spring 의 {@link CorsConfiguration#checkHeaders} 는 요청한 헤더 중 허용된 것만 골라 preflight 를 통과시킨다(예:
-   * {@code authorization, x-foo} 에 {@code authorization} 만 허용). 여기서는 요청한 헤더가 모두 허용될 때만 통과시킨다.
+   * {@code authorization, x-foo} 에 {@code authorization} 만 허용). 여기서는 요청한 헤더가 모두 허용될 때만 통과시킨다(예:
+   * {@code authorization, content-type} 은 통과, {@code authorization, if-match} 는 거부).
    */
   private static final class AllHeadersMustBeAllowed extends CorsConfiguration {
 

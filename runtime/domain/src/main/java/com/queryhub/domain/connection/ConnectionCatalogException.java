@@ -15,8 +15,11 @@ import java.util.regex.Pattern;
  *
  * <p>원인 예외를 붙이지 않는다. 원인(저장소 예외, 암호기 예외, 드라이버 예외)의 메시지나 원인 사슬로 값이 새는 길을 만들지 않기 위해서다.
  *
- * <p>{@link ErrorCode} 대응은 임시다 (HTTP 상태와 새 코드는 P1-09 가 정한다): 없음은 {@link ErrorCode#NOT_FOUND}, 요청을
- * 고쳐야 하는 것은 {@link ErrorCode#INVALID_PARAMETER}, 저장된 상태나 저장소의 문제는 {@link ErrorCode#INTERNAL_ERROR}.
+ * <p>{@link ErrorCode} 대응 (P1-09 F6, HTTP 상태는 웹 어댑터가 정한다): 없음은 {@link ErrorCode#NOT_FOUND}, 입력 값을
+ * 고쳐야 하는 것(INVALID_SETTINGS, OPTION_REJECTED, UNSUPPORTED_DATABASE_TYPE, INVALID_PASSWORD)은 {@link
+ * ErrorCode#INVALID_PARAMETER}, 나머지는 같은 이름의 코드다 (NAME_TAKEN, VERSION_CONFLICT, PASSWORD_REQUIRED,
+ * STORE_BUSY, STORE_FAILED, STORED_CONNECTION_INVALID, PASSWORD_KEY_UNKNOWN, PASSWORD_DAMAGED). 저장된
+ * 상태 때문에 생기는 실패(새 비밀번호로 다시 저장하거나 지워서 고친다)는 서버 오류가 아니다.
  */
 public final class ConnectionCatalogException extends QueryHubException {
 
@@ -29,15 +32,14 @@ public final class ConnectionCatalogException extends QueryHubException {
     /** 그 ID 의 접속 정보가 없다. */
     NOT_FOUND(ErrorCode.NOT_FOUND, "접속 정보를 찾을 수 없습니다.", Detail.NONE),
     /** 같은 이름(대소문자, NFC/NFD 를 가리지 않는다)의 접속 정보가 이미 있다. */
-    NAME_TAKEN(ErrorCode.INVALID_PARAMETER, "같은 이름의 접속 정보가 이미 있습니다 (대소문자는 가리지 않습니다).", Detail.NONE),
+    NAME_TAKEN(ErrorCode.NAME_TAKEN, "같은 이름의 접속 정보가 이미 있습니다 (대소문자는 가리지 않습니다).", Detail.NONE),
     /** 읽은 뒤에 다른 곳에서 먼저 고쳤다 (낙관적 잠금 버전이 다르다). */
     VERSION_CONFLICT(
-        ErrorCode.INVALID_PARAMETER, "다른 곳에서 접속 정보를 먼저 고쳤습니다. 다시 읽은 뒤 고치세요.", Detail.NONE),
+        ErrorCode.VERSION_CONFLICT, "다른 곳에서 접속 정보를 먼저 고쳤습니다. 다시 읽은 뒤 고치세요.", Detail.NONE),
     /** 저장소 잠금이 대기 시간 안에 풀리지 않았다. 아무것도 쓰지 않았다. */
-    STORE_BUSY(ErrorCode.INTERNAL_ERROR, "저장소가 사용 중입니다. 잠시 후 다시 시도하세요.", Detail.NONE),
+    STORE_BUSY(ErrorCode.STORE_BUSY, "저장소가 사용 중입니다. 잠시 후 다시 시도하세요.", Detail.NONE),
     /** 잠금 대기 밖의 저장소 실패 (입출력 오류, 디스크 부족, 손상된 파일 같은 것). 실패한 쓰기는 아무것도 남기지 않았다. */
-    STORE_FAILED(
-        ErrorCode.INTERNAL_ERROR, "저장소 작업이 실패했습니다. 다시 시도하고, 계속되면 관리자에게 알리세요.", Detail.NONE),
+    STORE_FAILED(ErrorCode.STORE_FAILED, "저장소 작업이 실패했습니다. 다시 시도하고, 계속되면 관리자에게 알리세요.", Detail.NONE),
     /** 입력한 접속 설정이 규칙에 맞지 않는다. 필드 이름이 붙는다. */
     INVALID_SETTINGS(ErrorCode.INVALID_PARAMETER, "접속 설정이 올바르지 않습니다.", Detail.FIELD),
     /** DB 종류의 허용 목록에 없는 옵션이거나 허용되지 않은 옵션 값이다. 옵션 이름이 붙는다. */
@@ -47,22 +49,24 @@ public final class ConnectionCatalogException extends QueryHubException {
         ErrorCode.INVALID_PARAMETER, "이 버전은 아직 이 DB 종류의 접속 정보를 저장하지 못합니다.", Detail.NONE),
     /** 저장된 행이 규칙에 맞지 않는다 (저장소 밖에서 바뀌었다). 필드 이름이 붙는다. */
     STORED_CONNECTION_INVALID(
-        ErrorCode.INTERNAL_ERROR,
+        ErrorCode.STORED_CONNECTION_INVALID,
         "저장된 접속 정보가 규칙에 맞지 않습니다. 새 비밀번호와 함께 다시 저장하거나 삭제하세요.",
         Detail.FIELD),
     /** 비밀번호에 묶인 접속 대상이 바뀌었거나 TLS 모드가 약해져서 새 비밀번호가 있어야 고칠 수 있다. 아무것도 쓰지 않았다. */
     PASSWORD_REQUIRED(
-        ErrorCode.INVALID_PARAMETER,
+        ErrorCode.PASSWORD_REQUIRED,
         "DB 종류, 호스트, 포트, 사용자가 바뀌었거나 TLS 모드가 약해졌습니다. 비밀번호를 다시 입력하세요.",
         Detail.NONE),
     /** 비밀번호를 암호화할 수 없다 (너무 길거나 올바른 유니코드 문자열이 아니다). */
     INVALID_PASSWORD(ErrorCode.INVALID_PARAMETER, "비밀번호가 너무 길거나 올바른 문자열이 아닙니다.", Detail.NONE),
     /** 저장된 비밀번호를 암호화한 마스터 키가 지금 키 목록에 없다. */
     PASSWORD_KEY_UNKNOWN(
-        ErrorCode.INTERNAL_ERROR, "저장된 비밀번호를 다른 마스터 키로 암호화했습니다. 비밀번호를 다시 입력해 저장하세요.", Detail.NONE),
+        ErrorCode.PASSWORD_KEY_UNKNOWN,
+        "저장된 비밀번호를 다른 마스터 키로 암호화했습니다. 비밀번호를 다시 입력해 저장하세요.",
+        Detail.NONE),
     /** 저장된 비밀번호를 복호화하지 못했다 (값이 손상되었거나 묶인 필드가 저장소 밖에서 바뀌었다). */
     PASSWORD_DAMAGED(
-        ErrorCode.INTERNAL_ERROR,
+        ErrorCode.PASSWORD_DAMAGED,
         "저장된 비밀번호를 복호화하지 못했습니다 (값이 손상되었거나 저장소 밖에서 바뀌었습니다). 비밀번호를 다시 입력해 저장하세요.",
         Detail.NONE);
 
@@ -76,7 +80,7 @@ public final class ConnectionCatalogException extends QueryHubException {
       this.detail = detail;
     }
 
-    /** 임시 오류 코드 (P1-09 가 정한다). */
+    /** 이 분류의 오류 코드 (P1-09 F6). */
     public ErrorCode errorCode() {
       return errorCode;
     }

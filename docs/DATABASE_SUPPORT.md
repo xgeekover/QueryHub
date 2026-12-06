@@ -40,7 +40,7 @@ jdbc:sqlite:<절대 경로>/queryhub.db?journal_mode=WAL&synchronous=FULL&foreig
 
 - 순서는 [ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md) 결정 10 이다. 데이터 디렉터리 설정과 규칙(Windows UNC 경로는 아무것도 만들기 전에 거부), 네트워크 파일 시스템, 잠금, 네이티브 디렉터리, DB 파일 머리글(빈 DB 옆에 데이터가 든 `-wal`·`-journal` 이 있으면 거부), **읽기 전용 연결**의 `quick_check`, PRAGMA 를 확인한 뒤 Flyway 가 마이그레이션(지금은 V1 `app_setting`)을 적용한다. 풀 연결마다 연 파일(`PRAGMA database_list`)이 검사한 `queryhub.db` 인지와 PRAGMA 를 Flyway 전과 뒤에 확인한다. `spring.flyway.enabled=false` 여도 앞의 검사와 풀 연결 확인은 돈다(단위 시험 `MetadataStartupFailureTest` 가 나쁜 저장소와 약해진 PRAGMA 로 확인한다). 거부할 때 파일을 바꾸지 않는 범위는 [DEPLOYMENT.md](DEPLOYMENT.md) 「권한과 거부」에 있다.
 - 실패는 모두 웹 서버가 포트를 열기 전에 일어나고(`spring.main.lazy-initialization=true` 여도 같다) 종료 코드는 1 이다. 메시지는 한국어로 설정 이름과 경로, 고치는 법을 말한다.
-- 새 데이터 디렉터리에서는 디렉터리(0700), `native/`(0700), `queryhub.db`(0600)를 만들고 V1 과 V2 를 적용한다(V2 는 P1-08b (커밋 전)의 `database_connection`·`database_connection_option`, [ERD.md](ERD.md)). V1 만 있는 저장소는 다음 시작에서 V2 만 적용하고 기존 행을 그대로 둔다(통합 시험). 다음 시작은 같은 파일(같은 inode)을 다시 쓰고 마이그레이션을 다시 적용하지 않는다.
+- 새 데이터 디렉터리에서는 디렉터리(0700), `native/`(0700), `queryhub.db`(0600)를 만들고 V1 과 V2 를 적용한다(V2 는 P1-08b(1b04434 (2026-12-06))의 `database_connection`·`database_connection_option`, [ERD.md](ERD.md)). V1 만 있는 저장소는 다음 시작에서 V2 만 적용하고 기존 행을 그대로 둔다(통합 시험). 다음 시작은 같은 파일(같은 inode)을 다시 쓰고 마이그레이션을 다시 적용하지 않는다.
 - 트랜잭션(P1-08b): 연결 정보의 읽기는 자동 커밋 문장 하나, 쓰기는 짧은 `BEGIN IMMEDIATE` 트랜잭션 하나다. 다른 쓰기가 잠금을 5 초(`busy_timeout`) 넘게 쥐면 쓰기는 `STORE_BUSY` 로 끝난다(측정 약 5.2–5.3 초). 열린 연결의 `setReadOnly(true)` 는 sqlite-jdbc 에서 `SQLException` 이라 읽기 전용 트랜잭션을 쓰지 않는다. sqlite-jdbc 3.53.4.0 은 BEGIN 이 실패해도 자동 커밋 표시를 되돌리지 않으므로 앱의 트랜잭션 관리자는 BEGIN 을 지키는 것 하나뿐이다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md) 결정 15, [ADR-028](ADR/ADR-028-connection-storage.md) 결정 5).
 - `GET /actuator/health` 는 저장소 상태(`db`)를 포함한다([API_SPECIFICATION.md](API_SPECIFICATION.md)).
 
@@ -102,7 +102,7 @@ sqlite-jdbc 는 SQLite C 라이브러리를 JAR 안에 OS·아키텍처별로 �
 |---|---|---|
 | URL (필드로 만든다) | `jdbc:mariadb://<호스트>:<포트>/<DB>` | `jdbc:postgresql://<호스트>:<포트>/<DB>` |
 | 받는 옵션 | `sslMode` 하나. 값은 `disable`, `trust`, `verify-ca`, `verify-full` 가운데 하나(P1-08a, 아래 「옵션 값」) | `sslmode` 하나. 값은 `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full` 가운데 하나(P1-08a) |
-| 고정 속성 (옵션보다 이긴다) | `connectTimeout`·`socketTimeout`(밀리초, connectTimeout), `allowLocalInfile=false`, `readOnlyPropagatesToServer=true`, `permitRedirect=false` | `connectTimeout`·`socketTimeout`(초, 올림, connectTimeout), `loginTimeout`(connectTimeout + 3 초), `readOnlyMode=always`, `sslcert=""`·`sslkey=""`(P1-08a: 클라이언트 인증서·키 파일을 어떤 sslmode 에서도 읽지 않는다, 단위 시험) |
+| 고정 속성 (옵션보다 이긴다) | `connectTimeout`·`socketTimeout`(밀리초, connectTimeout), `allowLocalInfile=false`, `readOnlyPropagatesToServer=true`, `permitRedirect=false`, `restrictedAuth`(P1-09, TLS 모드마다, 아래 「인증 방식의 제한」) | `connectTimeout`·`socketTimeout`(초, 올림, connectTimeout), `loginTimeout`(connectTimeout + 3 초), `readOnlyMode=always`, `sslcert=""`·`sslkey=""`(P1-08a: 클라이언트 인증서·키 파일을 어떤 sslmode 에서도 읽지 않는다, 단위 시험), `requireAuth`(P1-09, TLS 모드마다, 아래 「인증 방식의 제한」) |
 | 읽기 전용 (통합 시험) | 풀 연결의 INSERT 가 SQLState 25006 으로 거부된다. `readOnlyPropagatesToServer` 가 없으면 성공했다 | 풀 연결의 INSERT 가 25006 으로 거부된다. pgjdbc 기본값 `transaction` 에서는 성공했다 |
 | 실패 분류 | 1049·1044 → `DATABASE_NOT_FOUND`(1044 는 권한 없음일 수도 있어 메시지가 두 원인을 말한다, P107-10), 1045 → `AUTHENTICATION_FAILED`, 나머지는 표준 분류 | 표준 SQLState 분류 |
 | 그 밖에 확인한 것 | 서버가 LOCAL INFILE 을 허용해도(`--local-infile=1`) `LOAD DATA LOCAL INFILE` 이 실패하고 표가 비어 있다 | `.pgpass`·`pg_service.conf` 를 쓰지 않는다(맞는 비밀번호를 담은 파일이 있어도 틀린 비밀번호는 `AUTHENTICATION_FAILED`, `service` 옵션은 거부) |
@@ -122,11 +122,11 @@ TLS 모드 옵션은 값도 허용 목록이다([ADR-027](ADR/ADR-027-database-p
 | 그 밖에 거부하는 것 | 오타와 앞뒤 공백(예: `verify_full`, `verify-full `), 빈 값 | 오타와 앞뒤 공백(예: `requir`, `verify_full`, `require `), 빈 값. 옵션 이름 `sslcert`·`sslkey`(고정 속성이라 대소문자와 상관없이)와 `sslrootcert`(허용 목록 밖) |
 
 - 별칭을 받지 않는 까닭: 별칭은 드라이버 버전마다 다르고, 옵션 이름도 이미 대소문자를 구분한다. 저장된 값이 드라이버를 바꾼 뒤 다른 뜻이 되지 않게 한 가지 철자만 받는다.
-- MariaDB 의 `allow` 는 별칭이 아니다: Connector/J 3.5.11 에서 `allow` 는 `SslMode` 의 주 값(`ALLOW`)이므로 위 까닭에 들지 않고, 빼는 까닭은 아직 적지 않았다. 그래서 MariaDB 에는 기회적 TLS 모드가 없고 PostgreSQL 은 `allow`·`prefer` 를 받는다. 받을지는 연결 API 와 함께 정하는 열린 선택이다([BACKLOG.md](BACKLOG.md) P108A-R5, P1-08a 리뷰 1회차 R5).
+- MariaDB 의 `allow` 는 별칭이 아니다: Connector/J 3.5.11 에서 `allow` 는 `SslMode` 의 주 값(`ALLOW`)이므로 위 까닭에 들지 않는다. 받지 않는 까닭(사람의 결정 Q5 「계속 받지 않음 (권장)」, P1-09, [REQUIREMENTS.md](REQUIREMENTS.md) AR-5): 기회적 TLS 는 중간자를 막지 못한다. 암호화만 원하면 `trust`, 보호가 필요하면 `verify-ca`·`verify-full` 을 쓴다. 그래서 MariaDB 에는 기회적 TLS 모드가 없다. PostgreSQL 의 `allow`·`prefer` 는 드라이버 기본값(`prefer`)과 맞추기 위해 둔다([ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 11, [BACKLOG.md](BACKLOG.md) P108A-R5 완료).
 - Provider 가 값 집합 없이(또는 빈 집합으로) 옵션을 허용하면 공통 코드가 `IllegalStateException` 을 던진다(값을 검사하지 않는 옵션은 둘 수 없다).
 - `sslrootcert` 는 고정하지 않았다: 빈 값으로 고정하면 verify-ca·verify-full 이 그 경로를 열다가 실패한다. 두 모드는 런타임 사용자의 `~/.postgresql/root.crt` 를 읽는다(P107-6).
 
-#### TLS 모드의 순서 (구현됨, P1-08b (커밋 전))
+#### TLS 모드의 순서 (구현됨, P1-08b, 1b04434 (2026-12-06))
 
 Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주고, 허용 값은 그 순서에서 나온다([ADR-027](ADR/ADR-027-database-provider.md) 결정 3). 저장한 연결을 새 비밀번호 없이 고칠 때 순번이 작아지면 비밀번호를 다시 받는다([ADR-028](ADR/ADR-028-connection-storage.md) 결정 4, 사람의 결정 Q1).
 
@@ -136,7 +136,25 @@ Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주�
 | PostgreSQL `sslmode` | disable < allow < prefer < require < verify-ca < verify-full | prefer | pgjdbc 42.7.14 의 `SslMode.of` 가 옵션 없이 `PREFER`, 드라이버의 모드 목록과 순서가 같다(단위 시험) |
 
 - 옵션을 지우면 옵션이 없을 때의 값으로 옮긴 것으로 본다. 그래서 PostgreSQL 의 `require` 를 지우면 약해진 것이고(`prefer`), MariaDB 의 `disable` 을 지우는 것은 같은 세기다.
-- 검증하지 않는 모드(verify-ca 아래)에서는 중간자가 비밀번호를 받을 수 있다([BACKLOG.md](BACKLOG.md) P108-5).
+- 검증하지 않는 모드(verify-ca 아래)에서는 중간자가 서버인 척할 수 있다. P1-09 부터 그 모드에서는 드라이버가 평문 계열 인증을 거부한다(아래 「인증 방식의 제한」, [BACKLOG.md](BACKLOG.md) P108-5 완료).
+
+#### 인증 방식의 제한 (구현됨, P1-09 (커밋 전))
+
+사람의 결정 Q4 「검증 없는 TLS에서만 평문 차단 (권장)」([REQUIREMENTS.md](REQUIREMENTS.md) AR-5)에 따라 두 Provider 가 고정 속성으로 드라이버가 받아들일 인증 방식을 좁힌다. 기준은 실제 TLS 모드(옵션 값, 없으면 위 표의 「옵션이 없을 때」)다. 값과 근거는 [ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 10 이다.
+
+| | 서버를 검증하지 않는 모드 | verify-ca, verify-full |
+|---|---|---|
+| PostgreSQL `requireAuth` (pgjdbc 42.7.14, 거부 목록) | 옵션 없음(=prefer), disable, allow, prefer, require: `!password,!gss,!sspi` | `!gss,!sspi` |
+| MariaDB `restrictedAuth` (Connector/J 3.5.11, 허용 목록) | 옵션 없음(=disable), disable, trust: `mysql_native_password,client_ed25519,parsec` | 위 셋과 `caching_sha2_password,mysql_clear_password,dialog` |
+
+- 검증하지 않는 모드에서는 평문 계열(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`)과 MariaDB `caching_sha2_password` 가 막히고, GSS/SSPI(PostgreSQL `gss`·`sspi`, MariaDB `auth_gssapi_client`)는 모든 모드에서 막힌다. scram-sha-256, md5, mysql_native_password, client_ed25519 같은 일반 방식은 영향이 없다. `parsec` 은 비밀번호를 싣지 않는 플러그인이라 허용했다. 허용하는 셋은 Connector/J 3.5.11 바이트코드에서 어느 모드에서도 비밀번호를 싣지 않는다(native 는 SHA-1 스크램블, client_ed25519 는 서명, parsec 은 클라이언트 난수와 서명).
+- `caching_sha2_password` 를 검증하지 않는 모드에서 막는 까닭(P1-09 리뷰 RA1): Connector/J 3.5.11 은 서버가 전체 인증(0x04)을 요구하면 TLS 연결에서 sslMode 가 trust 일 때 평문 비밀번호를 보낸다(S1010 거부는 trust 가 아닐 때만). TLS 가 없으면(disable) RSA 공개 키가 없어 평문은 나가지 않지만 같은 목록으로 막는다. MariaDB 서버는 이 플러그인을 쓰지 않는다(MySQL 8 의 기본). 이 플러그인을 쓰는 계정은 verify-ca·verify-full 에서만 접속된다.
+- 드라이버가 막힌 방식에 아무것도 보내기 전에 거부한다(pgjdbc `AuthMethod.checkAuth`, Connector/J `AuthenticationPluginLoader.get`: 첫 인사의 플러그인은 인증 응답 전에, 인증 전환의 플러그인은 그 응답 전에). `PostgreSqlJdbcProviderTest` 의 가짜 PostgreSQL 서버 시험 `cleartextPasswordRequestIsRefusedBeforeThePasswordIsSent` 는 평문 요청에 비밀번호가 나가지 않는 것을, `withoutRequireAuthTheDriverSendsTheCleartextPassword` 는 그 속성이 없으면 나가는 것을 확인한다. 가짜 MariaDB 서버 시험 `MariaDbAuthenticationWireTest` 는 옵션 없음·disable·trust(TLS) 에서 서버가 `caching_sha2_password` 를 골라도(첫 인사, 인증 전환) 그 플러그인의 응답과 비밀번호 바이트가 나가지 않는 것을, 대조 시험은 그 플러그인을 허용한 목록과 trust 로는 평문 비밀번호가 나가는 것을 확인한다.
+- Connector/J 3.5.11 은 P1-09 전에도 `mysql_clear_password`·`dialog` 를 TLS 나 유닉스 소켓 없이는 거부했다. MariaDB 에서 새로 막힌 것은 검증 없는 TLS 인 `trust` 의 세 플러그인(`mysql_clear_password`, `dialog`, `caching_sha2_password`)과 disable 의 `caching_sha2_password`(평문은 원래 나가지 않았다)다.
+- `requireAuth`·`restrictedAuth` 는 고정 속성이라 같은 이름의 사용자 옵션은 대소문자와 상관없이 `OPTION_REJECTED` 다.
+- 거부는 연결 시험에서 `UNREACHABLE` 로 보인다(pgjdbc 의 SQLState 08004, [BACKLOG.md](BACKLOG.md) P109-2).
+- 드라이버를 올릴 때: `MariaDbJdbcProviderTest.theDriverShipsExactlyTheReviewedAuthenticationPlugins`(Connector/J 의 플러그인 일곱 개)와 `PostgreSqlJdbcProviderTest.requireAuthFollowsTheTlsMode`(pgjdbc 의 `AuthMethod` 목록)가 바뀐 것을 알린다. 허용 목록인 `restrictedAuth` 에서 새 플러그인은 검토해서 더하기 전까지 막힌다.
+- 실제 TLS 서버로는 시험하지 않았다(P107-6). verify-ca·verify-full 의 신뢰 출처(`root.crt`)는 그대로다.
 
 ### 시험한 이미지와 메모리 (P1-07, macOS arm64 로컬)
 

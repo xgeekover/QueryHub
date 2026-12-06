@@ -17,13 +17,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringApplication;
@@ -41,13 +45,17 @@ import tools.jackson.databind.JsonNode;
 /**
  * AC-14: 관리 API 의 CORS. 실제 Tomcat(127.0.0.1, 임의 포트)에 HTTP 로 보낸다. Docker 없이 돈다.
  *
- * <p>desktop 프로파일은 Tauri WebView 의 출처 두 개만 GET 으로 허용한다. server 프로파일에는 CORS 매핑이 없다. 잘못된 출처 설정은 웹 서버가
- * 포트를 열기 전에 기동을 멈춘다.
+ * <p>desktop 프로파일은 Tauri WebView 의 출처 두 개만 허용한다. P1-09(사람의 결정 Q1)부터 메서드는 GET, POST, PUT, DELETE, 요청
+ * 헤더는 Authorization 과 Content-Type 이다. 쓰기에도 토큰이 필요하다. 거부된 CORS 요청은 Spring 의 403 "Invalid CORS
+ * request" 본문을 받는다(Q2). server 프로파일에는 CORS 매핑이 없다. 잘못된 출처 설정은 웹 서버가 포트를 열기 전에 기동을 멈춘다.
  */
 class AdminCorsTest {
 
   private static final String RUNTIME_PATH = "/admin/api/v1/runtime";
   private static final String HEALTH_PATH = "/actuator/health";
+  private static final String CONNECTIONS = "/admin/api/v1/connections";
+  private static final String CONNECTION = CONNECTIONS + "/c-1";
+  private static final String CONNECTION_TEST = CONNECTION + "/test";
 
   private static final String TAURI_ORIGIN = "tauri://localhost";
   private static final String WINDOWS_ORIGIN = "http://tauri.localhost";
@@ -56,6 +64,13 @@ class AdminCorsTest {
   private static final String ACAC = "Access-Control-Allow-Credentials";
   private static final String ACAM = "Access-Control-Allow-Methods";
   private static final String ACEH = "Access-Control-Expose-Headers";
+  private static final String ACAH = "Access-Control-Allow-Headers";
+
+  /** P1-09 AC12: preflight 의 Access-Control-Allow-Methods 값 그대로. */
+  private static final String ALLOWED_METHODS = "GET,POST,PUT,DELETE";
+
+  /** P1-09 AC13 (사람의 결정 Q2): 거부된 CORS 요청의 본문. Spring DefaultCorsProcessor 의 것 그대로다. */
+  private static final String INVALID_CORS_REQUEST = "Invalid CORS request";
 
   @Nested
   @QueryHubWebTest
@@ -96,79 +111,201 @@ class AdminCorsTest {
       // 유효한 토큰이 있어도 CORS 가 거부한다 (P1-03 전과 같은 의미).
       HttpResponse<String> response = adminGet(http, RUNTIME_PATH, origin);
 
-      assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(403);
-      assertThat(response.headers().firstValue(ACAO)).isEmpty();
+      assertInvalidCorsRequest(response);
       assertThat(response.body()).doesNotContain("queryhub-runtime");
     }
 
+    /**
+     * P1-09 AC12: Access-Control-Allow-Methods 는 정확히 GET,POST,PUT,DELETE 다. P1-03 의
+     * preflightForGetIsAllowedAndListsOnlyGet(GET 만 나열)을 사람의 결정 Q1 에 맞게 고쳤다.
+     */
     @Test
-    void preflightForGetIsAllowedAndListsOnlyGet() {
+    void preflightForGetIsAllowedAndListsExactlyTheFourMethods() {
       HttpResponse<String> response = preflight(http, TAURI_ORIGIN, "GET", null);
 
       assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(200);
       assertThat(response.headers().firstValue(ACAO)).hasValue(TAURI_ORIGIN);
-      List<String> methods = headerValues(response, ACAM);
-      assertThat(methods).contains("GET").doesNotContain("POST", "PUT", "PATCH", "DELETE");
+      assertThat(response.headers().allValues(ACAM)).containsExactly(ALLOWED_METHODS);
       assertThat(response.headers().firstValue(ACAC)).isEmpty();
-      assertThat(response.headers().firstValue("Access-Control-Allow-Headers")).isEmpty();
+      assertThat(response.headers().firstValue(ACAH)).isEmpty();
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"POST", "PUT", "PATCH", "DELETE"})
-    void preflightForOtherMethodsIsRejected(String method) {
-      HttpResponse<String> response = preflight(http, TAURI_ORIGIN, method, null);
+    /**
+     * P1-09 AC12: 두 출처의 쓰기 preflight(요청 헤더 authorization, content-type)는 토큰 없이 통과한다. P1-03 의
+     * preflightForPostWithAuthorizationIsRejected 와 preflightForOtherMethodsIsRejected 의
+     * POST·PUT·DELETE 는 거부를 고정했는데, 사람의 결정 Q1 로 뜻이 바뀌어 이 테스트가 되었다.
+     */
+    @ParameterizedTest(name = "{0} {1} {2}")
+    @CsvSource({
+      "tauri://localhost, POST, /admin/api/v1/connections",
+      "tauri://localhost, PUT, /admin/api/v1/connections/c-1",
+      "tauri://localhost, DELETE, /admin/api/v1/connections/c-1",
+      "tauri://localhost, POST, /admin/api/v1/connections/c-1/test",
+      "http://tauri.localhost, POST, /admin/api/v1/connections",
+      "http://tauri.localhost, PUT, /admin/api/v1/connections/c-1",
+      "http://tauri.localhost, DELETE, /admin/api/v1/connections/c-1",
+      "http://tauri.localhost, POST, /admin/api/v1/connections/c-1/test"
+    })
+    void writePreflightFromTheWebViewIsAllowedWithoutAToken(
+        String origin, String method, String path) {
+      HttpResponse<String> response =
+          preflight(http, path, origin, method, "authorization, content-type");
 
-      assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(403);
-      assertThat(response.headers().firstValue(ACAO)).isEmpty();
+      assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(200);
+      assertThat(response.body()).isEmpty();
+      assertThat(response.headers().allValues(ACAO)).containsExactly(origin);
+      assertThat(response.headers().allValues(ACAM)).containsExactly(ALLOWED_METHODS);
+      assertThat(headerValues(response, ACAH))
+          .extracting(value -> value.toLowerCase(Locale.ROOT))
+          .containsExactly("authorization", "content-type");
+      assertThat(response.headers().allValues("Access-Control-Max-Age")).containsExactly("1800");
+      assertThat(headerValues(response, "Vary")).contains("Origin");
+      assertThat(response.headers().firstValue(ACAC)).isEmpty();
+      assertThat(response.headers().firstValue("WWW-Authenticate")).isEmpty();
+    }
+
+    /** P1-09 AC12: PATCH 와 HEAD 는 허용 메서드가 아니다 (P1-03 의 같은 이름 테스트는 POST·PUT·PATCH·DELETE 였다). */
+    @ParameterizedTest
+    @ValueSource(strings = {"PATCH", "HEAD"})
+    void preflightForOtherMethodsIsRejected(String method) {
+      assertInvalidCorsRequest(
+          preflight(http, CONNECTION, TAURI_ORIGIN, method, "authorization, content-type"));
+      assertInvalidCorsRequest(preflight(http, WINDOWS_ORIGIN, method, null));
     }
 
     @Test
     void preflightWithARequestHeaderIsRejected() {
       HttpResponse<String> response = preflight(http, TAURI_ORIGIN, "GET", "X-Custom");
 
-      assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(403);
-      assertThat(response.headers().firstValue(ACAO)).isEmpty();
+      assertInvalidCorsRequest(response);
     }
 
     @Test
     void preflightFromAnotherOriginIsRejected() {
       HttpResponse<String> response = preflight(http, "http://localhost:1420", "GET", null);
 
-      assertThat(response.statusCode()).isEqualTo(403);
-      assertThat(response.headers().firstValue(ACAO)).isEmpty();
+      assertInvalidCorsRequest(response);
+    }
+
+    /** P1-09 AC12: 다른 출처의 쓰기 preflight 는 허용 메서드·헤더여도 거부한다. */
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+          "http://localhost:1420",
+          "https://evil.example",
+          "null",
+          "tauri://localhost.evil.example",
+          "https://tauri.localhost"
+        })
+    void writePreflightFromAnotherOriginIsRejected(String origin) {
+      assertInvalidCorsRequest(
+          preflight(http, CONNECTIONS, origin, "POST", "authorization, content-type"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {TAURI_ORIGIN, WINDOWS_ORIGIN})
     void preflightAllowingTheAuthorizationHeaderNeedsNoToken(String origin) {
-      // P1-03 AC10: preflight 는 토큰 없이 답한다. 허용 요청 헤더는 authorization 하나뿐이다.
+      // P1-03 AC10: preflight 는 토큰 없이 답한다. P1-09 AC12: 메서드 목록은 GET,POST,PUT,DELETE 다(전에는 GET 만).
       HttpResponse<String> response = preflight(http, origin, "GET", "authorization");
 
       assertThat(response.statusCode()).as("body=%s", response.body()).isBetween(200, 299);
       assertThat(response.headers().allValues(ACAO)).containsExactly(origin);
-      assertThat(headerValues(response, "Access-Control-Allow-Headers"))
-          .extracting(value -> value.toLowerCase(java.util.Locale.ROOT))
+      assertThat(headerValues(response, ACAH))
+          .extracting(value -> value.toLowerCase(Locale.ROOT))
           .containsExactly("authorization");
-      assertThat(headerValues(response, ACAM)).containsExactly("GET");
+      assertThat(headerValues(response, ACAM)).containsExactly("GET", "POST", "PUT", "DELETE");
       assertThat(response.headers().firstValue(ACAC)).isEmpty();
       assertThat(response.headers().firstValue("WWW-Authenticate")).isEmpty();
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"x-foo", "authorization, x-foo"})
-    void preflightAskingForOtherHeadersIsRejected(String requestHeaders) {
-      HttpResponse<String> response = preflight(http, TAURI_ORIGIN, "GET", requestHeaders);
-
-      assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(403);
-      assertThat(response.headers().firstValue(ACAO)).isEmpty();
+    /** P1-09 AC12: 허용 헤더는 Authorization 과 Content-Type 뿐이다. 다른 헤더가 하나라도 있으면 거부한다. */
+    @ParameterizedTest(name = "{0} [{1}]")
+    @CsvSource({
+      "GET, x-foo",
+      "GET, 'authorization, x-foo'",
+      "POST, if-match",
+      "POST, 'authorization, content-type, if-match'",
+      "PUT, 'authorization, content-type, x-foo'",
+      "PUT, if-match",
+      "DELETE, 'authorization, if-match'"
+    })
+    void preflightAskingForOtherHeadersIsRejected(String method, String requestHeaders) {
+      assertInvalidCorsRequest(preflight(http, CONNECTION, TAURI_ORIGIN, method, requestHeaders));
     }
 
-    @Test
-    void preflightForPostWithAuthorizationIsRejected() {
-      HttpResponse<String> response = preflight(http, TAURI_ORIGIN, "POST", "authorization");
+    /**
+     * P1-09 AC12: 허용 출처의 토큰 없는 쓰기는 401 이고 Access-Control-Allow-Origin 이 한 번 붙는다(UI 가 네트워크 오류가 아닌
+     * 401 을 읽는다). CORS 는 인증이 아니다.
+     */
+    @ParameterizedTest(name = "{0} {1} {2}")
+    @CsvSource({
+      "tauri://localhost, POST, /admin/api/v1/connections",
+      "http://tauri.localhost, POST, /admin/api/v1/connections",
+      "tauri://localhost, PUT, /admin/api/v1/connections/c-1",
+      "http://tauri.localhost, DELETE, /admin/api/v1/connections/c-1",
+      "tauri://localhost, POST, /admin/api/v1/connections/c-1/test"
+    })
+    void tokenlessWriteFromTheWebViewGetsUnauthorizedWithCorsHeadersOnce(
+        String origin, String method, String path) {
+      HttpResponse<String> response =
+          http.send(write(http.request(path), method, path).header("Origin", origin).build());
 
-      assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(403);
-      assertThat(response.headers().firstValue(ACAO)).isEmpty();
+      LocalHttp.assertErrorEnvelope(response, 401, ErrorCode.UNAUTHORIZED);
+      assertThat(response.headers().allValues(ACAO)).containsExactly(origin);
+      assertThat(headerValues(response, ACEH)).contains("X-Request-Id");
+      assertThat(response.headers().allValues("WWW-Authenticate")).containsExactly("Bearer");
+      assertThat(response.headers().firstValue(ACAC)).isEmpty();
+    }
+
+    /**
+     * P1-09 AC12: Origin 이 없는 text/plain 단순 POST(브라우저가 preflight 없이 보내는 형태)는 토큰이 없으면 401 이다. CORS
+     * 헤더는 없다.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {CONNECTIONS, CONNECTION_TEST})
+    void originlessTextPlainSimplePostWithoutATokenIsUnauthorized(String path) {
+      HttpResponse<String> response = http.send(textPlainPost(http.request(path)).build());
+
+      LocalHttp.assertErrorEnvelope(response, 401, ErrorCode.UNAUTHORIZED);
+      assertThat(response.headers().allValues("WWW-Authenticate")).containsExactly("Bearer");
+      assertNoCorsHeaders(response);
+    }
+
+    /**
+     * P1-09 AC13 (사람의 결정 Q2): 거부된 CORS 요청은 Spring 의 403 본문 "Invalid CORS request" 그대로다(공통 오류 형식이
+     * 아니다). X-Request-Id 는 붙는다. 다른 출처의 요청은 토큰 검사보다 먼저 CORS 가 거부한다.
+     */
+    @Test
+    void rejectedCorsRequestsKeepSpringsInvalidCorsRequestBody() {
+      String evil = "https://evil.example";
+      Map<String, HttpResponse<String>> rejected = new LinkedHashMap<>();
+      rejected.put(
+          "다른 출처의 preflight",
+          preflight(http, CONNECTIONS, evil, "POST", "authorization, content-type"));
+      rejected.put(
+          "PATCH preflight",
+          preflight(http, CONNECTION, TAURI_ORIGIN, "PATCH", "authorization, content-type"));
+      rejected.put(
+          "허용 밖 요청 헤더", preflight(http, CONNECTIONS, TAURI_ORIGIN, "POST", "authorization, x-foo"));
+      rejected.put("토큰 있는 다른 출처 GET", adminGet(http, CONNECTIONS, evil));
+      rejected.put(
+          "토큰 있는 다른 출처 POST",
+          http.send(
+              write(http.adminRequest(CONNECTIONS), "POST", CONNECTIONS)
+                  .header("Origin", evil)
+                  .build()));
+      rejected.put(
+          "토큰 없는 다른 출처 text/plain POST",
+          http.send(textPlainPost(http.request(CONNECTIONS)).header("Origin", evil).build()));
+
+      rejected.forEach(
+          (label, response) -> {
+            assertThat(response.statusCode())
+                .as("%s, body=%s", label, response.body())
+                .isEqualTo(403);
+            assertInvalidCorsRequest(response);
+            assertThat(response.headers().firstValue("WWW-Authenticate")).as(label).isEmpty();
+          });
     }
 
     @Test
@@ -224,6 +361,17 @@ class AdminCorsTest {
         HttpResponse<String> tokenless = get(http, RUNTIME_PATH, TAURI_ORIGIN);
         assertThat(tokenless.statusCode()).isEqualTo(401);
         assertNoCorsHeaders(tokenless);
+        // P1-09 AC12: 쓰기 메서드와 연결 경로에도 CORS 가 없다.
+        assertNoCorsHeaders(
+            preflight(http, CONNECTIONS, TAURI_ORIGIN, "POST", "authorization, content-type"));
+        assertNoCorsHeaders(preflight(http, CONNECTION, WINDOWS_ORIGIN, "DELETE", "authorization"));
+        HttpResponse<String> tokenlessPost =
+            http.send(
+                write(http.request(CONNECTIONS), "POST", CONNECTIONS)
+                    .header("Origin", TAURI_ORIGIN)
+                    .build());
+        LocalHttp.assertErrorEnvelope(tokenlessPost, 401, ErrorCode.UNAUTHORIZED);
+        assertNoCorsHeaders(tokenlessPost);
       }
     }
 
@@ -317,13 +465,48 @@ class AdminCorsTest {
 
   private static void assertNoCorsHeaders(HttpResponse<String> response) {
     assertThat(response.headers().map().keySet())
-        .noneMatch(name -> name.toLowerCase(java.util.Locale.ROOT).startsWith("access-control-"));
+        .noneMatch(name -> name.toLowerCase(Locale.ROOT).startsWith("access-control-"));
+  }
+
+  /**
+   * 거부된 CORS 요청(P1-09 AC13): 403, 본문 "Invalid CORS request" 그대로(JSON 이 아니다), CORS 허용 헤더 없음,
+   * X-Request-Id 있음.
+   */
+  private static void assertInvalidCorsRequest(HttpResponse<String> response) {
+    assertThat(response.statusCode()).as("body=%s", response.body()).isEqualTo(403);
+    assertThat(response.body()).isEqualTo(INVALID_CORS_REQUEST);
+    assertThat(response.headers().firstValue(ACAO)).isEmpty();
+    assertThat(response.headers().firstValue(ACAM)).isEmpty();
+    assertThat(LocalHttp.requestIdHeader(response)).as("X-Request-Id").isNotBlank();
+  }
+
+  /** 토큰 없이 JSON 본문을 보내는 쓰기 요청. DELETE 와 POST .../test 는 본문이 없다. */
+  private static HttpRequest.Builder write(
+      HttpRequest.Builder builder, String method, String path) {
+    if (method.equals("DELETE") || path.endsWith("/test")) {
+      return builder.method(method, HttpRequest.BodyPublishers.noBody());
+    }
+    return builder
+        .header("Content-Type", "application/json")
+        .method(method, HttpRequest.BodyPublishers.ofString("{\"name\":\"cors-probe\"}"));
+  }
+
+  /** 브라우저가 preflight 없이 보내는 단순 POST (Content-Type: text/plain). */
+  private static HttpRequest.Builder textPlainPost(HttpRequest.Builder builder) {
+    return builder
+        .header("Content-Type", "text/plain")
+        .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"simple-post\"}"));
   }
 
   private static HttpResponse<String> preflight(
       LocalHttp http, String origin, String method, @Nullable String requestHeaders) {
+    return preflight(http, RUNTIME_PATH, origin, method, requestHeaders);
+  }
+
+  private static HttpResponse<String> preflight(
+      LocalHttp http, String path, String origin, String method, @Nullable String requestHeaders) {
     HttpRequest.Builder builder =
-        http.request(RUNTIME_PATH)
+        http.request(path)
             .header("Origin", origin)
             .header("Access-Control-Request-Method", method)
             .method("OPTIONS", HttpRequest.BodyPublishers.noBody());

@@ -10,7 +10,7 @@ import java.time.Duration;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 루프백(127.0.0.1)의 실제 포트로 HTTP GET 을 보낸다. HTTP/1.1 로 고정한다. */
+/** 루프백(127.0.0.1)의 실제 포트로 HTTP 요청(GET, 관리자 토큰을 붙인 GET/POST/PUT/DELETE)을 보낸다. HTTP/1.1 로 고정한다. */
 public final class IntegrationHttp {
 
   private static final HttpClient CLIENT =
@@ -55,6 +55,51 @@ public final class IntegrationHttp {
             .GET()
             .build();
     return CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * Authorization: Bearer 와 Content-Type: application/json 을 붙인 POST (P1-09 AC14). body 는 JSON 글이다.
+   */
+  public static HttpResponse<String> adminPost(int port, String path, String body)
+      throws IOException, InterruptedException {
+    return CLIENT.send(
+        jsonRequest(port, path).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * Authorization: Bearer 와 Content-Type: application/json 을 붙인 PUT (P1-09 AC14). body 는 JSON 글이다.
+   */
+  public static HttpResponse<String> adminPut(int port, String path, String body)
+      throws IOException, InterruptedException {
+    return CLIENT.send(
+        jsonRequest(port, path).PUT(HttpRequest.BodyPublishers.ofString(body)).build(),
+        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+  }
+
+  /** Authorization: Bearer 를 붙인 DELETE (P1-09 AC14). */
+  public static HttpResponse<String> adminDelete(int port, String path)
+      throws IOException, InterruptedException {
+    HttpRequest request =
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .timeout(Duration.ofSeconds(10))
+            .header("Authorization", "Bearer " + ADMIN_TOKEN)
+            .DELETE()
+            .build();
+    return CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+  }
+
+  /** JSON 을 보내는 관리자 요청의 공통 부분. 접속 시험(POST {id}/test)이 기다릴 수 있도록 제한 시간은 30 초다. */
+  private static HttpRequest.Builder jsonRequest(int port, String path) {
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+        .timeout(Duration.ofSeconds(30))
+        .header("Authorization", "Bearer " + ADMIN_TOKEN)
+        .header("Content-Type", "application/json");
+  }
+
+  /** JSON 글로 바꾼다 (요청 본문). */
+  public static String toJson(Object value) {
+    return JSON.writeValueAsString(value);
   }
 
   /** GET 응답. 연결이 거부되면 IOException 을 그대로 던진다(기동 대기 루프가 쓴다). */

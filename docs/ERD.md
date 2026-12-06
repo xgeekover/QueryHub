@@ -1,6 +1,6 @@
 # QueryHub 메타데이터 ERD
 
-Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting`(V1)과 P1-08b(커밋 전)의 `database_connection`·`database_connection_option`(V2)이다. 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
+Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting`(V1)과 P1-08b(1b04434 (2026-12-06))의 `database_connection`·`database_connection_option`(V2)이다. P1-09(커밋 전)의 관리 API 연결 리소스가 이 두 테이블을 읽고 쓴다([API_SPECIFICATION.md](API_SPECIFICATION.md) 「연결 리소스」). 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
 
 ## 저장소 파일 배치 (구현됨, P1-06)
 
@@ -50,7 +50,7 @@ CREATE TABLE app_setting (
 - 시드 행은 넣지 않는다. 설정 키의 의미는 그 기능을 구현하는 Phase 가 정한다(설계 §4: API 서비스 스위치, 기본 제한값, 이력 보존 기간 — 계획).
 - 남은 문제: `setting_value` 에 저장소 계약의 길이 한도가 없다. SQLite 는 TEXT 를 자르지 않는다(P0-B 의 MariaDB TEXT 65,535 바이트 잘림은 없어졌다). 한도는 처음 값을 쓰는 기능이 정한다([BACKLOG.md](BACKLOG.md) P0B-R3).
 
-### database_connection, database_connection_option (구현됨, P1-08b (커밋 전))
+### database_connection, database_connection_option (구현됨, P1-08b, 1b04434 (2026-12-06))
 
 원본: `runtime/adapter-metadata/src/main/resources/db/migration/V2__create_database_connection.sql`. 저장소: `runtime/adapter-metadata/src/main/java/com/queryhub/adapter/metadata/connection/JdbcConnectionRepository.java` (포트 `ConnectionRepository`). 결정은 [ADR-028](ADR/ADR-028-connection-storage.md).
 
@@ -136,7 +136,7 @@ audit_log, app_setting (독립)
 
 | 엔티티 (테이블) | 명세 필드 | 설계 변경 | 목표 |
 |---|---|---|---|
-| DatabaseConnection (`database_connection`) | id, connectionName, databaseType, host, port, databaseName, username, encryptedPassword, jdbcUrl, connectionProperties, connectionTimeout, enabled, createdAt, updatedAt | `maxPoolSize`, `queryTimeoutSeconds` 추가. `connectionName` 유니크. 비밀번호는 AES-256-GCM([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 구현됨 (P1-08b (커밋 전), 위 「database_connection」). `connectionProperties` 는 `database_connection_option` 이고 `queryTimeoutSeconds` 는 아직 없다(Phase 2). P1-07 은 저장 없이 설정 형식(`ConnectionSettings`)과 연결 시험·풀만 만들었다. 사용자가 주는 원시 `jdbcUrl` 은 받지 않는다(P107-1, [ADR-027](ADR/ADR-027-database-provider.md)) |
+| DatabaseConnection (`database_connection`) | id, connectionName, databaseType, host, port, databaseName, username, encryptedPassword, jdbcUrl, connectionProperties, connectionTimeout, enabled, createdAt, updatedAt | `maxPoolSize`, `queryTimeoutSeconds` 추가. `connectionName` 유니크. 비밀번호는 AES-256-GCM([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 구현됨 (P1-08b, 1b04434 (2026-12-06), 위 「database_connection」. 관리 API 는 P1-09 (커밋 전), [ADR-029](ADR/ADR-029-connection-admin-api.md)). `connectionProperties` 는 `database_connection_option` 이고 `queryTimeoutSeconds` 는 아직 없다(Phase 2). P1-07 은 저장 없이 설정 형식(`ConnectionSettings`)과 연결 시험·풀만 만들었다. 사용자가 주는 원시 `jdbcUrl` 은 받지 않는다(사람의 결정 Q3, P107-1 완료, [ADR-027](ADR/ADR-027-database-provider.md), [ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 8) |
 | SqlDefinition (`sql_definition`) | id, sqlCode, sqlName, description, databaseConnectionId, sqlContent, queryType, version, enabled, createdAt, updatedAt | `sqlCode` 유니크 | 계획 (Phase 2) |
 | SqlParameter (`sql_parameter`) | id, sqlDefinitionId, parameterName, dataType, required, defaultValue, description, validationRule, displayOrder. 타입: STRING, INTEGER, LONG, DECIMAL, BOOLEAN, DATE, TIME, DATETIME, TIMESTAMP | `multiple` 추가 (컬렉션 여부, IN 절) | 계획 (Phase 2) |
 | ApiDefinition (`api_definition`) | id, apiCode, apiName, description, endpointPath, httpMethod, sqlDefinitionId, responseType, authenticationType, cacheEnabled, cacheTtlSeconds, maxRows, timeoutSeconds, enabled, version, createdAt, updatedAt | 유니크 `(httpMethod, endpointPath)`, `apiCode` | 계획 (Phase 3) |

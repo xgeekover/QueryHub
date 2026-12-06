@@ -43,6 +43,7 @@
 - 행동 변화: 방화벽의 400(모든 경로의 `;`, `//`, `/./` 등), 관리 체인 경로의 퍼센트 인코딩 400, `/actuator` 탐색과 health 하위 경로 제공 중단, 거부된 CORS 요청은 여전히 Spring 의 403 본문. [API_SPECIFICATION.md](../API_SPECIFICATION.md)와 [SECURITY.md](../SECURITY.md)에 있다.
 - 기동 거부 조건이 늘었다(2회차): allow-remote 가 false 일 때의 `server.tomcat.remoteip.*` 와 파이프라인 valve, 두 프로파일의 actuator 기본 경로·관리 포트·서블릿 경로. 3회차: 두 프로파일의 `spring.security.filter.dispatcher-types`, `management.endpoints.web.path-mapping.*`, health 추가 경로, 접근 로그 패턴의 `Authorization`, `spring.mvc.log-request-details=true`, 필터 매핑, 내장 TLS, 자기 점검 실패(포트를 연 뒤 멈춘다). 4회차: 내장 TLS 거부를 포트를 열기 전(속성 검사)으로 옮겼고, 보안 필터가 DelegatingFilterProxy 인지 보며, 자기 점검 실패는 이유를 먼저 로그에 남기고 정해진 시간 안에 끝난다. [DEPLOYMENT.md](../DEPLOYMENT.md)의 「기동 거부 설정」에 있다.
 - 시험: runtime 단위·웹 시험(실제 포트와 원시 소켓), 통합 시험(토큰 없는 JAR 은 0 이 아닌 코드로 끝나고 포트를 열지 않는다), cargo test, vitest. 수는 [TEST_PLAN.md](../TEST_PLAN.md)에 있다.
+- 남는 위험 (P1-09 에서 확인): tomcat-embed-core 11.0.27 의 `org.apache.coyote.http11.Http11InputBuffer` 는 `org.apache.coyote` 를 TRACE 로 켜면 받은 원시 요청을 `Received [...]` 로 적고, 그 안에 `Authorization: Bearer <관리자 토큰>` 이 그대로 있다(줄의 수준 표시는 DEBUG). 기동 검사는 이 로거 수준을 막지 않으므로 실제 토큰이 오가는 곳에서는 켜지 않는다([BACKLOG.md](../BACKLOG.md) P109-1, [ADR-029](ADR-029-connection-admin-api.md) 「결과」, [SECURITY.md](../SECURITY.md)).
 
 ## 근거
 
