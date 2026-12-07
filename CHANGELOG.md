@@ -8,9 +8,26 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 
 ### Phase 1 (진행 중)
 
-남은 문제: [docs/BACKLOG.md](docs/BACKLOG.md). P1-01 과 P1-02 는 Phase 1 의 범위(DB 연결, Provider, 관리자 토큰)가 아니라 P0-D 리뷰와 P1-01 리뷰의 후속이다. P1-03 이 Phase 1 범위의 첫 태스크(관리자 토큰), P1-04 가 둘째(마스터 키와 비밀번호 암호)다. P1-05 는 사용자 요청에 따라 Java 기준선을 17 로 맞춘 태스크다. P1-06 은 사용자 결정에 따라 Metadata 저장소를 내장 SQLite 로 바꾼 태스크다. P1-07 은 업무 DB Provider 의 첫 태스크(MariaDB, PostgreSQL)이고 P1-06 리뷰 후속을 함께 했다. P1-07a 는 Windows CI 의 selftest i6 실패(CI-1)만 고친 작은 태스크다. P1-07b 는 그다음 Windows CI 실패(selftest d11)와 Linux CI 에서 한 번 실패한 desktop 감독 시험을 고친 작은 태스크다. P1-08 은 둘로 나눴다(2026-11-24): P1-08a 는 P1-07 리뷰 후속(R1–R7)이고, 다음은 P1-08b 저장소 V2(`database_connection`, 암호화한 비밀번호), P1-09 관리 API 와 CORS, P1-10 Oracle, P1-11 MSSQL, P1-12 Phase 1 마무리다. P1-07c 는 P1-08a 다음에 Windows CI 의 그다음 실패(`cargo-test-check.sh` 가 Windows 형식 `unittests src\lib.rs` 를 lib 블록으로 보지 못함)를 고치고 P1-08a 리뷰 후속을 문서와 Javadoc 에 반영한 작은 태스크다. P1-08b 는 P1-08 의 B 부분(연결 저장)이다. P1-09 는 관리 API 의 연결 리소스와 CORS 쓰기 메서드다. P1-10 은 Oracle Provider 이고 P1-09 리뷰 2회차의 후속(C2-R1, C2-R2)을 함께 했다. 릴리스는 Phase 8 로 미뤘다(2026-11-23).
+남은 문제: [docs/BACKLOG.md](docs/BACKLOG.md). P1-01 과 P1-02 는 Phase 1 의 범위(DB 연결, Provider, 관리자 토큰)가 아니라 P0-D 리뷰와 P1-01 리뷰의 후속이다. P1-03 이 Phase 1 범위의 첫 태스크(관리자 토큰), P1-04 가 둘째(마스터 키와 비밀번호 암호)다. P1-05 는 사용자 요청에 따라 Java 기준선을 17 로 맞춘 태스크다. P1-06 은 사용자 결정에 따라 Metadata 저장소를 내장 SQLite 로 바꾼 태스크다. P1-07 은 업무 DB Provider 의 첫 태스크(MariaDB, PostgreSQL)이고 P1-06 리뷰 후속을 함께 했다. P1-07a 는 Windows CI 의 selftest i6 실패(CI-1)만 고친 작은 태스크다. P1-07b 는 그다음 Windows CI 실패(selftest d11)와 Linux CI 에서 한 번 실패한 desktop 감독 시험을 고친 작은 태스크다. P1-08 은 둘로 나눴다(2026-11-24): P1-08a 는 P1-07 리뷰 후속(R1–R7)이고, 다음은 P1-08b 저장소 V2(`database_connection`, 암호화한 비밀번호), P1-09 관리 API 와 CORS, P1-10 Oracle, P1-11 MSSQL, P1-12 Phase 1 마무리다. P1-07c 는 P1-08a 다음에 Windows CI 의 그다음 실패(`cargo-test-check.sh` 가 Windows 형식 `unittests src\lib.rs` 를 lib 블록으로 보지 못함)를 고치고 P1-08a 리뷰 후속을 문서와 Javadoc 에 반영한 작은 태스크다. P1-08b 는 P1-08 의 B 부분(연결 저장)이다. P1-09 는 관리 API 의 연결 리소스와 CORS 쓰기 메서드다. P1-10 은 Oracle Provider 이고 P1-09 리뷰 2회차의 후속(C2-R1, C2-R2)을 함께 했다. P1-10a 는 P1-10 코드의 CI 실행에서 Oracle 통합 시험이 이미지를 받지 못한 것(CI-1)만 고친 작은 태스크다. 릴리스는 Phase 8 로 미뤘다(2026-11-23).
 
-#### P1-10 Oracle Provider 와 P1-09 리뷰 후속 C2-R1·C2-R2 (커밋 전)
+#### P1-10a Oracle 통합 시험의 이미지를 CI 에서만 받기 (커밋 전)
+
+태스크 T-20261207-183558-5f50. P1-10(a2b6c39 (2026-12-07), 공개 저장소의 164904e) 코드의 CI 실행 47789847400(2026-12-07 UTC)에서 `gates (ubuntu-24.04)` 작업이 `integration.sh` 에서 실패했다: `OracleProviderIntegrationTest > initializationError`, `ContainerLaunchException: Container startup failed for image gvenzl/oracle-free:23-slim`, 원인 `NotFoundException: Status 404: {"message":"No such image: gvenzl/oracle-free:23-slim"}`. P1-10 의 시험은 끌어오기 정책을 언제나 「받지 않음」(`withImagePullPolicy(image -> false)`)으로 두어 CI 러너도 이미지를 받지 않았다. P1-10 의 사람의 결정 Q1 의 선택지 글(「CI runners pull it themselves (약 715MB)」, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-6)대로 CI 에서는 받고, 이 머신에서 받지 않는 규칙은 그대로다.
+
+##### 수정
+
+- 통합 시험 도우미 `ImagePolicies`(새, `com.queryhub.app.it.support`): `pullOnlyOnCi()` 는 환경 변수 `CI` 가 정확히 `true`(GitHub Actions 가 모든 단계에 둔다)일 때만 Testcontainers 의 기본 정책(`PullPolicy.defaultPolicy()`, 로컬에 없는 이미지만 받는다)이고, 그 밖에는(없음, 빈 값, `TRUE`, `1` 같은 것) 받지 않는 정책이다. 로컬에서는 이미지가 없으면 내려받지 않고 시험이 실패한다. 환경은 인자로도 받는다. `OracleProviderIntegrationTest` 가 이것을 쓴다. MariaDB·PostgreSQL 시험은 바꾸지 않았다(Testcontainers 의 기본 정책 그대로라 로컬에 없는 이미지면 로컬에서도 받는다).
+- 시험: `ImagePoliciesTest`(새, 통합 시험 소스 세트, 10 건). 환경을 주입해 실제 환경 변수를 읽지 않는다. `CI` 가 없을 때와 `true` 가 아닌 값 일곱(빈 값, `false`, `TRUE`, `True`, `1`, 앞 공백 ` true`, 뒤 공백 `true `)은 받지 않는 정책(없는 이미지에도 false)이고, `CI=true` 는 Testcontainers 의 기본 정책 그 객체이며, 읽는 환경 변수는 `CI` 하나다. 도우미가 언제나 기본 정책을 돌려주게 바꾼 임시 사본에서는 8 건, 언제나 받지 않는 정책을 돌려주게 바꾼 사본에서는 1 건(`ciTrueUsesTheTestcontainersDefaultPolicy`)이 실패했고 되돌린 파일은 SHA-256 이 같다.
+
+##### 변경
+
+- 문서: P1-10 의 커밋 표시 50 개(13 파일 47 줄)를 a2b6c39 (2026-12-07) 로 바꿨다. BACKLOG 의 출처 목록에 이 태스크를 더했다. CI 실행 47789847400 의 결과를 [docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「CI」, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1, ADR-030 에 적었다: `gates (ubuntu-24.04)` 의 selftest `--no-skip`, build, test(runtime 단위 2069, vitest 44, cargo test 79, cargo-test-check `lib=79` OK), lint 는 `GATE PASS`, integration 은 junit-check `tests=61 executed=61 skipped=0 failures=1` 로 `GATE FAIL`(실패는 위의 `initializationError` 하나), `desktop (macos-15)` 와 `desktop (windows-2025)` 의 desktop-only build·test·lint 는 성공. 이미지 규칙(로컬은 받지 않고 없으면 실패, CI 는 매 실행 약 715MB 를 받음)은 [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) 「시험한 이미지와 메모리」, TEST_PLAN 「CI」, ADR-030 결정 10 에 있다.
+
+- 남은 것: 이 수정의 CI 실행(push 뒤). CI 에서 받는 Oracle 이미지는 그때 `23-slim` 태그가 가리키는 이미지다(P110-6). 이미지를 받는 시간도 통합 시험 태스크의 제한 시간(10 분)에 들어간다(CI 에서 아직 재지 않았다). `runtime/app/build.gradle` 의 주석 「로컬 이미지 gvenzl/oracle-free:23-slim (내려받지 않는다)」은 빌드 파일이라 이 태스크에서 바꾸지 않았다.
+
+테스트(macOS arm64 로컬, 개발 중 대상 실행, `--offline`, 환경 변수 `CI` 를 지운 `env -u CI`): `:app:integrationTest --tests '*ImagePoliciesTest*'` 10 건 exit 0, `:app:integrationTest --tests '*OracleProviderIntegrationTest*'` 16 건 exit 0(실패·건너뜀 0, 클래스 46.6 초). 이미지 `gvenzl/oracle-free:23-slim` 의 ID 는 실행 앞뒤로 `sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844` 로 같았다(받지 않았다). 이 태스크의 게이트 실행 수는 Queen 의 게이트가 센다.
+
+#### P1-10 Oracle Provider 와 P1-09 리뷰 후속 C2-R1·C2-R2 — a2b6c39 (2026-12-07)
 
 태스크 T-20261207-090631-62a8. 사람의 결정(2026-12-07) Q1–Q4([docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-6, 네 가지 모두 권장 선택지)에 따랐다. 결정은 [ADR-030](docs/ADR/ADR-030-oracle-provider.md)(제안, 새)이고 ADR-027 을 고쳤다. 드라이버의 사실은 코드보다 먼저 내려받은 JAR 의 바이트코드(javap), 닫힌 루프백 포트의 실제 드라이버, 로컬 이미지의 통합 시험으로 확인했다.
 
@@ -40,7 +57,7 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 - 풀의 readOnly 는 Oracle 에서 쓰기를 막지 않는다(통합 시험에서 INSERT 가 받아들여졌다). P1-12 가 모든 Oracle 조회를 autoCommit 을 끈 `SET TRANSACTION READ ONLY` 안에서 돌리기 전까지 서버 쪽 방어는 읽기 전용 계정뿐이다(Q3, P110-1).
 - 남는 위험: 평문 TCP(sslMode 없음·disable)에서 중간자가 O3LOGON 으로 낮춰 약하게 암호화된 비밀번호를 받을 수 있고 이것을 막는 드라이버 속성은 없다(P110-7). 시험 이미지에 sslMode 없이 접속한 세션은 암호화되지 않았다.
 
-- 남은 것: P1-12 의 Oracle 읽기 전용 트랜잭션(P110-1), orai18n(P110-2), 실제 TCPS 서버와 TLS 실패 코드(P110-3), 큰따옴표 사용자 이름(P110-4), ORA-28000·28001·1045 의 종류(P110-5), `23-slim` 태그(P110-6), O3LOGON 낮추기(P110-7), 인증 거부의 분류(P109-2), 이 코드의 CI 실행.
+- 남은 것: P1-12 의 Oracle 읽기 전용 트랜잭션(P110-1), orai18n(P110-2), 실제 TCPS 서버와 TLS 실패 코드(P110-3), 큰따옴표 사용자 이름(P110-4), ORA-28000·28001·1045 의 종류(P110-5), `23-slim` 태그(P110-6), O3LOGON 낮추기(P110-7), 인증 거부의 분류(P109-2), 이 코드의 CI 실행(실행 47789847400 에서 Oracle 통합 시험만 이미지가 없어 실패했다, 위 P1-10a).
 
 테스트(macOS arm64 로컬, 개발 run E2 가 2026-12-07 마지막 트리에 돌린 게이트 스크립트 네 개, 모두 exit 0): runtime 단위 2069(P1-09 의 1913 에서 +156, 건너뜀 0), 통합 76(60 에서 +16: 새 Oracle 컨테이너 클래스 `OracleProviderIntegrationTest`), vitest 44, cargo test 79, `selftest.sh` 283 시나리오(P1-09 와 같다). 개발 중에 센 클래스별 수: `OracleJdbcProviderTest` 132, `OracleProviderIntegrationTest` 16, `MariaDbAuthenticationWireTest` 12(8 에서 +4, provider-mariadb 64 → 68), `BootJarClassVersionIntegrationTest` 2. 모듈 수와 새 시험은 [docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「테스트 수」에 있다.
 

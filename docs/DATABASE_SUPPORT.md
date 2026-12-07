@@ -3,7 +3,7 @@
 두 종류의 DB 를 다룬다. 둘은 서로 다른 것이다.
 
 - **Metadata 저장소**는 QueryHub 자신의 설정과 정의를 두는 내부 저장소다. P1-06 부터 두 모드 모두 **내장 SQLite** 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md)). 사용자가 따로 설치하거나 접속할 DB 가 없다. P1-05 까지는 외부 MariaDB 였다([ADR-009](ADR/ADR-009-mariadb-metadata-db.md), 대체됨).
-- **업무 DB** 는 API 가 조회하는 DW·운영 DB 다(MSSQL, Oracle, MariaDB, PostgreSQL). DB Provider 로 붙인다. P1-07 부터 MariaDB·PostgreSQL Provider 의 연결 시험과 읽기 전용 풀이 구현됐다([ADR-027](ADR/ADR-027-database-provider.md)). P1-10 (커밋 전)이 Oracle Provider 를 더했다([ADR-030](ADR/ADR-030-oracle-provider.md)). SQL Server 는 P1-11 이다. **MariaDB 는 업무 DB 로서 지원한다.** metadata 저장소 선택지로만 남기지 않았다(사용자 결정 2026-11-23 「3. 권장하는 반식으로 진행」).
+- **업무 DB** 는 API 가 조회하는 DW·운영 DB 다(MSSQL, Oracle, MariaDB, PostgreSQL). DB Provider 로 붙인다. P1-07 부터 MariaDB·PostgreSQL Provider 의 연결 시험과 읽기 전용 풀이 구현됐다([ADR-027](ADR/ADR-027-database-provider.md)). P1-10 (a2b6c39 (2026-12-07))이 Oracle Provider 를 더했다([ADR-030](ADR/ADR-030-oracle-provider.md)). SQL Server 는 P1-11 이다. **MariaDB 는 업무 DB 로서 지원한다.** metadata 저장소 선택지로만 남기지 않았다(사용자 결정 2026-11-23 「3. 권장하는 반식으로 진행」).
 
 테이블은 [ERD.md](ERD.md), 데이터 디렉터리·설정·백업은 [DEPLOYMENT.md](DEPLOYMENT.md), 파일 규칙의 보안 측면은 [SECURITY.md](SECURITY.md)에 있다.
 
@@ -78,9 +78,9 @@ sqlite-jdbc 는 SQLite C 라이브러리를 JAR 안에 OS·아키텍처별로 �
 - 이 표에 없는 OS·아키텍처에서는 런타임이 기동하지 않는다(위 메시지). 사용자의 세 플랫폼(macOS, Linux, Windows) 가운데 Windows 에서는 실행해 보지 않았다(CI 의 Windows 작업에는 Java 단계가 없다). Linux 는 CI 의 시험만 돌았다.
 - Windows 에서는 불러온 DLL 이 열려 있는 동안 그 파일과 디렉터리를 지울 수 없다(미검증).
 
-## 업무 DB (P1-07: MariaDB·PostgreSQL 구현됨, P1-10 (커밋 전): Oracle 구현됨, SQL Server 계획)
+## 업무 DB (P1-07: MariaDB·PostgreSQL 구현됨, P1-10 (a2b6c39 (2026-12-07)): Oracle 구현됨, SQL Server 계획)
 
-결정은 [ADR-027](ADR/ADR-027-database-provider.md)(제안)이다. P1-07 은 연결 시험과 연결마다 읽기 전용 풀까지다. P1-08a 는 P1-07 리뷰 후속(옵션 값의 허용 목록, pgjdbc 의 클라이언트 인증서, 통합 시험의 Ryuk)이다. 연결 정보 저장(`database_connection`, 암호화한 비밀번호)은 P1-08b, 관리 API 는 P1-09, Oracle 은 P1-10 (커밋 전, [ADR-030](ADR/ADR-030-oracle-provider.md)), SQL Server 는 P1-11, SELECT·타입 변환·네 DB 의 쓰기 거부·쓰기 권한 경고는 P1-12 다.
+결정은 [ADR-027](ADR/ADR-027-database-provider.md)(제안)이다. P1-07 은 연결 시험과 연결마다 읽기 전용 풀까지다. P1-08a 는 P1-07 리뷰 후속(옵션 값의 허용 목록, pgjdbc 의 클라이언트 인증서, 통합 시험의 Ryuk)이다. 연결 정보 저장(`database_connection`, 암호화한 비밀번호)은 P1-08b, 관리 API 는 P1-09, Oracle 은 P1-10 (a2b6c39 (2026-12-07), [ADR-030](ADR/ADR-030-oracle-provider.md)), SQL Server 는 P1-11, SELECT·타입 변환·네 DB 의 쓰기 거부·쓰기 권한 경고는 P1-12 다.
 
 ### 드라이버 (P1-07, P1-10 에서 해석한 JAR)
 
@@ -90,21 +90,21 @@ sqlite-jdbc 는 SQLite C 라이브러리를 JAR 안에 OS·아키텍처별로 �
 | pgjdbc `org.postgresql:postgresql` | 42.7.14 (Boot BOM 관리) | 1,221,004 | BSD-2-Clause | 매니페스트 `Bundle-License`, JAR 안의 `META-INF/LICENSE`(PostgreSQL Global Development Group) |
 | pgjdbc 의 의존성 `org.checkerframework:checker-qual` | 3.55.1 | 241,885 | MIT | POM |
 | pgjdbc JAR 안에 셰이드된 `com.ongres.scram` 의 scram-client·scram-common 3.2, `com.ongres.stringprep` 의 saslprep·stringprep 2.2 | pgjdbc JAR 안 | (pgjdbc 에 포함) | 네 파일 모두 BSD 2-조항 문구(Copyright OnGres, Inc. 2017 은 scram, 2019 는 stringprep) | JAR 안의 `META-INF/licenses/<그룹>/<이름>-<버전>/META-INF/LICENSE`. 캐시의 JAR 을 읽기만 해서 확인했다(P1-07) |
-| Oracle JDBC thin `com.oracle.database.jdbc:ojdbc17` (P1-10 (커밋 전)) | 23.26.3.0.0 (Boot BOM 관리, 카탈로그 항목에 버전 없음) | 7,781,120 | Oracle Free Use Terms and Conditions (FUTC). 오픈 소스 라이선스가 아니다 | POM 의 `<licenses>`(https://www.oracle.com/downloads/licenses/oracle-free-license.html), JAR 안의 `META-INF/license.txt` |
+| Oracle JDBC thin `com.oracle.database.jdbc:ojdbc17` (P1-10 (a2b6c39 (2026-12-07))) | 23.26.3.0.0 (Boot BOM 관리, 카탈로그 항목에 버전 없음) | 7,781,120 | Oracle Free Use Terms and Conditions (FUTC). 오픈 소스 라이선스가 아니다 | POM 의 `<licenses>`(https://www.oracle.com/downloads/licenses/oracle-free-license.html), JAR 안의 `META-INF/license.txt` |
 
 - SHA-256: `mariadb-java-client-3.5.11.jar` 42604178b9e57ec08ee0035079961516f086e455d0141f0b22c6eff29fb2fff4, `postgresql-42.7.14.jar` 73914527305a40cce504b0d3d90b23caf565136912d607ae8ae7c5895512332c, `checker-qual-3.55.1.jar` 857658c8bdcbff794949a8d9922f88d63ee3751c203c7cd7d21ea97f9e745288, `ojdbc17-23.26.3.0.0.jar` 17ad1c2d5242432cc4db9e2a7f67762bc8a4086cbcb3cd81f6ffaa2a510c41d8(P1-10), `testcontainers-oracle-free-2.0.5.jar` 5f26ce776446f48427fedd27b5d6357da0de3450f67295fa89872ef1c9ed1fea(P1-10).
 - 내려받기: 사람의 결정(2026-11-23)에 따라 PostgreSQL 드라이버와 Testcontainers PostgreSQL 모듈만 받았다(repo.maven.apache.org): `postgresql-42.7.14` 의 JAR·POM, `checker-qual-3.55.1` 의 JAR·`.module`·POM, `testcontainers-postgresql-2.0.5` 의 JAR(14,864 바이트)·POM. Connector/J 3.5.11, HikariCP 7.0.2, 나머지 Testcontainers 2.0.5 모듈은 이미 Gradle 캐시에 있었다. Gradle 의존성 검증은 없다(CI-2, P1-12).
-- 내려받기 (P1-10 (커밋 전)): 사람의 결정(2026-12-07) Q1 「ojdbc17 + Testcontainers 모듈 (권장)」([REQUIREMENTS.md](REQUIREMENTS.md) AR-6)에 따라 두 아티팩트만 받았다. Gradle 캐시에 새로 생긴 파일은 정확히 아래 넷이다(앞뒤 목록 비교). 출처는 네 파일 모두 Maven Central(repo.maven.apache.org, `runtime/settings.gradle` 의 유일한 저장소)이고, 네 파일의 SHA-1 은 Maven Central 의 `.sha1` 과 같다. 라이선스는 각 POM 의 `<licenses>` 이고 POM 파일도 그 아티팩트의 라이선스를 따른다. 이미지는 받지 않았다(`docker pull` 없음, 아래 「시험한 이미지와 메모리」).
+- 내려받기 (P1-10 (a2b6c39 (2026-12-07))): 사람의 결정(2026-12-07) Q1 「ojdbc17 + Testcontainers 모듈 (권장)」([REQUIREMENTS.md](REQUIREMENTS.md) AR-6)에 따라 두 아티팩트만 받았다. Gradle 캐시에 새로 생긴 파일은 정확히 아래 넷이다(앞뒤 목록 비교). 출처는 네 파일 모두 Maven Central(repo.maven.apache.org, `runtime/settings.gradle` 의 유일한 저장소)이고, 네 파일의 SHA-1 은 Maven Central 의 `.sha1` 과 같다. 라이선스는 각 POM 의 `<licenses>` 이고 POM 파일도 그 아티팩트의 라이선스를 따른다. 이미지는 받지 않았다(`docker pull` 없음, 아래 「시험한 이미지와 메모리」).
   - `ojdbc17-23.26.3.0.0.jar`: 7,781,120 바이트, SHA-256 17ad1c2d5242432cc4db9e2a7f67762bc8a4086cbcb3cd81f6ffaa2a510c41d8, 라이선스 Oracle FUTC, 출처 Maven Central.
   - `ojdbc17-23.26.3.0.0.pom`: 1,463 바이트, SHA-256 26e41e2c41a8aee5a6c44aad515a02a8b751a7012adf7310b36de2873219e86e, 라이선스 Oracle FUTC, 출처 Maven Central. 부모와 의존성이 없다.
   - `testcontainers-oracle-free-2.0.5.jar`: 8,177 바이트, SHA-256 5f26ce776446f48427fedd27b5d6357da0de3450f67295fa89872ef1c9ed1fea, 라이선스 MIT, 출처 Maven Central.
   - `testcontainers-oracle-free-2.0.5.pom`: 1,559 바이트, SHA-256 6676d6f07c565adf1ecb204a16ee46f3c83ef6d67df4117bacaa4d1d4f78fc5c, 라이선스 MIT, 출처 Maven Central. `testcontainers-jdbc` 2.0.5 에 의존하고 그 그래프는 이미 캐시에 있었다.
-- 클래스패스: `:app` 의 `runtimeClasspath` 는 68 에서 71 모듈(두 드라이버와 checker-qual), `integrationTestRuntimeClasspath` 는 103 에서 122 모듈이다. 실행 JAR 의 `BOOT-INF/lib` 에 두 드라이버 JAR 이 들어가고 `BootJarClassVersionIntegrationTest` 가 확인한다. P1-10 (커밋 전): `runtimeClasspath` 는 71 에서 72 모듈(ojdbc17), `integrationTestRuntimeClasspath` 는 122 에서 124 모듈(ojdbc17, testcontainers-oracle-free)이다(caf7a72 와 P1-10 트리에서 `:app:dependencies --offline` 의 외부 모듈을 셌다). 실행 JAR 에는 `ojdbc17-23.26.3.0.0.jar` 와 `provider-oracle` 모듈 JAR 이 들어가고 같은 시험이 확인한다. ojdbc17 의 클래스 2,835 개는 모두 major 61 이하이고 `META-INF/versions/` 가 없다. 매니페스트의 `Class-Path: oraclepki.jar` 는 받지 않은 JAR 이라 어느 클래스패스에도 없다(JVM 은 없는 항목을 무시하고, 실행 JAR 은 중첩 JAR 의 `Class-Path` 를 보지 않는다). `orai18n.jar` 도 없다(P110-2).
+- 클래스패스: `:app` 의 `runtimeClasspath` 는 68 에서 71 모듈(두 드라이버와 checker-qual), `integrationTestRuntimeClasspath` 는 103 에서 122 모듈이다. 실행 JAR 의 `BOOT-INF/lib` 에 두 드라이버 JAR 이 들어가고 `BootJarClassVersionIntegrationTest` 가 확인한다. P1-10 (a2b6c39 (2026-12-07)): `runtimeClasspath` 는 71 에서 72 모듈(ojdbc17), `integrationTestRuntimeClasspath` 는 122 에서 124 모듈(ojdbc17, testcontainers-oracle-free)이다(caf7a72 와 P1-10 트리에서 `:app:dependencies --offline` 의 외부 모듈을 셌다). 실행 JAR 에는 `ojdbc17-23.26.3.0.0.jar` 와 `provider-oracle` 모듈 JAR 이 들어가고 같은 시험이 확인한다. ojdbc17 의 클래스 2,835 개는 모두 major 61 이하이고 `META-INF/versions/` 가 없다. 매니페스트의 `Class-Path: oraclepki.jar` 는 받지 않은 JAR 이라 어느 클래스패스에도 없다(JVM 은 없는 항목을 무시하고, 실행 JAR 은 중첩 JAR 의 `Class-Path` 를 보지 않는다). `orai18n.jar` 도 없다(P110-2).
 - 설치본의 라이선스 고지(LGPL 드라이버, Oracle FUTC, BSD·MIT 고지 파일)는 Phase 8 에서 정한다.
 
-### 연결 동작 (구현됨, P1-07, P1-08a, Oracle 은 P1-10 (커밋 전))
+### 연결 동작 (구현됨, P1-07, P1-08a, Oracle 은 P1-10 (a2b6c39 (2026-12-07)))
 
-| | MariaDB | PostgreSQL | Oracle (P1-10 (커밋 전), [ADR-030](ADR/ADR-030-oracle-provider.md)) |
+| | MariaDB | PostgreSQL | Oracle (P1-10 (a2b6c39 (2026-12-07)), [ADR-030](ADR/ADR-030-oracle-provider.md)) |
 |---|---|---|---|
 | URL (필드로 만든다) | `jdbc:mariadb://<호스트>:<포트>/<DB>` | `jdbc:postgresql://<호스트>:<포트>/<DB>` | `databaseName` 은 서비스 이름이다. sslMode 없음·disable: `jdbc:oracle:thin:@//<호스트>:<포트>/<서비스>`, verify-ca·verify-full: `jdbc:oracle:thin:@tcps://<호스트>:<포트>/<서비스>`. SID·TNS 별칭은 만들지 않는다 |
 | 받는 옵션 | `sslMode` 하나. 값은 `disable`, `trust`, `verify-ca`, `verify-full` 가운데 하나(P1-08a, 아래 「옵션 값」) | `sslmode` 하나. 값은 `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full` 가운데 하나(P1-08a) | `sslMode` 하나. 값은 `disable`, `verify-ca`, `verify-full` 가운데 하나(P1-10 의 사람의 결정 Q2). 드라이버 속성이 아니라 Provider 가 URL 과 고정 속성을 고르는 데 쓰고 드라이버에 넘기지 않는다(`interpretedOptions()`) |
@@ -121,7 +121,7 @@ sqlite-jdbc 는 SQLite C 라이브러리를 JAR 안에 OS·아키텍처별로 �
 
 TLS 모드 옵션은 값도 허용 목록이다([ADR-027](ADR/ADR-027-database-provider.md) 결정 3). 이름과 값은 대소문자까지 정확히 같아야 한다. 목록 밖의 값은 연결하기 전에 `OPTION_REJECTED` 로 거부되고, 메시지는 옵션 이름만 말한다(「허용되지 않은 접속 옵션입니다: <옵션 이름>」, 값은 메시지·결과·로그에 없다). P1-07 까지는 값을 보지 않아, 틀린 값이 드라이버 안에서 실패해 `UNREACHABLE`(pgjdbc 의 08001)이나 `CONNECTION_FAILED`(Connector/J 의 `IllegalArgumentException`)라는 틀린 안내가 되었다.
 
-| | MariaDB `sslMode` (Connector/J 3.5.11) | PostgreSQL `sslmode` (pgjdbc 42.7.14) | Oracle `sslMode` (Provider 가 해석, P1-10 (커밋 전)) |
+| | MariaDB `sslMode` (Connector/J 3.5.11) | PostgreSQL `sslmode` (pgjdbc 42.7.14) | Oracle `sslMode` (Provider 가 해석, P1-10 (a2b6c39 (2026-12-07))) |
 |---|---|---|---|
 | 받는 값 | `disable`, `trust`, `verify-ca`, `verify-full` | `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full` | `disable`, `verify-ca`, `verify-full` |
 | 드라이버는 받지만 일부러 거부하는 모양 | `allow`, 별칭 `DISABLED`, `0`, `false`, `REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY`, `1`, `true`, 대소문자 변형(예: `Trust`, `Disable`) | 대소문자 변형(pgjdbc 는 대소문자를 무시한다. 예: `REQUIRE`, `Prefer`, `VERIFY-FULL`) | 해당 없음(드라이버 속성이 아니다). 대소문자 변형(예: `Disable`, `VERIFY-CA`, `Verify-Full`)은 거부한다 |
@@ -140,7 +140,7 @@ Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주�
 |---|---|---|---|
 | MariaDB `sslMode` | disable < trust < verify-ca < verify-full | disable | Connector/J 3.5.11 의 `Configuration.parse` 가 옵션 없이 `DISABLE`(단위 시험) |
 | PostgreSQL `sslmode` | disable < allow < prefer < require < verify-ca < verify-full | prefer | pgjdbc 42.7.14 의 `SslMode.of` 가 옵션 없이 `PREFER`, 드라이버의 모드 목록과 순서가 같다(단위 시험) |
-| Oracle `sslMode` (P1-10 (커밋 전)) | disable < verify-ca < verify-full | disable | P1-10 의 사람의 결정 Q2. 옵션이 없으면 URL 이 일반 TCP(`//`)다. 순서는 Provider 의 `TLS_MODE_ORDER` 하나에서 나온다(단위 시험 `allowedOptionsTlsModeOrderAndInterpretedOptionsArePinned`) |
+| Oracle `sslMode` (P1-10 (a2b6c39 (2026-12-07))) | disable < verify-ca < verify-full | disable | P1-10 의 사람의 결정 Q2. 옵션이 없으면 URL 이 일반 TCP(`//`)다. 순서는 Provider 의 `TLS_MODE_ORDER` 하나에서 나온다(단위 시험 `allowedOptionsTlsModeOrderAndInterpretedOptionsArePinned`) |
 
 - 옵션을 지우면 옵션이 없을 때의 값으로 옮긴 것으로 본다. 그래서 PostgreSQL 의 `require` 를 지우면 약해진 것이고(`prefer`), MariaDB 와 Oracle 의 `disable` 을 지우는 것은 같은 세기다.
 - 검증하지 않는 모드(verify-ca 아래)에서는 중간자가 서버인 척할 수 있다. P1-09 부터 그 모드에서는 드라이버가 평문 계열 인증을 거부한다(아래 「인증 방식의 제한」, [BACKLOG.md](BACKLOG.md) P108-5 완료). Oracle 의 disable 은 다르다: 평문 비밀번호 경로는 없지만 인증 방식을 좁히는 속성도 없다(아래 표의 Oracle 행).
@@ -153,7 +153,7 @@ Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주�
 |---|---|---|
 | PostgreSQL `requireAuth` (pgjdbc 42.7.14, 거부 목록) | 옵션 없음(=prefer), disable, allow, prefer, require: `!password,!gss,!sspi` | `!gss,!sspi` |
 | MariaDB `restrictedAuth` (Connector/J 3.5.11, 허용 목록) | 옵션 없음(=disable), disable, trust: `mysql_native_password,client_ed25519,parsec` | 위 셋과 `caching_sha2_password,mysql_clear_password,dialog` |
-| Oracle (ojdbc17 23.26.3.0.0, P1-10 (커밋 전)). 인증 방식의 목록은 없다 | 옵션 없음(=disable), disable: 인증 방식을 좁히는 속성이 없다. `allowedLogonVersion=12` 와 사용자 이름 규칙만 강제한다. 서버를 인증하지 않으므로 중간자가 O3LOGON 으로 낮출 수 있다(아래) | verify-ca, verify-full: 같은 강제. 서버 인증서를 확인하므로 중간자가 끼어들지 못한다(실제 TCPS 서버로는 시험하지 않았다, P110-3) |
+| Oracle (ojdbc17 23.26.3.0.0, P1-10 (a2b6c39 (2026-12-07))). 인증 방식의 목록은 없다 | 옵션 없음(=disable), disable: 인증 방식을 좁히는 속성이 없다. `allowedLogonVersion=12` 와 사용자 이름 규칙만 강제한다. 서버를 인증하지 않으므로 중간자가 O3LOGON 으로 낮출 수 있다(아래) | verify-ca, verify-full: 같은 강제. 서버 인증서를 확인하므로 중간자가 끼어들지 못한다(실제 TCPS 서버로는 시험하지 않았다, P110-3) |
 
 - 검증하지 않는 모드에서는 평문 계열(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`)과 MariaDB `caching_sha2_password` 가 막히고, GSS/SSPI(PostgreSQL `gss`·`sspi`, MariaDB `auth_gssapi_client`)는 모든 모드에서 막힌다. scram-sha-256, md5, mysql_native_password, client_ed25519 같은 일반 방식은 영향이 없다. `parsec` 은 비밀번호를 싣지 않는 플러그인이라 허용했다. 허용하는 셋은 Connector/J 3.5.11 바이트코드에서 어느 모드에서도 비밀번호를 싣지 않는다(native 는 SHA-1 스크램블, client_ed25519 는 서명, parsec 은 클라이언트 난수와 서명).
 - `caching_sha2_password` 를 검증하지 않는 모드에서 막는 까닭(P1-09 리뷰 RA1): Connector/J 3.5.11 은 서버가 전체 인증(0x04)을 요구하면 TLS 연결에서 sslMode 가 trust 일 때 평문 비밀번호를 보낸다(S1010 거부는 trust 가 아닐 때만). TLS 가 없으면(disable) RSA 공개 키가 없어 평문은 나가지 않지만 같은 목록으로 막는다. MariaDB 서버는 이 플러그인을 쓰지 않는다(MySQL 8 의 기본). 이 플러그인을 쓰는 계정은 verify-ca·verify-full 에서만 접속된다.
@@ -163,7 +163,7 @@ Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주�
 - 거부는 연결 시험에서 `UNREACHABLE` 로 보인다([BACKLOG.md](BACKLOG.md) P109-2). pgjdbc 의 거부(SQLState 08004)는 가짜 PostgreSQL 서버 시험 `cleartextPasswordRequestIsRefusedBeforeThePasswordIsSent` 가, Connector/J 의 거부(08004/1251)는 가짜 MariaDB 서버 시험 `MariaDbAuthenticationWireTest` 가 Provider 를 거친 결과로 고정한다(P1-10, P1-09 리뷰 C2-R1. 가짜 서버이고 실제 서버로는 아직 보지 않았다, P107-6).
 - 드라이버를 올릴 때: `MariaDbJdbcProviderTest.theDriverShipsExactlyTheReviewedAuthenticationPlugins`(Connector/J 의 플러그인 일곱 개)와 `PostgreSqlJdbcProviderTest.requireAuthFollowsTheTlsMode`(pgjdbc 의 `AuthMethod` 목록)가 바뀐 것을 알린다. 허용 목록인 `restrictedAuth` 에서 새 플러그인은 검토해서 더하기 전까지 막힌다.
 - 실제 TLS 서버로는 시험하지 않았다(P107-6). verify-ca·verify-full 의 신뢰 출처(`root.crt`)는 그대로다.
-- **Oracle (P1-10 (커밋 전), [ADR-030](ADR/ADR-030-oracle-provider.md) 결정 3–5, 7).** P1-09 의 사람의 결정 Q4(AR-5)는 MariaDB·PostgreSQL 의 평문 계열 차단이고 Oracle 에는 해당하지 않는다. Oracle 의 thin 드라이버에는 비밀번호 로그온의 평문 경로가 없다(O5LOGON 은 `O5Logon.generateOAuthResponse`, O3LOGON 은 `O3LoginClientHelper.getEPasswd` 의 암호화된 값, 바이트코드). 정확히 이렇다:
+- **Oracle (P1-10 (a2b6c39 (2026-12-07)), [ADR-030](ADR/ADR-030-oracle-provider.md) 결정 3–5, 7).** P1-09 의 사람의 결정 Q4(AR-5)는 MariaDB·PostgreSQL 의 평문 계열 차단이고 Oracle 에는 해당하지 않는다. Oracle 의 thin 드라이버에는 비밀번호 로그온의 평문 경로가 없다(O5LOGON 은 `O5Logon.generateOAuthResponse`, O3LOGON 은 `O3LoginClientHelper.getEPasswd` 의 암호화된 값, 바이트코드). 정확히 이렇다:
   - 강제하는 것: (1) 사용자 이름은 따옴표 없는 식별자뿐이다(P1-10 의 사람의 결정 Q4 「따옴표 없는 식별자만 허용 (권장)」, AR-6). 그래서 `AS SYSDBA|SYSOPER|SYSASM|SYSBACKUP|SYSDG|SYSKM` 관리자 로그온과 `a[b]` 프록시 로그온을 만들 수 없고, 거부는 드라이버를 부르기 전이다(필드 `username`). (2) `oracle.jdbc.allowedLogonVersion=12`: 서버가 O5LOGON 의 「12」 로그온 종류(능력 비트 0x02)를 알리지 않으면 인증 전에 드라이버 오류 17292 로 끝난다. (3) `oracle.jdbc.config.file=""`: TNS 관리 디렉터리의 ojdbc.properties 가 인증 서비스, `internal_logon`, 프록시 이름, 액세스 토큰, 지갑 위치를 넣지 못한다(통합 시험의 함정 디렉터리). (4) 사용자 옵션으로는 `oracle.net.authentication_services`, `internal_logon`, `oracle.jdbc.proxyClientName`, `oracle.jdbc.accessToken`, `oracle.jdbc.passwordAuthentication`, `oracle.net.wallet_location` 을 줄 수 없다(허용 목록 밖이라 `OPTION_REJECTED` 이고 메시지는 옵션 이름만 말한다).
   - 강제하지 않는 것: (1) 인증 방식(Kerberos, RADIUS 같은 ANO 인증)을 좁히는 고정 속성이 없다. `oracle.net.authentication_services` 는 「없음」을 뜻하는 값이 없어 고정하지 않았고, 운영자가 JVM `-Doracle.net.authentication_services` 를 주면 그 값이 쓰인다. (2) 평문 TCP(옵션 없음·disable)의 O3LOGON 낮추기: 서버인 척하는 중간자가 세션 키 응답에 검증자 종류를 싣지 않으면 드라이버는 DES 시대의 암호화된 비밀번호를 보낸다(평문은 아니지만 오프라인 추측에 약하다). `allowedLogonVersion` 은 서버가 알린 비트만 보므로 막지 못하고, 막는 드라이버 속성은 찾지 못했다(P110-7). (3) Oracle 자체 암호화를 요구하지 않는다(`oracle.net.encryption_client` 는 고정하지 않았고 옵션으로도 거부한다). 통합 시험 이미지에 sslMode 없이 접속한 세션은 암호화되지 않았다. (4) 계정의 검증자 종류는 서버 설정이 정한다(이 이미지 계정의 `password_versions` 는 `11G 12C`).
   - 실패의 모양 (P109-2 의 Oracle 메모): pgjdbc 의 requireAuth·Connector/J 의 restrictedAuth 같은 드라이버 쪽 인증 방식 거부는 Oracle 에 없으므로, 그 거부가 `UNREACHABLE` 로 보이는 문제도 없다. Oracle 의 인증 실패는 서버의 ORA-01017(SQLState 72000)이고 `AUTHENTICATION_FAILED` 다. 잠긴 계정 ORA-28000(SQLState 99999)은 `CONNECTION_FAILED` 다(실제 서버 23.26.4 의 통합 시험 `realServerCodesAreClassifiedAndTheVendorCodeStaysInTheLog`). 만료된 비밀번호(28001)와 CREATE SESSION 권한 없음(1045)도 `CONNECTION_FAILED` 다(단위 시험의 코드 표, P110-5). `allowedLogonVersion` 의 17292 가 어떤 종류로 보이는지는 보지 않았다.
@@ -174,10 +174,11 @@ Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주�
 |---|---|---|---|
 | `mariadb:12.3` (103,246,639 바이트) | MariaDB 12.3.3 | `MariaDbProviderIntegrationTest` 13 (P1-10 의 실행. P1-07 은 10) | 약 125 MiB (run D 의 통합 게이트 중 `docker stats`) |
 | `postgres:16-alpine` (113,895,262 바이트) | PostgreSQL 16.15 (이미지의 `PG_VERSION`) | `PostgreSqlProviderIntegrationTest` 12 (P1-10 의 실행. P1-07 은 9) | 재지 못했다(시험이 짧아 `docker stats` 가 잡기 전에 끝났다) |
-| `gvenzl/oracle-free:23-slim` (715,403,505 바이트, 이미지 ID `sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844`, 2026-11-17 생성) | Oracle AI Database 26ai Free Release 23.26.4.0.0 | `OracleProviderIntegrationTest` 16 (상속 11, Oracle 5, P1-10 (커밋 전)) | 최고 약 2.15 GiB / 7.75 GiB(첫 실행 2.152 GiB, 마지막 실행 2.087 GiB, `docker stats` 를 약 3 초마다). 기동 17.5 초(첫 실행)와 23.1 초(마지막 실행, Testcontainers 의 「started in」). 클래스 전체 시험 시간 35–41 초 |
+| `gvenzl/oracle-free:23-slim` (715,403,505 바이트, 이미지 ID `sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844`, 2026-11-17 생성) | Oracle AI Database 26ai Free Release 23.26.4.0.0 | `OracleProviderIntegrationTest` 16 (상속 11, Oracle 5, P1-10 (a2b6c39 (2026-12-07))) | 최고 약 2.15 GiB / 7.75 GiB(첫 실행 2.152 GiB, 마지막 실행 2.087 GiB, `docker stats` 를 약 3 초마다). 기동 17.5 초(첫 실행)와 23.1 초(마지막 실행, Testcontainers 의 「started in」). 클래스 전체 시험 시간 35–41 초 |
 | `testcontainers/ryuk:0.14.0` (2,124,447 바이트) | — | Testcontainers 의 정리 컨테이너. P1-08a 부터 통합 시험에서 끈다(8080/tcp 를 모든 인터페이스에 열었다, P107-11) | 약 11.5 MiB (P1-07 run D 의 게이트 때) |
 
-- 세 이미지는 모두 이미 로컬에 있었고 받은 것(`docker pull`)은 없다. P1-10 의 Oracle 이미지도 이미 로컬에 있었고 받지 않았다. Oracle 통합 시험은 끌어오기 정책이 「끌어오지 않음」이라 이미지가 없으면 받지 않고 실패한다. 이미지 ID 는 P1-10 의 모든 실행 앞뒤로 같았다. CI 실행기는 이미지(약 715MB)를 스스로 받고, `23-slim` 은 움직이는 태그라 그때의 이미지가 로컬과 다를 수 있다(P110-6). Oracle 의 시험 계정은 `FAILED_LOGIN_ATTEMPTS UNLIMITED` 프로필이라 틀린 비밀번호 시험에 잠기지 않는다. CI 의 `gates` 작업에서는 이 이미지(Linux 컨테이너)로 통합 시험이 통과했다(P1-07 코드 bb0cd8c, 실행 45194878756 의 2회차, 2026-11-23).
+- 세 이미지는 모두 이미 로컬에 있었고 받은 것(`docker pull`)은 없다. P1-10 의 Oracle 이미지도 이미 로컬에 있었고 받지 않았다. 이미지 ID 는 P1-10 의 모든 실행과 P1-10a 의 로컬 실행 앞뒤로 같았다. Oracle 의 시험 계정은 `FAILED_LOGIN_ATTEMPTS UNLIMITED` 프로필이라 틀린 비밀번호 시험에 잠기지 않는다. CI 의 `gates` 작업에서는 이 이미지(Linux 컨테이너)로 통합 시험이 통과했다(P1-07 코드 bb0cd8c, 실행 45194878756 의 2회차, 2026-11-23).
+- **이미지 규칙 (P1-10a (커밋 전)):** 로컬(이 머신)에서는 Oracle 이미지를 받지 않는다. 이미지가 로컬에 있어야 하고, 없으면 내려받는 대신 Oracle 통합 시험이 실패한다(Docker 의 `No such image`). CI 에서는 매 실행 받는다(약 715MB). `OracleProviderIntegrationTest` 의 끌어오기 정책인 통합 시험 도우미 `ImagePolicies.pullOnlyOnCi()` 가 이것을 고른다: 환경 변수 `CI` 가 정확히 `true`(GitHub Actions 가 모든 단계에 둔다)일 때만 Testcontainers 의 기본 정책(로컬에 없는 이미지만 받는다)이고, 그 밖에는 받지 않는다. 그래서 로컬에서 시험을 돌리는 셸에는 `CI=true` 가 없어야 한다. `23-slim` 은 움직이는 태그라 CI 가 받는 이미지는 로컬과 다를 수 있다(P110-6). P1-10 에서는 정책이 언제나 「받지 않음」이어서 P1-10 코드의 CI 실행 47789847400 에서 Oracle 시험이 `No such image` 로 실패했다([TEST_PLAN.md](TEST_PLAN.md) 「CI」). MariaDB·PostgreSQL 시험은 Testcontainers 의 기본 정책 그대로다(로컬에 없는 이미지면 로컬에서도 받는다).
 - 컨테이너는 시험 클래스마다 하나씩, 차례로 뜬다. run D 의 통합 게이트 전체는 75 초였다. 컨테이너 포트는 127.0.0.1 에만 묶는다. P1-08a 부터 Ryuk 없이 돌고, 세션 검사가 세션의 모든 컨테이너가 127.0.0.1 에만 열리는지 본다. 강제로 죽은 실행이 남긴 컨테이너는 사람이 세션 라벨로 지운다([TEST_PLAN.md](TEST_PLAN.md) 「integration.sh」).
 - 호스트 메모리 16 GB, Docker VM 약 8 GB(`docker stats` 의 한도 7.75 GiB). SQL Server 는 arm64 이미지가 없어 P1-11 에서 통합 시험을 생략한다(사람의 결정 「Oracle만, MSSQL은 테스트 생략」).
 
@@ -187,15 +188,15 @@ Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주�
 
 | | PostgreSQL | MariaDB | Oracle | SQL Server |
 |---|---|---|---|---|
-| 드라이버 (라이선스) | pgjdbc 42.7.14 (BSD-2-Clause) | Connector/J 3.5.11 (LGPL-2.1-or-later) | ojdbc17 23.26.3.0.0 (Oracle FUTC, P1-10 (커밋 전)) | mssql-jdbc (MIT) |
+| 드라이버 (라이선스) | pgjdbc 42.7.14 (BSD-2-Clause) | Connector/J 3.5.11 (LGPL-2.1-or-later) | ojdbc17 23.26.3.0.0 (Oracle FUTC, P1-10 (a2b6c39 (2026-12-07))) | mssql-jdbc (MIT) |
 | 스트리밍 조건 | autoCommit off + fetchSize | fetchSize | fetchSize 상향 (기본 10) | 기본 동작(adaptive buffering) |
 | 읽기 전용 강제 | 읽기 전용 트랜잭션. P1-07: `readOnlyMode=always` 와 풀 readOnly 로 INSERT 거부를 실측 | 읽기 전용 트랜잭션. P1-07: `readOnlyPropagatesToServer=true` 와 풀 readOnly 로 INSERT 거부를 실측 | `SET TRANSACTION READ ONLY`. P1-10: autoCommit 을 끈 연결에서만 INSERT 를 ORA-01456 으로 거부하는 것을 실측했다. 풀 readOnly 는 INSERT 를 막지 않았다(실측). 적용은 P1-12 (P110-1) | 트랜잭션 수준 수단 없음 |
 | 페이지네이션 | LIMIT/OFFSET | LIMIT/OFFSET | OFFSET…FETCH (12c+) | OFFSET…FETCH, ORDER BY 필수 (2012+) |
 | 주요 주의점 | timestamptz, jsonb, 배열 | TINYINT(1) 이 boolean, `Instant` 바인딩이 JVM 시간대를 탄다 | DATE 에 시간 포함, 빈 문자열이 NULL, IN 1,000개 한도(23ai 이전) | 암호화 기본 켜짐, 파라미터 2,100개 한도 |
 | arm64 테스트 이미지 | 있음 (`postgres:16-alpine`, 시험함) | 있음 (`mariadb:12.3`, 시험함) | 있음 (`gvenzl/oracle-free:23-slim`, 시험함, 서버 23.26.4) | 없음 — 통합 시험 생략 (P1-11) |
-| 상태 | 연결 시험·읽기 전용 풀 구현됨 (P1-07). 조회는 계획 | 연결 시험·읽기 전용 풀 구현됨 (P1-07). 조회는 계획 | 연결 시험·풀 구현됨 (P1-10 (커밋 전)). 쓰기 거부와 조회는 계획 (P1-12) | 계획 (P1-11, 드라이버만) |
+| 상태 | 연결 시험·읽기 전용 풀 구현됨 (P1-07). 조회는 계획 | 연결 시험·읽기 전용 풀 구현됨 (P1-07). 조회는 계획 | 연결 시험·풀 구현됨 (P1-10 (a2b6c39 (2026-12-07))). 쓰기 거부와 조회는 계획 (P1-12) | 계획 (P1-11, 드라이버만) |
 
 - **읽기 전용:** SELECT 전용 정책은 파서, 읽기 전용 트랜잭션, 읽기 전용 계정 권장의 3중 방어다([ADR-004](ADR/ADR-004-select-only-defense.md)). SQL Server 는 읽기 전용을 트랜잭션으로 강제할 수 없으므로 계정 권한과 파서에 의존하고, 연결 테스트에서 쓰기 권한이 있으면 경고한다(계획, P107-4). Oracle 은 풀의 readOnly 가 쓰기를 막지 않으므로 P1-12 가 모든 Oracle 조회를 autoCommit 을 끈 `SET TRANSACTION READ ONLY` 안에서 돌린다(P1-10 의 사람의 결정 Q3, P110-1).
 - **스트리밍과 행 제한:** 조회는 스트리밍 한 경로만 쓴다. 행 수 제한은 SQL 재작성 대신 `Statement.setMaxRows(maxRows + 1)` 로 건다(초과 여부를 알 수 있다). 사용자 SQL 을 감싸는 재작성은 SQL Server 의 ORDER BY 제약에서 깨진다. 페이지네이션은 API 별 선택 기능으로 DB 별 구문을 적용한다([ADR-005](ADR/ADR-005-streaming-single-path.md)).
-- **드라이버와 모듈:** 드라이버 의존은 `provider-{mssql,oracle,mariadb,postgresql}` 모듈에만 둔다(ArchUnit R6, [ARCHITECTURE.md](ARCHITECTURE.md)). P1-07 에서 `provider-mariadb`(Connector/J 3.5.11)와 `provider-postgresql`(pgjdbc 42.7.14)이, P1-10 (커밋 전)에서 `provider-oracle`(ojdbc17 23.26.3.0.0)이 생겼다.
+- **드라이버와 모듈:** 드라이버 의존은 `provider-{mssql,oracle,mariadb,postgresql}` 모듈에만 둔다(ArchUnit R6, [ARCHITECTURE.md](ARCHITECTURE.md)). P1-07 에서 `provider-mariadb`(Connector/J 3.5.11)와 `provider-postgresql`(pgjdbc 42.7.14)이, P1-10 (a2b6c39 (2026-12-07))에서 `provider-oracle`(ojdbc17 23.26.3.0.0)이 생겼다.
 - **통합 테스트:** 업무 DB 통합 테스트는 실제 컨테이너(Testcontainers 2.0.5)를 쓴다. P1-06 에서 뺐고 P1-07 에서 다시 더했다. `integration.sh` 의 Docker 사전 점검이 그래서 필요하다. 다른 서버 버전은 미검증이다(P107-8).

@@ -198,14 +198,14 @@
 | 필드 | 타입 | 규칙 |
 |---|---|---|
 | `name` | 문자열 | NFC 로 정규화한 뒤 1–100 코드 포인트, 제어·서식 문자와 앞뒤 공백 없음. 대소문자를 무시하고 유일하다(아니면 409 `NAME_TAKEN`) |
-| `type` | 문자열 | `POSTGRESQL`, `MARIADB`, `ORACLE`(P1-10 (커밋 전)) 가운데 하나, 대소문자까지 정확히. Provider 가 없는 `DatabaseType` 이름(지금은 `MSSQL`)은 field 없는 400 `INVALID_PARAMETER` |
+| `type` | 문자열 | `POSTGRESQL`, `MARIADB`, `ORACLE`(P1-10 (a2b6c39 (2026-12-07))) 가운데 하나, 대소문자까지 정확히. Provider 가 없는 `DatabaseType` 이름(지금은 `MSSQL`)은 field 없는 400 `INVALID_PARAMETER` |
 | `host` | 문자열 | 호스트 이름이나 IP 주소(IPv6 는 대괄호 없이). 공백 없음. 저장한 문자열 그대로 비교한다(아래) |
 | `port` | 정수 | 1–65535 |
 | `databaseName` | 문자열 | 1–128 자의 글자, 숫자, `_ $ - .`. Oracle 에서는 서비스 이름이다(예: `FREEPDB1`, `orclpdb1.example.com`. SID 와 TNS 별칭은 받지 않는다, [ADR-030](ADR/ADR-030-oracle-provider.md) 결정 1) |
 | `username` | 문자열 | 1–128 자, 제어 문자와 앞뒤 공백 없음. Oracle 은 따옴표 없는 식별자 `[A-Za-z][A-Za-z0-9_$#]{0,127}` 만 받는다(P1-10 의 사람의 결정 Q4, `C##` 공통 사용자 포함). `sys as sysdba`, 프록시 `a[b]`, 공백, 큰따옴표 이름은 field `username` 의 400 이다 |
 | `connectTimeoutSeconds` | 정수 | 1–120 |
 | `maxPoolSize` | 정수 | 1–20 |
-| `options` | 객체(문자열 → 문자열) | Provider 의 허용 목록만: PostgreSQL `sslmode`(disable, allow, prefer, require, verify-ca, verify-full), MariaDB `sslMode`(disable, trust, verify-ca, verify-full), Oracle `sslMode`(disable, verify-ca, verify-full. P1-10 (커밋 전), 아래). 그 밖의 이름과 값은 field `options` 의 400 |
+| `options` | 객체(문자열 → 문자열) | Provider 의 허용 목록만: PostgreSQL `sslmode`(disable, allow, prefer, require, verify-ca, verify-full), MariaDB `sslMode`(disable, trust, verify-ca, verify-full), Oracle `sslMode`(disable, verify-ca, verify-full. P1-10 (a2b6c39 (2026-12-07)), 아래). 그 밖의 이름과 값은 field `options` 의 400 |
 | `enabled` | 불리언 | 필수 |
 | `password` | 문자열 | POST 는 필수. PUT 은 없거나 null 이면 새 비밀번호 없음. 1–1024 자, 짝 없는 서로게이트 없음 |
 | `version` | 정수 | PUT 만, 필수. 마지막으로 읽은 `version`. POST 에 있으면 알 수 없는 속성이다 |
@@ -228,7 +228,7 @@
 | PUT 의 `version` 이 없거나 null 이거나 정수가 아님 | 400 | `INVALID_PARAMETER` | `version` |
 | 빈 비밀번호, 1024 자 초과, 짝 없는 서로게이트 | 400 | `INVALID_PARAMETER` | `password` |
 | 허용하지 않는 옵션 이름이나 값 | 400 | `INVALID_PARAMETER` | `options` (메시지 끝의 「옵션: <이름>」은 요청의 옵션 이름을 그대로 돌려준다. 이름은 `[A-Za-z][A-Za-z0-9_.-]{0,63}` 만 받고, 값은 어디에도 나오지 않는다) |
-| 저장하지 못하는 DB 종류(`MSSQL`. `ORACLE` 은 P1-10 (커밋 전)부터 저장한다) | 400 | `INVALID_PARAMETER` | 없음 |
+| 저장하지 못하는 DB 종류(`MSSQL`. `ORACLE` 은 P1-10 (a2b6c39 (2026-12-07))부터 저장한다) | 400 | `INVALID_PARAMETER` | 없음 |
 | 새 비밀번호 없는 수정이 정책에 걸림 | 400 | `PASSWORD_REQUIRED` | 없음 |
 | 토큰 없음·틀림 | 401 | `UNAUTHORIZED` | 없음 |
 | desktop 의 루프백·Host 검사 실패 | 403 | `FORBIDDEN` | 없음 |
@@ -251,9 +251,9 @@
 
 연결 시험과 풀은 TLS 모드에 따라 드라이버가 받아들일 인증 방식을 좁힌다([ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 10). 서버를 검증하지 않는 모드(PostgreSQL 은 옵션 없음·disable·allow·prefer·require, MariaDB 는 옵션 없음·disable·trust)에서는 평문 계열 인증(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`)과 MariaDB `caching_sha2_password`(Connector/J 3.5.11 은 trust 에서 전체 인증이면 평문 비밀번호를 보낸다)를 쓰는 서버에 접속할 수 없다. GSS/Kerberos·SSPI 는 모든 모드에서 막힌다. verify-ca·verify-full 에서는 평문·PAM 인증과 `caching_sha2_password` 가 된다. scram-sha-256, md5, mysql_native_password, client_ed25519, parsec 은 영향이 없다. 거부는 막힌 방식에 아무것도 보내기 전에 일어나고, 시험 결과로는 `UNREACHABLE` 이다.
 
-Oracle(P1-10 (커밋 전))에는 이런 인증 방식 목록이 없다. 사용자 이름 규칙(위 표)과 고정 속성 `oracle.jdbc.allowedLogonVersion=12` 만 강제하고, 인증 실패는 서버의 ORA-01017 로 `AUTHENTICATION_FAILED` 다. 잠긴 계정(ORA-28000), 만료된 비밀번호(28001), CREATE SESSION 권한 없음(1045)은 `CONNECTION_FAILED` 다. 강제하는 것과 하지 않는 것은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md) 「인증 방식의 제한」이다.
+Oracle(P1-10 (a2b6c39 (2026-12-07)))에는 이런 인증 방식 목록이 없다. 사용자 이름 규칙(위 표)과 고정 속성 `oracle.jdbc.allowedLogonVersion=12` 만 강제하고, 인증 실패는 서버의 ORA-01017 로 `AUTHENTICATION_FAILED` 다. 잠긴 계정(ORA-28000), 만료된 비밀번호(28001), CREATE SESSION 권한 없음(1045)은 `CONNECTION_FAILED` 다. 강제하는 것과 하지 않는 것은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md) 「인증 방식의 제한」이다.
 
-#### Oracle 의 `sslMode` 와 `databaseName` (P1-10 (커밋 전))
+#### Oracle 의 `sslMode` 와 `databaseName` (P1-10 (a2b6c39 (2026-12-07)))
 
 Oracle 의 TLS 는 드라이버 속성이 아니라 URL 의 프로토콜로 고른다. 그래서 `sslMode` 는 Provider 가 해석하는 옵션이고 드라이버에 넘기지 않는다([ADR-030](ADR/ADR-030-oracle-provider.md) 결정 2, P1-10 의 사람의 결정 Q2 「disable < verify-ca < verify-full (권장)」).
 

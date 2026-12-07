@@ -105,7 +105,7 @@ CREATE TABLE database_connection_option (
 |---|---|
 | `connection_id` | 기본 키. `ConnectionId` 규칙(`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`)과 같다. 바이트 길이 1–64 이고 `length(x) = length(CAST(x AS BLOB))` 가 NUL 과 ASCII 밖의 글자를 막는다. 카탈로그가 UUID v4 로 만든다 |
 | `connection_name`, `name_key` | 이름은 NFC 로 정규화한 표시 이름(대소문자 그대로), 키는 `Locale.ROOT` 소문자 뒤 NFC 다. 유일성은 `uq_database_connection_name_key` 이고(대소문자를 가리지 않는다), 이름 규칙(1–100 코드 포인트 등)은 도메인이 지킨다. 다시 읽을 때 키가 이름과 맞지 않으면 그 행은 `STORED_CONNECTION_INVALID`(필드 `name`)다 |
-| `database_type` | 네 종류의 이름. Provider 가 없는 종류(지금은 MSSQL. ORACLE 은 P1-10 (커밋 전)까지)의 행은 다시 읽을 때 규칙 위반이다 |
+| `database_type` | 네 종류의 이름. Provider 가 없는 종류(지금은 MSSQL. ORACLE 은 P1-10 (a2b6c39 (2026-12-07))까지)의 행은 다시 읽을 때 규칙 위반이다 |
 | `host`, `port`, `database_name`, `username` | `ConnectionSettings` 의 값 그대로(호스트는 IPv6 대괄호 없이, 대소문자 그대로) |
 | `encrypted_password` | [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md) 형식 v1 의 암호문. CHECK 는 느슨한 `qh<n>.<kid>.<본문>` 모양(평문, 빈 값, `qh1.k1.`, `qh0…`, 공백을 거부한다)이고 형식 검사는 암호 어댑터가 한다. AAD 는 접속 대상 필드에 묶인다(ADR-028 결정 2) |
 | `connect_timeout_millis`, `max_pool_size`, `enabled` | 도메인 한도(1–120 초, 1–20)와 0·1 |

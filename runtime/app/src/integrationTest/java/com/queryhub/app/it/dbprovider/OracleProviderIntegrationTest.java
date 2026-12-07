@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.fail;
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.provider.oracle.OracleJdbcProvider;
+import com.queryhub.app.it.support.ImagePolicies;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionSettings;
@@ -35,8 +36,9 @@ import org.testcontainers.oracle.OracleContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * P1-10 F14, AC11, AC12, AC19: Oracle Provider 를 로컬 이미지 gvenzl/oracle-free:23-slim 로 시험한다. 이미지를
- * 내려받지 않는다 (당김 정책이 언제나 "받지 않음"이라 이미지가 없으면 기동이 실패한다).
+ * P1-10 F14, AC11, AC12, AC19: Oracle Provider 를 이미지 gvenzl/oracle-free:23-slim 로 시험한다. 끌어오기 정책은
+ * {@link ImagePolicies#pullOnlyOnCi()} 다 (P1-10a): 로컬에서는 이미지를 받지 않고 (이미지가 없으면 기동이 실패한다), CI(환경 변수
+ * CI=true)에서만 Testcontainers 의 기본 정책으로 받는다 (약 715 MB).
  *
  * <p>서비스 FREEPDB1, 관리자 SYSTEM. 읽기 사용자 {@value #READER} 는 실패 로그인 수 제한이 없는 프로필을 쓴다 (틀린 비밀번호 시험이 여러 번
  * 돌아도 계정이 잠기지 않는다). 시험 표 {@value #TABLE} 는 SYSTEM 의 표이고 공개 동의어로 읽기 사용자에게 같은 이름으로 보인다.
@@ -70,7 +72,7 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
   static final OracleContainer ORACLE =
       new OracleContainer(DockerImageName.parse("gvenzl/oracle-free:23-slim"))
           .withPassword(ADMIN_PASSWORD)
-          .withImagePullPolicy(image -> false)
+          .withImagePullPolicy(ImagePolicies.pullOnlyOnCi())
           .withCreateContainerCmdModifier(LoopbackPorts.only(PORT))
           .withStartupTimeout(Duration.ofMinutes(5));
 

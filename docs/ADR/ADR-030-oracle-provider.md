@@ -2,7 +2,7 @@
 
 - 상태: 제안 (Q1–Q4 는 사람의 결정, 2026-12-07)
 - 날짜: 2026-12-07
-- 구현: 구현됨 (P1-10 (커밋 전)). 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다. 실행해 본 곳은 macOS arm64 로컬뿐이다: 단위 시험(닫힌 루프백 포트에 실제 드라이버)과 로컬 이미지 `gvenzl/oracle-free:23-slim`(서버 Oracle AI Database 26ai Free Release 23.26.4.0.0)의 통합 시험. CI, 실제 TCPS 서버, 19c·21c 서버는 미검증이다(아래 「미검증」)
+- 구현: 구현됨 (P1-10 (a2b6c39 (2026-12-07))). 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다. 실행해 본 곳은 macOS arm64 로컬뿐이다: 단위 시험(닫힌 루프백 포트에 실제 드라이버)과 로컬 이미지 `gvenzl/oracle-free:23-slim`(서버 Oracle AI Database 26ai Free Release 23.26.4.0.0)의 통합 시험. CI, 실제 TCPS 서버, 19c·21c 서버는 미검증이다(아래 「미검증」). P1-10 코드의 CI 실행 47789847400 에서 Oracle 통합 시험은 CI 러너에 이미지가 없어 돌지 않았다(`initializationError`, `No such image`). P1-10a (커밋 전)부터 Oracle 이미지는 CI 에서만 받는다(결정 10)
 
 ## 맥락
 
@@ -50,7 +50,7 @@
    - `JdbcProviderSpi.checkFields(ConnectionSettings)`(기본 아무것도 하지 않음): 공통 필드 규칙보다 좁은 Provider 의 규칙. `ConnectionProperties.build` 가 옵션 검사 전에 부른다.
    - 도메인의 `InvalidConnectionSettingsException.providerRule(ProviderFieldRule)`: Provider 가 던지는 유일한 필드 거부. `ProviderFieldRule` 상수마다 필드 이름과 고정 한국어 메시지가 있어 Provider 가 임의의 필드나 메시지를 만들 수 없고 입력 값이 메시지에 들어가지 않는다. 지금 상수는 `UNQUOTED_IDENTIFIER_USERNAME` 하나다. `checkSettings` 와 풀 열기는 이 예외를 던지고, `JdbcDatabaseProvider.testConnection` 은 필드 거부(`rejectedOption()` 이 null)를 `OPTION_REJECTED` 결과로 바꾸지 않고 다시 던진다(드라이버를 부르지 않고 로그 줄도 없다). 옵션 거부는 그대로 `OPTION_REJECTED` 결과다. 포트 `DatabaseProvider` 의 Javadoc 이 이것을 말한다.
 9. **모듈과 등록.** 드라이버는 `runtime/provider-oracle`(`implementation libs.ojdbc17`, 그 모듈에만)에 있고 `com.queryhub.adapter.dbprovider.provider.oracle.OracleJdbcProvider` 가 `JdbcProviderSpi` 를 구현한다(드라이버 `new oracle.jdbc.OracleDriver()`, 확인 쿼리 `SELECT 1 FROM DUAL`). 앱의 `DatabaseProviderConfiguration` 이 빈을 만들고 `supportedTypes()` 에 ORACLE 이 들어간다. MSSQL 은 여전히 `UNSUPPORTED_DATABASE_TYPE` 이다. ArchUnit R6 에 ojdbc17 의 최상위 패키지 `oracle.core..`, `oracle.jpub..`, `oracle.net..`, `oracle.security..`, `oracle.sql..` 을 더했다(`oracle.jdbc..` 는 있었다). ojdbc17 의 클래스는 모두 major 61 이하이고 `META-INF/versions/` 가 없다(`BootJarClassVersionIntegrationTest` 가 실행 JAR 안의 `ojdbc17-23.26.3.0.0.jar` 를 본다).
-10. **통합 시험.** `OracleProviderIntegrationTest` 는 Testcontainers 2.0.5 의 `OracleContainer`(`testcontainers-oracle-free`)로 로컬 이미지 `gvenzl/oracle-free:23-slim` 을 띄운다. 끌어오기 정책은 「끌어오지 않음」이라 이미지가 없으면 받지 않고 실패한다. 포트는 127.0.0.1 에만 묶고 Ryuk 는 끈다(ADR-027 결정 13). 시험 계정은 `FAILED_LOGIN_ATTEMPTS UNLIMITED` 프로필을 써서 반복한 틀린 비밀번호 시험에 잠기지 않는다. CI 실행기는 이미지를 스스로 받는다.
+10. **통합 시험.** `OracleProviderIntegrationTest` 는 Testcontainers 2.0.5 의 `OracleContainer`(`testcontainers-oracle-free`)로 로컬 이미지 `gvenzl/oracle-free:23-slim` 을 띄운다. 끌어오기 정책은 통합 시험 도우미 `ImagePolicies.pullOnlyOnCi()` 다(P1-10a (커밋 전)): 환경 변수 `CI` 가 정확히 `true` 가 아니면(로컬) 받지 않아 이미지가 없으면 내려받는 대신 실패하고, `CI=true`(GitHub Actions 가 모든 단계에 둔다)이면 Testcontainers 의 기본 정책으로 받는다(CI 러너는 매 실행 약 715MB). P1-10 은 언제나 「받지 않음」이어서 CI 실행 47789847400 에서 `No such image` 로 실패했다. 포트는 127.0.0.1 에만 묶고 Ryuk 는 끈다(ADR-027 결정 13). 시험 계정은 `FAILED_LOGIN_ATTEMPTS UNLIMITED` 프로필을 써서 반복한 틀린 비밀번호 시험에 잠기지 않는다.
 
 ## 검토한 대안
 
@@ -74,6 +74,7 @@
   - 큰따옴표로 감싼 대소문자 사용자 이름은 쓸 수 없고(P110-4), SID 로만 열리는 DB 에는 접속할 수 없다(서비스 이름만, 결정 1).
   - 잠긴 계정, 만료된 비밀번호, 권한 없음이 모두 `CONNECTION_FAILED` 의 한 메시지다(P110-5).
   - 운영자의 `-Doracle.*` 시스템 속성은 고정하지 않은 이름이면 모든 연결에 걸린다(결정 3).
+  - CI 의 `gates` 작업이 매 실행 Oracle 이미지(약 715MB)를 받는다(P1-10a (커밋 전), 결정 10). 로컬은 받지 않으므로 이미지가 없는 머신에서는 Oracle 통합 시험이 실패한다.
 - 남는 위험:
   - **평문 TCP 의 O3LOGON 낮추기.** 드라이버는 비밀번호를 평문으로 보내지 않는다(O5LOGON 은 `O5Logon.generateOAuthResponse`). 그러나 서버가 세션 키 응답에 검증자 종류를 싣지 않으면 `T4CTTIoauthenticate.doOAUTH` 가 O5LOGON 대신 옛 O3LOGON(`doOAUTHWithO3Logon`)으로 DES 시대의 암호화된 비밀번호(`O3LoginClientHelper.getEPasswd`)를 보낸다. 평문은 아니지만 오프라인 추측에 약하다. disable(옵션이 없을 때의 값)은 서버를 인증하지 않으므로 중간자가 이렇게 낮출 수 있고, `allowedLogonVersion` 은 서버가 알린 능력 비트만 보므로 막지 못한다. 이것을 막는 드라이버 속성은 찾지 못했다. 보호가 필요하면 verify-ca·verify-full 을 쓴다(P110-7).
   - **일반 TCP 는 암호화되지 않을 수 있다.** 로컬 이미지에 sslMode 없이 접속한 세션에는 자체 암호화가 없었다(`v$session_connect_info` 에 TCP/IP 어댑터 배너만). 서버가 자체 암호화를 요구하지 않으면 데이터가 평문으로 오간다.
@@ -90,7 +91,7 @@
 - 환경 변수 `TNS_ADMIN` 의 함정: 별도 JVM 의 확인(run B)뿐이다. 단위·통합 시험은 시스템 속성 `oracle.net.tns_admin`·`TNS_ADMIN` 으로 준다(시험은 환경 변수를 바꿀 수 없다).
 - `oracle.net.authentication_services` 의 `()`, RADIUS 의 비밀번호 처리(따라가지 않았다).
 - 비유니코드 문자 집합(orai18n 없음), 계정 잠김 정책(DEFAULT 프로필).
-- CI(이 코드의 CI 실행은 아직 없다), Windows·Linux 실행(PLAT-1).
+- CI 의 Oracle 통합 시험: P1-10 코드의 실행 47789847400 에서는 이미지가 없어 클래스 초기화에서 실패했다(`initializationError`. 같은 실행의 runtime 단위 2069 와 나머지 통합 60 건은 실패가 없었다). P1-10a (커밋 전)의 정책(CI 에서만 받음)으로 CI 에서 도는지, 받는 시간이 통합 시험 태스크의 제한 시간(10 분) 안에 드는지는 push 뒤의 CI 실행까지 미검증이다. Windows 실행(PLAT-1).
 
 ## 근거
 
