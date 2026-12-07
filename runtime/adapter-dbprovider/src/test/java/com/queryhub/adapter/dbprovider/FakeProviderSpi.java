@@ -10,12 +10,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
  * 단위 테스트용 Provider SPI: FakeDriver, 고정 속성 두 개, 허용 옵션 하나(sslMode, 값 {@link #SSL_MODES}), TLS 모드 순서
  * {@link #TLS_MODE_ORDER}. 다른 허용 목록은 세 인자 생성자로 준다 (옵션 이름 → 허용 값, TLS 모드 순서 없음). TLS 모드 순서를 바꾸려면 네
- * 인자 생성자에 순서를 만드는 함수를 준다 (부를 때마다 만든다: 잘못된 순서는 그때 예외가 난다).
+ * 인자 생성자에 순서를 만드는 함수를 준다 (부를 때마다 만든다: 잘못된 순서는 그때 예외가 난다). 스스로 해석하는 옵션과 필드 규칙(P1-10)은 {@link
+ * #interpreted}, {@link #fieldCheck} 로 준다 (null 이면 SPI 의 기본 구현).
  */
 final class FakeProviderSpi implements JdbcProviderSpi {
 
@@ -32,6 +34,15 @@ final class FakeProviderSpi implements JdbcProviderSpi {
 
   /** tlsModeOrder() 를 부른 횟수. */
   final AtomicInteger orderCalls = new AtomicInteger();
+
+  /** 스스로 해석하는 옵션 (P1-10 F4a). null 이면 SPI 의 기본 구현을 쓴다. */
+  volatile Set<String> interpreted;
+
+  /** Provider 의 필드 규칙 (P1-10 F4b). null 이면 SPI 의 기본 구현을 쓴다. */
+  volatile Consumer<ConnectionSettings> fieldCheck;
+
+  /** checkFields() 를 부른 횟수. */
+  final AtomicInteger fieldCheckCalls = new AtomicInteger();
 
   FakeProviderSpi(FakeDriver driver) {
     this(
@@ -88,6 +99,23 @@ final class FakeProviderSpi implements JdbcProviderSpi {
   public Optional<TlsModeOrder> tlsModeOrder() {
     orderCalls.incrementAndGet();
     return order.get();
+  }
+
+  @Override
+  public Set<String> interpretedOptions() {
+    Set<String> given = interpreted;
+    return given == null ? JdbcProviderSpi.super.interpretedOptions() : given;
+  }
+
+  @Override
+  public void checkFields(ConnectionSettings settings) {
+    fieldCheckCalls.incrementAndGet();
+    Consumer<ConnectionSettings> given = fieldCheck;
+    if (given == null) {
+      JdbcProviderSpi.super.checkFields(settings);
+    } else {
+      given.accept(settings);
+    }
   }
 
   @Override

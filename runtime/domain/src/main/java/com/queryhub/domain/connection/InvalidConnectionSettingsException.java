@@ -37,6 +37,15 @@ public final class InvalidConnectionSettingsException extends QueryHubException 
         "options", ConnectionFailureKind.OPTION_REJECTED.message(optionName), optionName);
   }
 
+  /**
+   * Provider 의 필드 규칙 위반 (P1-10 F4b). 필드 이름과 메시지는 {@link ProviderFieldRule} 이 정한 고정 값이라 입력 값을 담을 길이
+   * 없다. Provider 는 이 팩터리로만 필드를 거부한다 ({@link #field(String, String)} 는 이 패키지 밖에서 쓸 수 없다).
+   */
+  public static InvalidConnectionSettingsException providerRule(ProviderFieldRule rule) {
+    Objects.requireNonNull(rule, "rule");
+    return new InvalidConnectionSettingsException(rule.field(), rule.message(), null);
+  }
+
   /** 등록된 Provider 가 없는 DB 종류. */
   public static InvalidConnectionSettingsException unsupportedType(DatabaseType type) {
     Objects.requireNonNull(type, "type");
@@ -46,7 +55,8 @@ public final class InvalidConnectionSettingsException extends QueryHubException 
 
   /**
    * 규칙을 어긴 필드 이름 (name, type, host, port, databaseName, username, connectTimeout, maxPoolSize,
-   * options). name 은 {@link ConnectionName} 이 접속 이름을 거부할 때 쓴다 (P1-08b).
+   * options). name 은 {@link ConnectionName} 이 접속 이름을 거부할 때 쓴다 (P1-08b). Provider 의 필드 규칙 위반이면
+   * {@link ProviderFieldRule#field()} 다 (P1-10).
    */
   public String field() {
     return field;
@@ -55,5 +65,39 @@ public final class InvalidConnectionSettingsException extends QueryHubException 
   /** 거부된 옵션 이름. 옵션 거부가 아니면 null. */
   public String rejectedOption() {
     return rejectedOption;
+  }
+
+  /**
+   * Provider 가 공통 필드 규칙({@link ConnectionSettings})보다 좁히는 규칙 (P1-10 F4b). 상수마다 필드 이름과 고정 한국어 메시지가
+   * 있다. 메시지에 입력 값을 넣을 수 없으므로 거부된 값은 어디에도 밝혀지지 않는다. 새 규칙은 여기에 상수로 더한다 (Provider 가 임의의 필드 이름이나 메시지를
+   * 만들 수 없다).
+   */
+  public enum ProviderFieldRule {
+    /**
+     * 따옴표 없는 식별자만 받는 사용자 이름 (Oracle, P1-10 Q4): 영문자로 시작하고 영문자, 숫자, _ $ # 만 쓴 1-128 자. 'sys as
+     * sysdba', 프록시 형식 'a[b]', 공백, 큰따옴표 이름은 거부된다.
+     */
+    UNQUOTED_IDENTIFIER_USERNAME(
+        "username",
+        "사용자 이름은 영문자로 시작하고 영문자, 숫자, _ $ # 만 쓴 1-128 자여야 합니다"
+            + " (큰따옴표, 공백, AS SYSDBA, 프록시 형식은 쓸 수 없습니다).");
+
+    private final String field;
+    private final String message;
+
+    ProviderFieldRule(String field, String message) {
+      this.field = field;
+      this.message = message;
+    }
+
+    /** 거부할 필드 이름 ({@link InvalidConnectionSettingsException#field()} 의 값 가운데 하나). */
+    public String field() {
+      return field;
+    }
+
+    /** 고정 한국어 메시지. 입력 값을 담지 않는다. */
+    public String message() {
+      return message;
+    }
   }
 }

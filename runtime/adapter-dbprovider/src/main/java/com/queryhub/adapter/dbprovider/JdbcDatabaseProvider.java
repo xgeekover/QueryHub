@@ -132,6 +132,13 @@ public final class JdbcDatabaseProvider implements DatabaseProvider {
     return tlsModeOrder;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>거부된 옵션은 OPTION_REJECTED 결과다. Provider 의 필드 규칙({@link JdbcProviderSpi#checkFields})이 거부한 필드는
+   * 공통 필드 규칙({@link ConnectionSettings} 의 생성자)과 같게 {@link InvalidConnectionSettingsException} 으로
+   * 던진다 (P1-10 F4b). 드라이버를 부르지 않고 로그를 남기지 않는다.
+   */
   @Override
   public ConnectionTestResult testConnection(
       ConnectionSettings settings, ConnectionPassword password) {
@@ -142,6 +149,10 @@ public final class JdbcDatabaseProvider implements DatabaseProvider {
     try {
       source = DriverConnectDataSource.create(spi, settings, password);
     } catch (InvalidConnectionSettingsException refused) {
+      if (refused.rejectedOption() == null) {
+        // Provider 의 필드 규칙 위반 (P1-10 F4b): 공통 필드 규칙 위반처럼 예외로 돌려준다 (실패 종류를 새로 만들지 않는다).
+        throw refused;
+      }
       LOG.info("업무 DB 접속 테스트: type={}, kind={}", spi.type(), ConnectionFailureKind.OPTION_REJECTED);
       return ConnectionTestResult.optionRejected(refused.rejectedOption(), elapsedSince(start));
     }

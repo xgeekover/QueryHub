@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * P1-09 cycle 2 RA1/RB1 (사람의 결정 Q4 「검증 없는 TLS에서만 평문 차단」): 선로에서 본 MariaDB 인증. 로컬 소켓의 가짜 MariaDB 서버가
@@ -51,6 +52,11 @@ import org.junit.jupiter.params.provider.CsvSource;
  * 목록(verify-ca 이상의 목록)과 trust 로 직접 붙여서 서버가 비밀번호 바이트를 받는다는 것, 곧 검사가 비밀번호를 볼 수 있다는 것을 보인다. 두 번째 대조는
  * TLS 가 없으면(disable) 같은 목록이어도 RSA 공개 키가 없어 평문이 나가지 않는다는 것을 보인다.
  *
+ * <p>P1-10(P1-09 리뷰 C2-R2): 인증 전환의 대상도 가짜 서버의 매개변수다. trust 에서 서버가 {@code mysql_clear_password} 를
+ * 고르면(첫 인사의 기본 플러그인, 또는 native 로 시작한 뒤 인증 전환) Provider 는 그 플러그인의 응답을 보내지 않는다. Connector/J 의 {@code
+ * HandshakeResponse} 는 첫 인사의 플러그인이 {@code mysql_clear_password} 이면 인증 응답에 비밀번호를 싣는다. 그래서 거부가 인증
+ * 응답보다 먼저라는 순서를 선로에서 고정한다. 대조 시험은 그 플러그인을 허용하는 목록과 trust 면 서버가 비밀번호를 받는다는 것을 보인다.
+ *
  * <p>TLS 가짜 서버의 인증서는 시험마다 JDK keytool 로 @TempDir 에 새로 만든다 (EC P-256, 유효 기간 2 일, 키 저장소 비밀번호는 실행마다 새로
  * 만드는 버리는 값이고 명령줄이 아닌 환경변수로 넘긴다). 저장소에는 인증서도 키도 두지 않는다.
  */
@@ -58,6 +64,7 @@ class MariaDbAuthenticationWireTest {
 
   private static final String CACHING_SHA2 = "caching_sha2_password";
   private static final String NATIVE = "mysql_native_password";
+  private static final String CLEAR_PASSWORD = "mysql_clear_password";
 
   @TempDir static Path work;
 
@@ -101,26 +108,31 @@ class MariaDbAuthenticationWireTest {
   }
 
   /**
-   * 서버를 검증하지 않는 세 모드 × 서버가 caching_sha2_password 를 고르는 두 길. 첫 인사의 기본 플러그인이면 드라이버는 인증 응답을 보내기 전에
-   * 거부하고, 인증 전환이면 native 응답(SHA-1 스크램블) 뒤의 전환에 응답하지 않는다. 어느 쪽이든 서버는 전체 인증을 요구할 기회가 없고 비밀번호를 받지 못한다.
-   * trust 는 TLS 서버라서 TLS 연결까지는 이루어진다.
+   * 서버를 검증하지 않는 세 모드 × 서버가 caching_sha2_password 를 고르는 두 길, 그리고 trust 에서 서버가 mysql_clear_password 를
+   * 고르는 두 길(P1-10, 리뷰 C2-R2). 첫 인사의 기본 플러그인이면 드라이버는 인증 응답을 보내기 전에 거부하고, 인증 전환이면 native 응답(SHA-1
+   * 스크램블) 뒤의 전환에 응답하지 않는다. 어느 쪽이든 서버는 그 플러그인의 응답(전체 인증 요구 뒤의 평문, mysql_clear_password 의 평문)을 받지
+   * 못한다. trust 는 TLS 서버라서 TLS 연결까지는 이루어진다. 결과는 연결 시험의 UNREACHABLE 이다(드라이버의 거부 08004/1251, BACKLOG
+   * P109-2).
    */
-  @ParameterizedTest(name = "{0} / {1}")
+  @ParameterizedTest(name = "{0} / {1} / 전환 {2}")
   @CsvSource({
-    "ABSENT, caching_sha2_password",
-    "ABSENT, mysql_native_password",
-    "disable, caching_sha2_password",
-    "disable, mysql_native_password",
-    "trust, caching_sha2_password",
-    "trust, mysql_native_password"
+    "ABSENT, caching_sha2_password, caching_sha2_password",
+    "ABSENT, mysql_native_password, caching_sha2_password",
+    "disable, caching_sha2_password, caching_sha2_password",
+    "disable, mysql_native_password, caching_sha2_password",
+    "trust, caching_sha2_password, caching_sha2_password",
+    "trust, mysql_native_password, caching_sha2_password",
+    "trust, mysql_clear_password, mysql_clear_password",
+    "trust, mysql_native_password, mysql_clear_password"
   })
-  void cachingSha2IsRefusedBeforeAnyPasswordDataInEveryUnverifiedMode(
-      String sslMode, String initialPlugin) throws Exception {
+  void passwordSendingPluginsAreRefusedBeforeAnyPasswordDataInUnverifiedModes(
+      String sslMode, String initialPlugin, String switchPlugin) throws Exception {
     String secret = "qh-ra1-" + UUID.randomUUID();
     boolean tls = sslMode.equals("trust");
     Map<String, String> options = sslMode.equals("ABSENT") ? Map.of() : Map.of("sslMode", sslMode);
     ConnectionTestResult result;
-    FakeMariaDbServer server = new FakeMariaDbServer(initialPlugin, tls ? serverTls : null);
+    FakeMariaDbServer server =
+        new FakeMariaDbServer(initialPlugin, switchPlugin, tls ? serverTls : null);
     try (server) {
       result =
           new JdbcDatabaseProvider(provider)
@@ -132,13 +144,14 @@ class MariaDbAuthenticationWireTest {
     assertThat(server.handshakesSent()).as("가짜 서버가 첫 인사를 보냈다").isPositive();
     assertThat(server.tlsHandshakes()).as("TLS 연결").isEqualTo(tls ? 1 : 0);
     assertNoSecretIn(server.received(), secret);
-    if (initialPlugin.equals(CACHING_SHA2)) {
-      assertThat(server.handshakeResponses()).as("첫 인사의 플러그인이 막혀 인증 응답이 없다").isZero();
-    } else {
+    if (initialPlugin.equals(NATIVE)) {
       assertThat(server.handshakeResponses()).as("native 인증 응답").isEqualTo(1);
-      assertThat(server.authSwitches()).as("caching_sha2_password 로 인증 전환").isEqualTo(1);
+      assertThat(server.authSwitches()).as("%s 로 인증 전환", switchPlugin).isEqualTo(1);
+    } else {
+      assertThat(server.handshakeResponses()).as("첫 인사의 플러그인이 막혀 인증 응답이 없다").isZero();
+      assertThat(server.authSwitches()).isZero();
     }
-    assertThat(server.switchResponses()).as("caching_sha2_password 의 응답").isZero();
+    assertThat(server.switchResponses()).as("%s 의 응답", switchPlugin).isZero();
     assertThat(server.fullAuthRequests()).as("전체 인증 요구").isZero();
     assertThat(result.succeeded()).isFalse();
     assertThat(result.failureKind()).as("%s", result).isEqualTo(ConnectionFailureKind.UNREACHABLE);
@@ -153,7 +166,7 @@ class MariaDbAuthenticationWireTest {
   @Test
   void withCachingSha2AllowedUnderTrustTheDriverSendsTheCleartextPassword() throws Exception {
     String secret = "qh-ra1-control-" + UUID.randomUUID();
-    FakeMariaDbServer server = new FakeMariaDbServer(NATIVE, serverTls);
+    FakeMariaDbServer server = new FakeMariaDbServer(NATIVE, CACHING_SHA2, serverTls);
     try (server) {
       assertThatThrownBy(() -> connectDirectly(server.port(), "trust", secret))
           .isInstanceOf(SQLException.class);
@@ -175,7 +188,7 @@ class MariaDbAuthenticationWireTest {
   void withCachingSha2AllowedWithoutTlsTheFullAuthenticationStopsWithoutThePassword()
       throws Exception {
     String secret = "qh-ra1-rsa-" + UUID.randomUUID();
-    FakeMariaDbServer server = new FakeMariaDbServer(NATIVE, null);
+    FakeMariaDbServer server = new FakeMariaDbServer(NATIVE, CACHING_SHA2, null);
     try (server) {
       assertThatThrownBy(() -> connectDirectly(server.port(), "disable", secret))
           .isInstanceOfSatisfying(
@@ -187,6 +200,35 @@ class MariaDbAuthenticationWireTest {
     assertThat(server.fullAuthRequests()).isEqualTo(1);
     assertThat(server.packetsAfterFullAuth()).isZero();
     assertNoSecretIn(server.received(), secret);
+  }
+
+  /**
+   * 대조 (P1-10, 리뷰 C2-R2): mysql_clear_password 를 허용하는 목록(verify-ca, verify-full 의 목록)을 trust 와 함께
+   * 드라이버에 직접 주면 같은 TLS 가짜 서버가 비밀번호를 받는다. 첫 인사의 기본 플러그인이면 인증 응답에 이미 비밀번호가 있고, 인증 전환이면 그 응답이 평문
+   * 비밀번호(끝에 NUL)다. 위 시험의 mysql_clear_password 행의 검사가 비밀번호를 볼 수 있다는 것을 보인다.
+   */
+  @ParameterizedTest(name = "첫 인사 {0}")
+  @ValueSource(strings = {CLEAR_PASSWORD, NATIVE})
+  void withClearPasswordAllowedUnderTrustTheDriverSendsThePassword(String initialPlugin)
+      throws Exception {
+    String secret = "qh-c2r2-control-" + UUID.randomUUID();
+    FakeMariaDbServer server = new FakeMariaDbServer(initialPlugin, CLEAR_PASSWORD, serverTls);
+    try (server) {
+      assertThatThrownBy(() -> connectDirectly(server.port(), "trust", secret))
+          .isInstanceOf(SQLException.class);
+    }
+
+    byte[] password = secret.getBytes(StandardCharsets.UTF_8);
+    assertThat(server.tlsHandshakes()).isEqualTo(1);
+    assertThat(server.handshakeResponses()).isEqualTo(1);
+    assertThat(contains(server.handshakeResponse(), password))
+        .as("인증 응답의 비밀번호")
+        .isEqualTo(initialPlugin.equals(CLEAR_PASSWORD));
+    assertThat(server.authSwitches()).isEqualTo(1);
+    assertThat(server.switchResponses()).as("mysql_clear_password 의 응답").isEqualTo(1);
+    assertThat(server.fullAuthRequests()).isZero();
+    byte[] cleartext = (secret + "\0").getBytes(StandardCharsets.UTF_8);
+    assertThat(contains(server.received(), cleartext)).as("복호화한 바이트에 평문 비밀번호").isTrue();
   }
 
   /** Provider 를 거치지 않고 드라이버에 caching_sha2_password 를 허용하는 목록(verify-ca 이상의 목록)으로 직접 접속한다. */
@@ -251,9 +293,10 @@ class MariaDbAuthenticationWireTest {
 
   /**
    * MariaDB 클라이언트/서버 프로토콜의 인증 단계만 흉내 내는 로컬 서버. 연결마다 첫 인사(protocol 10, 기본 플러그인은 생성자의 값, TLS 서버면
-   * CLIENT_SSL)를 보내고, TLS 서버면 SSLRequest 뒤에 TLS 로 바꾼다. 인증 응답을 받으면 caching_sha2_password 로 인증 전환을
-   * 보내고, 그 응답(스크램블)을 받으면 전체 인증(0x01 0x04)을 요구하고, 그 다음 패킷 하나를 받으면 접근 거부(1045)로 끝낸다. 클라이언트가 보낸 바이트는
-   * 모두(TLS 는 복호화해서) 남긴다.
+   * CLIENT_SSL)를 보내고, TLS 서버면 SSLRequest 뒤에 TLS 로 바꾼다. 인증 응답을 받으면 생성자의 전환 플러그인으로 인증 전환을 보낸다. 전환
+   * 플러그인이 caching_sha2_password 이면 그 응답(스크램블)을 받은 뒤 전체 인증(0x01 0x04)을 요구하고 그 다음 패킷 하나를 받으면, 다른
+   * 플러그인(mysql_clear_password)이면 그 응답을 받으면 바로 접근 거부(1045)로 끝낸다. 클라이언트가 보낸 바이트는 모두(TLS 는 복호화해서) 남기고,
+   * 인증 응답은 따로도 남긴다.
    */
   private static final class FakeMariaDbServer implements AutoCloseable {
     private static final long CLIENT_CONNECT_WITH_DB = 8;
@@ -266,9 +309,11 @@ class MariaDbAuthenticationWireTest {
     private static final int UTF8MB4_GENERAL_CI = 45;
 
     private final String initialPlugin;
+    private final String switchPlugin;
     private final SSLContext tls;
     private final ServerSocket socket = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
     private final ByteArrayOutputStream received = new ByteArrayOutputStream();
+    private volatile byte[] handshakeResponse = new byte[0];
     private final AtomicInteger handshakesSent = new AtomicInteger();
     private final AtomicInteger tlsHandshakes = new AtomicInteger();
     private final AtomicInteger handshakeResponses = new AtomicInteger();
@@ -278,8 +323,10 @@ class MariaDbAuthenticationWireTest {
     private final AtomicInteger packetsAfterFullAuth = new AtomicInteger();
     private final Thread acceptor = new Thread(this::serve, "fake-mariadb-auth");
 
-    FakeMariaDbServer(String initialPlugin, SSLContext tls) throws IOException {
+    FakeMariaDbServer(String initialPlugin, String switchPlugin, SSLContext tls)
+        throws IOException {
       this.initialPlugin = initialPlugin;
+      this.switchPlugin = switchPlugin;
       this.tls = tls;
       acceptor.setDaemon(true);
       acceptor.start();
@@ -317,6 +364,10 @@ class MariaDbAuthenticationWireTest {
       return packetsAfterFullAuth.get();
     }
 
+    byte[] handshakeResponse() {
+      return handshakeResponse.clone();
+    }
+
     byte[] received() {
       synchronized (received) {
         return received.toByteArray();
@@ -339,8 +390,10 @@ class MariaDbAuthenticationWireTest {
       Packets packets = new Packets(raw.getInputStream(), raw.getOutputStream());
       packets.write(0, initialHandshake(seed));
       handshakesSent.incrementAndGet();
-      byte[] first = packets.read();
-      if (tls != null && first.length == 32 && (littleEndian(first, 0, 4) & CLIENT_SSL) != 0) {
+      byte[] response = packets.read();
+      if (tls != null
+          && response.length == 32
+          && (littleEndian(response, 0, 4) & CLIENT_SSL) != 0) {
         SSLSocket secured =
             (SSLSocket)
                 tls.getSocketFactory()
@@ -349,13 +402,14 @@ class MariaDbAuthenticationWireTest {
         secured.startHandshake();
         tlsHandshakes.incrementAndGet();
         packets = packets.over(secured.getInputStream(), secured.getOutputStream());
-        packets.read();
+        response = packets.read();
       }
+      handshakeResponse = response;
       handshakeResponses.incrementAndGet();
 
       ByteArrayOutputStream authSwitch = new ByteArrayOutputStream();
       authSwitch.write(0xFE);
-      authSwitch.write(CACHING_SHA2.getBytes(StandardCharsets.US_ASCII));
+      authSwitch.write(switchPlugin.getBytes(StandardCharsets.US_ASCII));
       authSwitch.write(0);
       authSwitch.write(seed);
       authSwitch.write(0);
@@ -364,10 +418,12 @@ class MariaDbAuthenticationWireTest {
       packets.read();
       switchResponses.incrementAndGet();
 
-      packets.reply(new byte[] {0x01, 0x04});
-      fullAuthRequests.incrementAndGet();
-      packets.read();
-      packetsAfterFullAuth.incrementAndGet();
+      if (switchPlugin.equals(CACHING_SHA2)) {
+        packets.reply(new byte[] {0x01, 0x04});
+        fullAuthRequests.incrementAndGet();
+        packets.read();
+        packetsAfterFullAuth.incrementAndGet();
+      }
 
       ByteArrayOutputStream denied = new ByteArrayOutputStream();
       denied.write(0xFF);

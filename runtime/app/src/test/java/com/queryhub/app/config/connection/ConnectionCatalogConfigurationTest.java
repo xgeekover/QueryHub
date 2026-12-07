@@ -22,15 +22,19 @@ import com.queryhub.application.connection.TestConnectionUseCase;
 import com.queryhub.application.secret.SecretCipher;
 import com.queryhub.domain.connection.ConnectionCatalogException;
 import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
+import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionName;
 import com.queryhub.domain.connection.ConnectionPassword;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.StoredConnection;
 import com.queryhub.domain.connection.TlsModeOrder;
 import com.zaxxer.hikari.HikariDataSource;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -155,6 +159,74 @@ class ConnectionCatalogConfigurationTest {
         .as("Boot 의 TransactionTemplate 도 같은 관리자를 쓴다")
         .isSameAs(manager);
     assertThat(context.getBeansOfType(StoredPasswordKeyReport.class)).hasSize(1);
+  }
+
+  /**
+   * P1-10 AC4: 앱의 Provider 로 만든 유스케이스(컨텍스트의 빈)는 ORACLE 을 다루고 MSSQL 에는 여전히 UNSUPPORTED_DATABASE_TYPE
+   * 으로 답한다. ORACLE 은 실제 Oracle Provider 의 검사와 TLS 순서를 쓰고, 닫힌 로컬 포트라 UNREACHABLE 이다.
+   */
+  @Test
+  void theAppsUseCaseHandlesOracleAndStillAnswersUnsupportedForMssql() throws Exception {
+    TestConnectionUseCase useCase = context.getBean(TestConnectionUseCase.class);
+    assertThat(useCase.supportedTypes())
+        .containsExactlyInAnyOrder(
+            DatabaseType.POSTGRESQL, DatabaseType.MARIADB, DatabaseType.ORACLE);
+    int closedPort;
+    try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      closedPort = socket.getLocalPort();
+    }
+
+    ConnectionSettings oracle =
+        new ConnectionSettings(
+            DatabaseType.ORACLE,
+            "127.0.0.1",
+            closedPort,
+            "FREEPDB1",
+            "qh_reader",
+            Duration.ofSeconds(3),
+            1,
+            Map.of("sslMode", "verify-full"));
+    useCase.checkSettings(oracle);
+    assertThat(useCase.tlsModeOrder(DatabaseType.ORACLE).orElseThrow().values())
+        .containsExactly("disable", "verify-ca", "verify-full");
+    assertThat(useCase.test(oracle, password()).failureKind())
+        .isEqualTo(ConnectionFailureKind.UNREACHABLE);
+    ConnectionSettings sysdba =
+        new ConnectionSettings(
+            DatabaseType.ORACLE,
+            "127.0.0.1",
+            closedPort,
+            "FREEPDB1",
+            "sys as sysdba",
+            Duration.ofSeconds(3),
+            1,
+            Map.of());
+    assertThatThrownBy(() -> useCase.checkSettings(sysdba))
+        .isInstanceOfSatisfying(
+            InvalidConnectionSettingsException.class,
+            refused -> assertThat(refused.field()).isEqualTo("username"));
+
+    ConnectionSettings mssql =
+        new ConnectionSettings(
+            DatabaseType.MSSQL,
+            "127.0.0.1",
+            closedPort,
+            "app",
+            "qh_reader",
+            Duration.ofSeconds(3),
+            1,
+            Map.of());
+    assertThat(useCase.test(mssql, password()).failureKind())
+        .isEqualTo(ConnectionFailureKind.UNSUPPORTED_DATABASE_TYPE);
+    assertThatThrownBy(() -> useCase.checkSettings(mssql))
+        .isInstanceOfSatisfying(
+            InvalidConnectionSettingsException.class,
+            refused -> {
+              assertThat(refused.field()).isEqualTo("type");
+              assertThat(refused.rejectedOption()).isNull();
+            });
+    assertThatThrownBy(() -> useCase.tlsModeOrder(DatabaseType.MSSQL))
+        .isInstanceOf(InvalidConnectionSettingsException.class);
   }
 
   @Test

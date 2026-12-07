@@ -12,7 +12,7 @@
 | `GET /actuator/health/liveness` | 200 `{"status":"UP"}` |
 | `GET /actuator/health/readiness` | 200 `{"status":"UP"}`. Metadata 저장소를 포함하지 않는다(넣을지는 계획) |
 | `GET /admin/api/v1/runtime` | 200 런타임 상태 (아래 예) |
-| `GET`·`POST /admin/api/v1/connections`, `GET`·`PUT`·`DELETE /admin/api/v1/connections/{id}`, `POST /admin/api/v1/connections/{id}/test` | 연결 리소스 (P1-09 (커밋 전), 아래 「연결 리소스」) |
+| `GET`·`POST /admin/api/v1/connections`, `GET`·`PUT`·`DELETE /admin/api/v1/connections/{id}`, `POST /admin/api/v1/connections/{id}/test` | 연결 리소스 (P1-09, caf7a72 (2026-12-07), 아래 「연결 리소스」) |
 | 그 밖의 모든 경로 (다른 actuator 엔드포인트, `/api/v1/**` 포함) | 404 `NOT_FOUND` |
 
 - actuator 는 `health` 만 공개한다(`runtime/app/src/main/resources/application.yml` 의 `management.endpoints.web.exposure.include: health`, `show-details: never`, `probes.enabled: true`).
@@ -53,7 +53,7 @@
 }
 ```
 
-- 선택 키 `field` (P1-09 (커밋 전)): 요청의 어느 필드가 틀렸는지 API 필드 이름으로 말한다(예: `"field": "port"`). 값은 `[a-z][A-Za-z0-9]{0,63}` 만이고 요청이 보낸 속성 이름은 들어가지 않는다. 필드가 없는 오류에는 키 자체가 없으므로 다른 응답은 P1-08b 까지와 같다. 지금은 연결 리소스만 쓴다(아래 「연결 리소스」의 오류 표).
+- 선택 키 `field` (P1-09, caf7a72 (2026-12-07)): 요청의 어느 필드가 틀렸는지 API 필드 이름으로 말한다(예: `"field": "port"`). 값은 `[a-z][A-Za-z0-9]{0,63}` 만이고 요청이 보낸 속성 이름은 들어가지 않는다. 필드가 없는 오류에는 키 자체가 없으므로 다른 응답은 P1-08b 까지와 같다. 지금은 연결 리소스만 쓴다(아래 「연결 리소스」의 오류 표).
 - 응답에는 예외 메시지, 클래스 이름, 스택 트레이스, SQL, DB 정보를 넣지 않는다. 500 의 상세 내용은 서버 로그에 `requestId` 와 함께 ERROR 로 남는다(`GlobalExceptionHandler`, `QueryHubErrorController`; Boot 기본 오류 속성도 `application.yml` 의 `spring.web.error.include-*` 로 막는다).
 - 없는 경로(404), 지원하지 않는 메서드(405, `Allow` 헤더 포함), 지원하지 않는 Content-Type(415), 깨진 요청(400)도 같은 형식이다.
 
@@ -112,7 +112,7 @@
 결정과 이유는 [ADR-015](ADR/ADR-015-desktop-fixed-port-and-cors.md)(제안)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/cors/AdminCorsConfiguration.java`, `AdminCorsProperties.java`, 설정 `runtime/app/src/main/resources/application-desktop.yml` 의 `queryhub.admin.cors.allowed-origins`.
 
 - 허용 출처: `tauri://localhost`(macOS·Linux 의 WebView), `http://tauri.localhost`(Windows, 미검증) 두 개뿐이다.
-- 범위: `/admin/api/v1/**` 만(`PATH_PATTERN`). 메서드는 GET, POST, PUT, DELETE(`ALLOWED_METHODS`, P1-09 (커밋 전), 사람의 결정 Q1. P1-08b 까지는 GET 만). 사전 요청의 `Access-Control-Allow-Methods` 는 `GET,POST,PUT,DELETE` 한 줄이다. PATCH 와 HEAD 의 사전 요청은 거부된다.
+- 범위: `/admin/api/v1/**` 만(`PATH_PATTERN`). 메서드는 GET, POST, PUT, DELETE(`ALLOWED_METHODS`, P1-09, caf7a72 (2026-12-07), 사람의 결정 Q1. P1-08b 까지는 GET 만). 사전 요청의 `Access-Control-Allow-Methods` 는 `GET,POST,PUT,DELETE` 한 줄이다. PATCH 와 HEAD 의 사전 요청은 거부된다.
 - 요청 헤더는 `Authorization` 과 `Content-Type` 만(`ALLOWED_HEADERS`. `Content-Type` 은 P1-09). 요청한 헤더가 모두 허용될 때만 사전 요청이 통과하고, `Access-Control-Allow-Headers` 는 허용된 요청 헤더를 되돌려준다. 다른 헤더(`If-Match`, `X-Foo` 등)가 하나라도 있으면 사전 요청 전체가 거부된다.
 - 자격 증명 없음(`Access-Control-Allow-Credentials` 없음), 노출 헤더 `X-Request-Id`, 사전 요청 캐시 1800 초(`MAX_AGE_SECONDS`), `Vary: Origin`.
 - 토큰: 사전 요청(OPTIONS)에는 토큰 없이 답한다. 실제 요청은 쓰기를 포함해 모두 관리자 토큰이 필요하다. 허용 출처의 토큰 없는 요청은 401 `UNAUTHORIZED` 와 `WWW-Authenticate: Bearer` 이고 `Access-Control-Allow-Origin` 이 한 번 붙는다. P1-03 부터 CORS 는 관리 보안 체인 안에서 처리하므로 허용 출처의 401·403 에도 그 헤더가 붙는다. Origin 없는 토큰 없는 `text/plain` 단순 POST 도 401 이다.
@@ -121,7 +121,7 @@
 - 출처 값은 `scheme://host[:port]`(http, https, tauri)만 받는다. `*`, `null`, 경로가 있는 값은 기동을 실패시킨다.
 - 개발 서버(`http://localhost:1420`)의 UI 는 같은 출처의 `/admin/api` 로 요청하고, Vite 프록시가 Origin 헤더를 지워 `http://127.0.0.1:18580` 으로 넘긴다(`desktop/vite.config.ts`). 그래서 런타임은 개발 출처를 허용하지 않는다.
 
-### 연결 리소스 (구현됨, P1-09 (커밋 전))
+### 연결 리소스 (구현됨, P1-09, caf7a72 (2026-12-07))
 
 결정은 [ADR-029](ADR/ADR-029-connection-admin-api.md)(제안. CORS, JDBC URL, 인증 제한은 사람의 결정 Q1–Q5)에 있고, 저장 규칙과 새 비밀번호 없는 수정의 정책은 [ADR-028](ADR/ADR-028-connection-storage.md)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/connection/`. 모든 경로는 위 「관리자 토큰 인증」의 토큰과 desktop 의 루프백·Host 검사를 거친다(토큰이 없으면 매핑하지 않은 메서드도 401). 응답 본문과 헤더, 로그에는 비밀번호와 암호문이 나오지 않는다([SECURITY.md](SECURITY.md) 「연결 관리 API」).
 
@@ -198,21 +198,21 @@
 | 필드 | 타입 | 규칙 |
 |---|---|---|
 | `name` | 문자열 | NFC 로 정규화한 뒤 1–100 코드 포인트, 제어·서식 문자와 앞뒤 공백 없음. 대소문자를 무시하고 유일하다(아니면 409 `NAME_TAKEN`) |
-| `type` | 문자열 | `POSTGRESQL` 또는 `MARIADB`, 대소문자까지 정확히. 다른 `DatabaseType` 이름(`ORACLE` 등)은 field 없는 400 `INVALID_PARAMETER` |
+| `type` | 문자열 | `POSTGRESQL`, `MARIADB`, `ORACLE`(P1-10 (커밋 전)) 가운데 하나, 대소문자까지 정확히. Provider 가 없는 `DatabaseType` 이름(지금은 `MSSQL`)은 field 없는 400 `INVALID_PARAMETER` |
 | `host` | 문자열 | 호스트 이름이나 IP 주소(IPv6 는 대괄호 없이). 공백 없음. 저장한 문자열 그대로 비교한다(아래) |
 | `port` | 정수 | 1–65535 |
-| `databaseName` | 문자열 | 1–128 자의 글자, 숫자, `_ $ - .` |
-| `username` | 문자열 | 1–128 자, 제어 문자와 앞뒤 공백 없음 |
+| `databaseName` | 문자열 | 1–128 자의 글자, 숫자, `_ $ - .`. Oracle 에서는 서비스 이름이다(예: `FREEPDB1`, `orclpdb1.example.com`. SID 와 TNS 별칭은 받지 않는다, [ADR-030](ADR/ADR-030-oracle-provider.md) 결정 1) |
+| `username` | 문자열 | 1–128 자, 제어 문자와 앞뒤 공백 없음. Oracle 은 따옴표 없는 식별자 `[A-Za-z][A-Za-z0-9_$#]{0,127}` 만 받는다(P1-10 의 사람의 결정 Q4, `C##` 공통 사용자 포함). `sys as sysdba`, 프록시 `a[b]`, 공백, 큰따옴표 이름은 field `username` 의 400 이다 |
 | `connectTimeoutSeconds` | 정수 | 1–120 |
 | `maxPoolSize` | 정수 | 1–20 |
-| `options` | 객체(문자열 → 문자열) | Provider 의 허용 목록만: PostgreSQL `sslmode`(disable, allow, prefer, require, verify-ca, verify-full), MariaDB `sslMode`(disable, trust, verify-ca, verify-full). 그 밖의 이름과 값은 field `options` 의 400 |
+| `options` | 객체(문자열 → 문자열) | Provider 의 허용 목록만: PostgreSQL `sslmode`(disable, allow, prefer, require, verify-ca, verify-full), MariaDB `sslMode`(disable, trust, verify-ca, verify-full), Oracle `sslMode`(disable, verify-ca, verify-full. P1-10 (커밋 전), 아래). 그 밖의 이름과 값은 field `options` 의 400 |
 | `enabled` | 불리언 | 필수 |
 | `password` | 문자열 | POST 는 필수. PUT 은 없거나 null 이면 새 비밀번호 없음. 1–1024 자, 짝 없는 서로게이트 없음 |
 | `version` | 정수 | PUT 만, 필수. 마지막으로 읽은 `version`. POST 에 있으면 알 수 없는 속성이다 |
 
 - 타입은 엄격하다: `"5432"`, `5432.7`, `"true"`, `1`(불리언 자리), 문자열 자리의 숫자는 모두 그 필드의 400 이다. 여러 오류가 있으면 문서 순서의 첫째가 답이 된다.
 - 원시 JDBC URL 은 받지 않는다(사람의 결정 Q3). `jdbcUrl` 을 포함해 위 표에 없는 속성은 모두 field 없는 400 `INVALID_REQUEST` 이고, 이름도 값도 응답에 나오지 않는다.
-- **새 비밀번호 없는 PUT (ADR-028 결정 4).** 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면 400 `PASSWORD_REQUIRED` 이고 아무것도 쓰지 않는다. 옵션을 지우면 드라이버 기본값(PostgreSQL `prefer`, MariaDB `disable`)으로 옮긴 것으로 본다. 데이터베이스 이름, TLS 가 아닌 옵션, 같거나 강한 TLS 모드만 바꾸면 200 이다(비밀번호를 다시 암호화한다). 이름, 접속 제한 시간, 풀 크기, 사용 여부만 바꾸면 저장된 암호문이 그대로다.
+- **새 비밀번호 없는 PUT (ADR-028 결정 4).** 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면 400 `PASSWORD_REQUIRED` 이고 아무것도 쓰지 않는다. 옵션을 지우면 드라이버 기본값(PostgreSQL `prefer`, MariaDB `disable`, Oracle `disable`)으로 옮긴 것으로 본다. 데이터베이스 이름, TLS 가 아닌 옵션, 같거나 강한 TLS 모드만 바꾸면 200 이다(비밀번호를 다시 암호화한다). 이름, 접속 제한 시간, 풀 크기, 사용 여부만 바꾸면 저장된 암호문이 그대로다.
 - **호스트는 문자열로 비교한다 (P108-3).** 대소문자(`DB-01` 과 `db-01`), IPv6 표기(`::1` 과 `0:0:0:0:0:0:0:1`), 같은 서버의 다른 이름이나 주소로만 바꿔도 「호스트가 바뀐 것」이라 비밀번호를 함께 보내야 한다. 실패 닫힘이고 설계대로다. 반대로 같은 이름이 DNS 에서 다른 주소로 풀리는 것은 이 비교로 막지 못한다.
 - **동시성.** PUT 의 `version` 이 저장된 버전과 다르면 409 `VERSION_CONFLICT` 이고 아무것도 쓰지 않는다. 다시 GET 한 뒤 고친다. DELETE 는 버전을 보지 않으므로 다른 사람이 방금 고친 연결도 지운다.
 - **드문 503.** 쓰기 중의 `NAME_TAKEN`, `VERSION_CONFLICT`, `NOT_FOUND` 가 드물게 503 `STORE_BUSY` 로 보일 수 있다. 롤백 순간에 다른 프로세스(예: 저장소 파일을 연 `sqlite3`)가 쓰기 잠금을 5 초보다 오래 쥐었을 때이고 아무것도 쓰이지 않았다(ADR-028 「결과」, P108-8). 커밋된 쓰기가 같은 창에서 503 으로 보고될 수도 있으므로 503 뒤에는 GET 으로 상태를 확인한다.
@@ -228,7 +228,7 @@
 | PUT 의 `version` 이 없거나 null 이거나 정수가 아님 | 400 | `INVALID_PARAMETER` | `version` |
 | 빈 비밀번호, 1024 자 초과, 짝 없는 서로게이트 | 400 | `INVALID_PARAMETER` | `password` |
 | 허용하지 않는 옵션 이름이나 값 | 400 | `INVALID_PARAMETER` | `options` (메시지 끝의 「옵션: <이름>」은 요청의 옵션 이름을 그대로 돌려준다. 이름은 `[A-Za-z][A-Za-z0-9_.-]{0,63}` 만 받고, 값은 어디에도 나오지 않는다) |
-| 저장하지 못하는 DB 종류(`ORACLE` 등) | 400 | `INVALID_PARAMETER` | 없음 |
+| 저장하지 못하는 DB 종류(`MSSQL`. `ORACLE` 은 P1-10 (커밋 전)부터 저장한다) | 400 | `INVALID_PARAMETER` | 없음 |
 | 새 비밀번호 없는 수정이 정책에 걸림 | 400 | `PASSWORD_REQUIRED` | 없음 |
 | 토큰 없음·틀림 | 401 | `UNAUTHORIZED` | 없음 |
 | desktop 의 루프백·Host 검사 실패 | 403 | `FORBIDDEN` | 없음 |
@@ -250,6 +250,23 @@
 #### 인증 방식의 제한 (P1-09, 사람의 결정 Q4)
 
 연결 시험과 풀은 TLS 모드에 따라 드라이버가 받아들일 인증 방식을 좁힌다([ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 10). 서버를 검증하지 않는 모드(PostgreSQL 은 옵션 없음·disable·allow·prefer·require, MariaDB 는 옵션 없음·disable·trust)에서는 평문 계열 인증(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`)과 MariaDB `caching_sha2_password`(Connector/J 3.5.11 은 trust 에서 전체 인증이면 평문 비밀번호를 보낸다)를 쓰는 서버에 접속할 수 없다. GSS/Kerberos·SSPI 는 모든 모드에서 막힌다. verify-ca·verify-full 에서는 평문·PAM 인증과 `caching_sha2_password` 가 된다. scram-sha-256, md5, mysql_native_password, client_ed25519, parsec 은 영향이 없다. 거부는 막힌 방식에 아무것도 보내기 전에 일어나고, 시험 결과로는 `UNREACHABLE` 이다.
+
+Oracle(P1-10 (커밋 전))에는 이런 인증 방식 목록이 없다. 사용자 이름 규칙(위 표)과 고정 속성 `oracle.jdbc.allowedLogonVersion=12` 만 강제하고, 인증 실패는 서버의 ORA-01017 로 `AUTHENTICATION_FAILED` 다. 잠긴 계정(ORA-28000), 만료된 비밀번호(28001), CREATE SESSION 권한 없음(1045)은 `CONNECTION_FAILED` 다. 강제하는 것과 하지 않는 것은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md) 「인증 방식의 제한」이다.
+
+#### Oracle 의 `sslMode` 와 `databaseName` (P1-10 (커밋 전))
+
+Oracle 의 TLS 는 드라이버 속성이 아니라 URL 의 프로토콜로 고른다. 그래서 `sslMode` 는 Provider 가 해석하는 옵션이고 드라이버에 넘기지 않는다([ADR-030](ADR/ADR-030-oracle-provider.md) 결정 2, P1-10 의 사람의 결정 Q2 「disable < verify-ca < verify-full (권장)」).
+
+| `sslMode` | URL | 서버 확인 |
+|---|---|---|
+| 없음, `disable` | `jdbc:oracle:thin:@//<host>:<port>/<databaseName>` (일반 TCP) | 없음. 서버가 요구하면 Oracle 자체 암호화는 된다 |
+| `verify-ca` | `jdbc:oracle:thin:@tcps://<host>:<port>/<databaseName>` | 인증서 체인(JDK 기본 신뢰 저장소) |
+| `verify-full` | 같은 `tcps://` | 체인과 호스트(인증서의 CN 또는 SAN) |
+
+- 순서는 disable < verify-ca < verify-full 이고 옵션이 없으면 disable 이다. 새 비밀번호 없는 PUT 에서 이 순서로 약해지면 400 `PASSWORD_REQUIRED` 다(위).
+- 값은 위 셋과 대소문자까지 정확히 같아야 한다(`Disable`, `require`, `trust` 등은 field `options` 의 400). 자체 서명 인증서는 JDK 신뢰 저장소에 넣는다. 전자 지갑은 받지 않는다.
+- `databaseName` 은 리스너가 아는 서비스 이름이다. 모르는 서비스는 연결 시험에서 `DATABASE_NOT_FOUND`(ORA-12514)다.
+- 실제 TCPS 서버로는 시험하지 않았다(BACKLOG P110-3).
 
 ## 계획
 
@@ -282,7 +299,7 @@
 
 설계 §5.3.
 
-- 리소스: `connections`(구현됨, P1-09 (커밋 전): 목록·만들기·읽기·고치기·지우기와 저장된 연결의 시험, 위 「연결 리소스」), `sql-definitions`, `api-definitions`, `api-keys`, `executions`, `dashboard`, `exports`, `runtime`(구현됨: `GET` 하나), `settings`.
+- 리소스: `connections`(구현됨, P1-09, caf7a72 (2026-12-07): 목록·만들기·읽기·고치기·지우기와 저장된 연결의 시험, 위 「연결 리소스」), `sql-definitions`, `api-definitions`, `api-keys`, `executions`, `dashboard`, `exports`, `runtime`(구현됨: `GET` 하나), `settings`.
 - 주요 동작: 연결 테스트(저장된 연결은 구현됨. 저장하지 않은 초안의 시험 `POST /admin/api/v1/connections/test` 는 연결 화면과 함께 검토한다, Phase 6), SQL 파라미터 감지·테스트 실행·이력, 엔드포인트 중복 검사, API 활성·비활성, API 서비스 시작·중지, 런타임 상태.
 - API Key 원문은 생성 응답에서 한 번만 내려간다([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md), Phase 4).
 - 헬스 체크는 인증 없이 접근할 수 있어야 한다(Tauri 감독, Docker healthcheck).

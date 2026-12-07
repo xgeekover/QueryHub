@@ -11,6 +11,7 @@ import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
+import com.queryhub.domain.connection.InvalidConnectionSettingsException.ProviderFieldRule;
 import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
 import java.sql.DriverManager;
@@ -24,6 +25,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -577,6 +579,108 @@ class JdbcDatabaseProviderTest {
                 new FakeDriver(), DatabaseType.POSTGRESQL, Map.of("sslMode", Set.of())));
     assertThatThrownBy(() -> careless.checkSettings(settings(Map.of())))
         .isInstanceOf(IllegalStateException.class);
+  }
+
+  // --- P1-10 F4b: Provider 의 필드 규칙은 checkSettings, testConnection, 풀 열기 모두에 걸린다 ---
+
+  private static final Pattern PLAIN_IDENTIFIER = Pattern.compile("[A-Za-z][A-Za-z0-9_$#]{0,127}");
+
+  /** Oracle Provider 의 사용자 이름 규칙과 같은 모양의 시험용 규칙 (규칙 자체는 run B 의 OracleJdbcProviderTest 가 고정한다). */
+  static void refuseUnlessPlainIdentifier(ConnectionSettings settings) {
+    if (!PLAIN_IDENTIFIER.matcher(settings.username()).matches()) {
+      throw InvalidConnectionSettingsException.providerRule(
+          ProviderFieldRule.UNQUOTED_IDENTIFIER_USERNAME);
+    }
+  }
+
+  static ConnectionSettings settingsFor(String username, Map<String, String> options) {
+    return new ConnectionSettings(
+        DatabaseType.POSTGRESQL,
+        "db.example.com",
+        5432,
+        "app",
+        username,
+        Duration.ofSeconds(2),
+        2,
+        options);
+  }
+
+  /** 필드 이름과 고정 메시지만 있고, 옵션 이름도 원인도 값(VALMARK 표시)도 없다. */
+  static void assertUsernameRefusal(InvalidConnectionSettingsException refused) {
+    assertThat(refused.field()).isEqualTo("username");
+    assertThat(refused.getMessage())
+        .isEqualTo(ProviderFieldRule.UNQUOTED_IDENTIFIER_USERNAME.message());
+    assertThat(refused.rejectedOption()).isNull();
+    assertThat(refused.getCause()).isNull();
+    assertThat(refused.getMessage()).doesNotContain("VALMARK");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "sys as sysdba",
+        "VALMARK as sysdba",
+        "a[b]",
+        "VALMARK[proxy]",
+        "scott/tiger",
+        "\"Quoted\"",
+        "u@x",
+        "a b",
+        "1abc",
+        "VALMARK-x"
+      })
+  void theProviderFieldRuleRefusesThroughEveryPathWithoutTheValueOrADriverCall(String username)
+      throws Exception {
+    FakeDriver driver = new FakeDriver();
+    FakeProviderSpi spi = new FakeProviderSpi(driver);
+    spi.fieldCheck = JdbcDatabaseProviderTest::refuseUnlessPlainIdentifier;
+    JdbcDatabaseProvider provider = new JdbcDatabaseProvider(spi);
+    ConnectionSettings settings = settingsFor(username, Map.of("sslMode", "require"));
+    String logs;
+    try (LogCapture capture = new LogCapture();
+        HikariConnectionPools pools = new HikariConnectionPools(List.of(spi), Duration.ZERO)) {
+      assertThatThrownBy(() -> provider.checkSettings(settings))
+          .isInstanceOfSatisfying(
+              InvalidConnectionSettingsException.class,
+              JdbcDatabaseProviderTest::assertUsernameRefusal);
+      ConnectionPassword password = password();
+      assertThatThrownBy(() -> provider.testConnection(settings, password))
+          .isInstanceOfSatisfying(
+              InvalidConnectionSettingsException.class,
+              JdbcDatabaseProviderTest::assertUsernameRefusal);
+      assertThat(password.isDestroyed()).as("호출한 쪽의 비밀번호는 그대로다").isFalse();
+      ConnectionId id = new ConnectionId("f1");
+      assertThatThrownBy(() -> pools.open(id, settings, password()))
+          .isInstanceOfSatisfying(
+              InvalidConnectionSettingsException.class,
+              JdbcDatabaseProviderTest::assertUsernameRefusal);
+      assertThat(pools.isOpen(id)).isFalse();
+      logs = capture.text();
+    }
+    assertThat(spi.fieldCheckCalls).hasValue(3);
+    assertThat(driver.connects).hasValue(0);
+    assertThat(logs).doesNotContain("VALMARK").doesNotContain(username);
+  }
+
+  @Test
+  void theProviderFieldRuleAcceptsPlainIdentifiersOnEveryPath() throws Exception {
+    FakeDriver driver = new FakeDriver();
+    FakeProviderSpi spi = new FakeProviderSpi(driver);
+    spi.fieldCheck = JdbcDatabaseProviderTest::refuseUnlessPlainIdentifier;
+    JdbcDatabaseProvider provider = new JdbcDatabaseProvider(spi);
+    try (HikariConnectionPools pools = new HikariConnectionPools(List.of(spi), Duration.ZERO)) {
+      int n = 0;
+      for (String username : List.of("qh_reader", "C##APP", "APP$1")) {
+        ConnectionSettings settings = settingsFor(username, Map.of());
+        provider.checkSettings(settings);
+        assertThat(provider.testConnection(settings, password()).succeeded()).as(username).isTrue();
+        ConnectionId id = new ConnectionId("ok" + n++);
+        pools.open(id, settings, password());
+        assertThat(pools.isOpen(id)).isTrue();
+      }
+    }
+    assertThat(driver.connects).as("testConnection 세 번만 접속한다 (풀은 열 때 접속하지 않는다)").hasValue(3);
   }
 
   static List<Thread> liveTestThreads() {

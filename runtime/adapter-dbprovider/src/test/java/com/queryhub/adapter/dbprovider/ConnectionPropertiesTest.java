@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.domain.connection.ConnectionFailureKind;
+import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
@@ -122,5 +123,91 @@ class ConnectionPropertiesTest {
     assertThat(result.failureKind()).isEqualTo(ConnectionFailureKind.OPTION_REJECTED);
     assertThat(result.rejectedOption()).isEqualTo("sslMode");
     assertThat(spi.driver.connects).hasValue(0);
+  }
+
+  // --- P1-10 F4: Provider 가 스스로 해석하는 옵션, Provider 의 필드 규칙 ---
+
+  @Test
+  void theDefaultSpiInterpretsNoOptionAndChecksNoField() {
+    JdbcProviderSpi bare = spi(Map.of("sslMode", FakeProviderSpi.SSL_MODES));
+    // FakeProviderSpi 의 interpreted, fieldCheck 가 null 이면 SPI 의 기본 구현이 불린다.
+    assertThat(bare.interpretedOptions()).isEmpty();
+    bare.checkFields(JdbcDatabaseProviderTest.settings(Map.of()));
+    assertThat(build(bare, "sslMode", "require")).containsEntry("sslMode", "require");
+  }
+
+  @Test
+  void anInterpretedOptionIsCheckedLikeAnyOptionButNeverReachesTheDriver() {
+    FakeProviderSpi spi = new FakeProviderSpi(new FakeDriver());
+    spi.interpreted = Set.of("sslMode");
+    for (String value : FakeProviderSpi.TLS_MODE_ORDER.values()) {
+      assertThat(build(spi, "sslMode", value))
+          .as(value)
+          .containsOnlyKeys("connectTimeout", "allowLocalInfile");
+    }
+    // 값 검사는 그대로다: 대소문자 변형과 목록 밖의 값은 옵션 이름만 밝혀 거부된다.
+    for (String value : new String[] {"REQUIRE", "Disable", "verify_full", ""}) {
+      assertThatThrownBy(() -> build(spi, "sslMode", value))
+          .as("[%s]", value)
+          .isInstanceOfSatisfying(
+              InvalidConnectionSettingsException.class,
+              refused -> {
+                assertThat(refused.rejectedOption()).isEqualTo("sslMode");
+                assertThat(refused.getMessage())
+                    .isEqualTo(ConnectionFailureKind.OPTION_REJECTED.message("sslMode"));
+              });
+    }
+    // 해석하지 않는 다른 허용 옵션은 그대로 드라이버로 간다.
+    FakeProviderSpi two =
+        spi(Map.of("sslMode", FakeProviderSpi.SSL_MODES, "tcpKeepAlive", Set.of("true")));
+    two.interpreted = Set.of("sslMode");
+    assertThat(
+            ConnectionProperties.build(
+                two,
+                JdbcDatabaseProviderTest.settings(
+                    Map.of("sslMode", "require", "tcpKeepAlive", "true"))))
+        .containsEntry("tcpKeepAlive", "true")
+        .doesNotContainKey("sslMode");
+  }
+
+  @Test
+  void anInterpretedOptionOutsideTheAllowedOptionsIsAProviderBug() {
+    FakeProviderSpi spi = new FakeProviderSpi(new FakeDriver());
+    spi.interpreted = Set.of("tlsMode");
+    assertThatThrownBy(
+            () -> ConnectionProperties.build(spi, JdbcDatabaseProviderTest.settings(Map.of())))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("tlsMode");
+    FakeProviderSpi nullSet = new FakeProviderSpi(new FakeDriver());
+    nullSet.interpreted = null;
+    assertThat(ConnectionProperties.build(nullSet, JdbcDatabaseProviderTest.settings(Map.of())))
+        .containsOnlyKeys("connectTimeout", "allowLocalInfile");
+  }
+
+  @Test
+  void theFieldRuleRunsBeforeTheOptionsAndNamesOnlyTheFieldWithAFixedMessage() {
+    FakeProviderSpi spi = new FakeProviderSpi(new FakeDriver());
+    spi.fieldCheck = JdbcDatabaseProviderTest::refuseUnlessPlainIdentifier;
+    // 필드와 옵션이 모두 틀리면 필드가 먼저 보고된다.
+    ConnectionSettings both =
+        JdbcDatabaseProviderTest.settingsFor("VALMARK x", Map.of("socketFactory", "y"));
+    assertThatThrownBy(() -> ConnectionProperties.build(spi, both))
+        .isInstanceOfSatisfying(
+            InvalidConnectionSettingsException.class,
+            JdbcDatabaseProviderTest::assertUsernameRefusal);
+    // 필드가 맞으면 옵션 검사가 이어진다.
+    assertThatThrownBy(
+            () ->
+                ConnectionProperties.build(
+                    spi,
+                    JdbcDatabaseProviderTest.settingsFor(
+                        "qh_reader", Map.of("socketFactory", "y"))))
+        .isInstanceOfSatisfying(
+            InvalidConnectionSettingsException.class,
+            refused -> assertThat(refused.rejectedOption()).isEqualTo("socketFactory"));
+    assertThat(
+            ConnectionProperties.build(
+                spi, JdbcDatabaseProviderTest.settingsFor("qh_reader", Map.of())))
+        .containsOnlyKeys("connectTimeout", "allowLocalInfile");
   }
 }

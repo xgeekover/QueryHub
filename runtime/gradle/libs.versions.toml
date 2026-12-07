@@ -30,10 +30,15 @@ sqlite-jdbc = { module = "org.xerial:sqlite-jdbc" }
 # Connector/J 는 runtime/build.gradle 의 mariadb.version(3.5.11) 을 쓰고, pgjdbc 는 BOM 이 관리한다 (Boot 4.1.2: 42.7.14).
 mariadb-java-client = { module = "org.mariadb.jdbc:mariadb-java-client" }
 postgresql = { module = "org.postgresql:postgresql" }
+# 업무 DB 드라이버 (P1-10). provider-oracle 만 쓴다 (ArchUnit R6). 버전은 BOM 이 관리한다 (Boot 4.1.2: 23.26.3.0.0).
+# 사람이 2026-12-07 에 이 아티팩트만 받기로 정했다 (orai18n, ucp, oraclepki, -production 변형은 더하지 않는다).
+ojdbc17 = { module = "com.oracle.database.jdbc:ojdbc17" }
 # 업무 DB 통합 테스트 (P1-07, app 의 integrationTest 스위트만). 버전은 BOM 이 관리한다 (Boot 4.1.2: 2.0.5).
 testcontainers-junit-jupiter = { module = "org.testcontainers:testcontainers-junit-jupiter" }
 testcontainers-mariadb = { module = "org.testcontainers:testcontainers-mariadb" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql" }
+# Oracle 통합 테스트 (P1-10, app 의 integrationTest 스위트만). 로컬 이미지 gvenzl/oracle-free:23-slim. 버전은 BOM 이 관리한다 (2.0.5).
+testcontainers-oracle-free = { module = "org.testcontainers:testcontainers-oracle-free" }
 # 업무 DB 커넥션 풀 (P1-07, adapter-dbprovider). 버전은 BOM 이 관리한다 (Boot 4.1.2: 7.0.2).
 hikaricp = { module = "com.zaxxer:HikariCP" }
 # adapter-dbprovider 단위 테스트의 로그 붙잡기 (ListAppender). 버전은 BOM 이 관리한다.

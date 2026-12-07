@@ -13,7 +13,7 @@
 | 5 | SQL Injection 방지 | 파라미터는 PreparedStatement 바인딩만. 문자열 치환 금지. 인젝션 문자열이 값으로만 바인딩됨을 4개 DB 에서 확인 | 계획 | 2 |
 | 6 | API Key 인증 | `X-API-Key` 헤더([API_SPECIFICATION.md](API_SPECIFICATION.md)) | 계획 | 4 |
 | 7 | API Key 원문 미저장, Hash 저장 | HMAC-SHA-256 해시 + prefix 저장, 원문은 생성 응답에서 한 번만([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 계획 | 4 |
-| 8 | DB 비밀번호 암호화 저장 | 업무 DB 비밀번호는 AES-256-GCM, 마스터 키는 셸이 만드는 키 파일(Desktop, 설계의 OS 키체인 대신, [ADR-023](ADR/ADR-023-master-key-delivery.md)) 또는 환경변수·시크릿 파일(Server)([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md), 형식은 [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md)). 키와 암호는 P1-04 에서, 비밀번호 저장은 P1-08b([ADR-028](ADR/ADR-028-connection-storage.md))에서, 비밀번호를 받는 관리 API 는 P1-09([ADR-029](ADR/ADR-029-connection-admin-api.md))에서 구현했다. 암호문은 내장 SQLite 저장소에 둔다(P1-06, [ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md)). P1-05 까지 있던 Metadata DB 비밀번호는 저장소가 내장 SQLite 가 되어 없어졌다 | 구현됨 (P1-04 키와 암호, P1-08b 저장 1b04434 (2026-12-06), P1-09 API (커밋 전)) | 1 |
+| 8 | DB 비밀번호 암호화 저장 | 업무 DB 비밀번호는 AES-256-GCM, 마스터 키는 셸이 만드는 키 파일(Desktop, 설계의 OS 키체인 대신, [ADR-023](ADR/ADR-023-master-key-delivery.md)) 또는 환경변수·시크릿 파일(Server)([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md), 형식은 [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md)). 키와 암호는 P1-04 에서, 비밀번호 저장은 P1-08b([ADR-028](ADR/ADR-028-connection-storage.md))에서, 비밀번호를 받는 관리 API 는 P1-09([ADR-029](ADR/ADR-029-connection-admin-api.md))에서 구현했다. 암호문은 내장 SQLite 저장소에 둔다(P1-06, [ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md)). P1-05 까지 있던 Metadata DB 비밀번호는 저장소가 내장 SQLite 가 되어 없어졌다 | 구현됨 (P1-04 키와 암호, P1-08b 저장 1b04434 (2026-12-06), P1-09 API caf7a72 (2026-12-07)) | 1 |
 | 9 | API별 접근 권한 관리 | `api_key_permission` 으로 API 별 권한([ERD.md](ERD.md)) | 계획 | 4, 7 |
 | 10 | 요청·응답 로그의 민감정보 마스킹 | 요청·응답 로그에 비밀 값과 SQL 원문을 기본으로 남기지 않는다. 지금 구현된 것: 오류 응답과 기동 메시지에 비밀 값을 넣지 않고, Desktop 셸 출력의 관리자 토큰과 마스터 키를 가린다(아래. P1-05 까지는 Metadata DB 비밀번호도) | 일부 구현 (P0-B, P0-C, P1-03, P1-04, P1-06) | 7 |
 | 11 | Query Timeout | `Statement.setQueryTimeout` | 계획 | 4, 7 |
@@ -39,7 +39,7 @@
 | 비밀 값은 환경변수로만 | 셸은 관리자 토큰(`QUERYHUB_ADMIN_TOKEN`)과 마스터 키(`QUERYHUB_MASTER_KEY`)를 자식 런타임에 환경변수로만 넘기고 명령행 인자에는 넣지 않는다. 런타임은 프로세스에 보이는 출처(명령행, `-D`, 그 두 곳의 `spring.application.json`)의 토큰과 키를 거부한다. 데이터 디렉터리(`QUERYHUB_DATA_DIR`)는 비밀 값이 아니다 | `desktop/src-tauri/src/runtime/launch.rs` 의 `child_env`, `child_args`, `runtime/app/src/main/java/com/queryhub/app/config/ProcessVisibleSources.java` |
 | 자식 환경 허용 목록 | 아래 「Desktop 셸의 자식 환경」([ADR-013](ADR/ADR-013-desktop-child-env-allowlist.md)) | `launch.rs` 의 `INHERITED_NAMES`, `INHERITED_PREFIX`, `child_env` |
 | 출력 가림 | 셸이 보관하는 출력(200줄)과 실패 카드의 마지막 40줄, 디버그 stderr 에서 출력에 그대로 나온 관리자 토큰과 마스터 키 값을 `********` 로 바꾼다(P1-06 부터 이 둘만. 데이터 디렉터리 경로는 가리지 않는다)(여러 번의 읽기에 나뉘어 와도 줄 단위로 모아 가린다). 인코딩되거나 변형된 형태(URL 인코딩, JSON 이스케이프 등)는 가리지 않는다 | `desktop/src-tauri/src/runtime/output.rs` 의 `mask_secrets`, `MASK`, `supervisor.rs` 의 `output_lines`, `status_tail_lines` |
-| 관리 API CORS 범위 | desktop 프로파일에서만, Tauri 출처 두 개, 메서드 GET·POST·PUT·DELETE 와 요청 헤더 `Authorization`·`Content-Type` 만(P1-09 (커밋 전), 사람의 결정 Q1. P1-08b 까지는 GET 과 `Authorization` 만), 자격 증명 없음, P1-03 부터 관리 보안 체인 안. 쓰기에도 관리자 토큰이 필요하다(허용 출처의 토큰 없는 요청은 401). 다른 출처는 토큰 검사 전에 Spring 의 403 `Invalid CORS request` 다(Q2). 출처 값이 잘못되면 기동 실패. 규칙 전체는 [API_SPECIFICATION.md](API_SPECIFICATION.md)([ADR-015](ADR/ADR-015-desktop-fixed-port-and-cors.md)) | `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/cors/AdminCorsConfiguration.java`, `AdminCorsProperties.java` |
+| 관리 API CORS 범위 | desktop 프로파일에서만, Tauri 출처 두 개, 메서드 GET·POST·PUT·DELETE 와 요청 헤더 `Authorization`·`Content-Type` 만(P1-09, caf7a72 (2026-12-07), 사람의 결정 Q1. P1-08b 까지는 GET 과 `Authorization` 만), 자격 증명 없음, P1-03 부터 관리 보안 체인 안. 쓰기에도 관리자 토큰이 필요하다(허용 출처의 토큰 없는 요청은 401). 다른 출처는 토큰 검사 전에 Spring 의 403 `Invalid CORS request` 다(Q2). 출처 값이 잘못되면 기동 실패. 규칙 전체는 [API_SPECIFICATION.md](API_SPECIFICATION.md)([ADR-015](ADR/ADR-015-desktop-fixed-port-and-cors.md)) | `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/cors/AdminCorsConfiguration.java`, `AdminCorsProperties.java` |
 | 관리자 토큰 | 아래 「관리자 토큰」([ADR-021](ADR/ADR-021-admin-token-bearer.md), [ADR-022](ADR/ADR-022-admin-token-implementation.md)) | `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/security/`, `runtime/app/src/main/java/com/queryhub/app/config/admin/`, `desktop/src-tauri/src/runtime/token.rs`, `desktop/src/runtime/adminApi.ts` |
 | desktop 관리 API 의 루프백 전용과 Host 허용 목록 | 아래 「관리자 토큰」 | `AdminNetworkGuardFilter.java`, `LoopbackAddresses.java`, `HostHeaderPolicy.java` |
 | WebView CSP | 운영 CSP 는 `connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:18580` 이고 `'unsafe-eval'` 이 없다. `frame-src 'none'`, `object-src 'none'`, `form-action 'none'` | `desktop/src-tauri/tauri.conf.json` 의 `app.security.csp` |
@@ -65,7 +65,7 @@
 
 ### 마스터 키 (구현됨, P1-04, 037385b (2026-11-23))
 
-업무 DB 비밀번호를 암호화하는 256 비트 키다([ADR-023](ADR/ADR-023-master-key-delivery.md)). 형식과 교체는 [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md)에 있다. P1-08b(1b04434 (2026-12-06))부터 연결 비밀번호를 이 키로 암호화해 저장소에 두고(아래 「연결 정보 저장」, [ADR-028](ADR/ADR-028-connection-storage.md)), P1-09(커밋 전)부터 관리 API 가 그 비밀번호를 받는다(아래 「연결 관리 API」).
+업무 DB 비밀번호를 암호화하는 256 비트 키다([ADR-023](ADR/ADR-023-master-key-delivery.md)). 형식과 교체는 [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md)에 있다. P1-08b(1b04434 (2026-12-06))부터 연결 비밀번호를 이 키로 암호화해 저장소에 두고(아래 「연결 정보 저장」, [ADR-028](ADR/ADR-028-connection-storage.md)), P1-09(caf7a72 (2026-12-07))부터 관리 API 가 그 비밀번호를 받는다(아래 「연결 관리 API」).
 
 - 두 프로파일 모두 키가 없거나 틀리면 포트를 열기 전에 기동을 거부한다. server 는 `QUERYHUB_MASTER_KEY` 나 `QUERYHUB_MASTER_KEY_FILE` 중 하나로 받는다. 명령행 인자, `-D`, 그 두 곳의 `spring.application.json` 에서 온 키는 거부한다. 관리자 토큰과 같은 값과 바이트가 모두 같은 키도 거부한다. 거부 메시지는 변수와 속성 이름만 말한다.
 - 키는 로그, 오류 응답, 예외 메시지, `toString`, actuator 출력에 나오지 않는다(`MasterKeyLeakTest`, `MasterKeySourceTest`, `AesGcmSecretCipherTest`, `MasterKeyTest`). 기동 로그에는 키 id(kid)만 남는다.
@@ -95,7 +95,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### 업무 DB 연결 (구현됨, P1-07, P1-08a)
 
-결정은 [ADR-027](ADR/ADR-027-database-provider.md)(제안)이다. MariaDB 와 PostgreSQL 만 구현했다.
+결정은 [ADR-027](ADR/ADR-027-database-provider.md)(제안)이다. 이 절은 MariaDB 와 PostgreSQL 이다. Oracle 은 P1-10 (커밋 전)이고 아래 「Oracle 연결」에 있다.
 
 - **URL 과 옵션:** 사용자는 JDBC URL 을 주지 않는다(P1-09, 사람의 결정 Q3 「받지 않음」: 연결 API 에서 `jdbcUrl` 이 든 요청은 400 `INVALID_REQUEST` 다). 런타임이 검사한 필드(호스트, 포트, 데이터베이스 이름)로 URL 을 만들고 질의 문자열을 붙이지 않는다. 드라이버 옵션은 Provider 마다 TLS 모드 하나(`sslMode`, `sslmode`)만 받고, 목록 밖의 이름(`socketFactory`, `loggerFile`, `allowLocalInfile`, `service` 등)은 연결하기 전에 이름만으로 거부한다. P1-08a 부터 TLS 모드의 값도 허용 목록이다(PostgreSQL `sslmode` 는 disable, allow, prefer, require, verify-ca, verify-full, MariaDB `sslMode` 는 disable, trust, verify-ca, verify-full 가운데 하나를 대소문자까지 정확히). 다른 값도 같은 `OPTION_REJECTED` 로 거부하고 옵션 이름만 말한다. 값은 메시지와 `toString` 에 나오지 않는다.
 - **고정 속성:** MariaDB `allowLocalInfile=false`(클라이언트 파일 읽기 차단, 통합 시험), `readOnlyPropagatesToServer=true`, `permitRedirect=false`. PostgreSQL `readOnlyMode=always`, `sslcert=""`·`sslkey=""`(P1-08a). P1-07 까지 pgjdbc 는 disable 밖의 모든 sslmode(기본 `prefer` 포함)에서 런타임 사용자의 `~/.postgresql/postgresql.crt`·`postgresql.pk8` 로 키 관리자를 만들어, 클라이언트 인증서를 요청하는 서버(공격자의 서버나 중간자 포함)에 그 인증서를 보낼 수 있었다(개인 키는 보내지 않는다). P1-08a 부터 클라이언트 인증서와 키는 어떤 sslmode 에서도 읽지 않는다(단위 시험 `PostgreSqlClientCertificateTest`). verify-ca·verify-full 은 여전히 `~/.postgresql/root.crt` 를 읽는다(아래 「알려진 빈 곳」, P107-6). P1-09 부터 인증 방식의 제한도 고정 속성이다: PostgreSQL `requireAuth`, MariaDB `restrictedAuth`(아래 「연결 관리 API」의 「인증 방식의 제한」). 옵션이 고정 속성, `user`, `password` 를 덮을 수 없다. pgjdbc 는 `.pgpass` 와 `pg_service.conf` 를 쓰지 않는다(연결마다 비밀번호를 넘기고 `service` 옵션은 거부한다, 통합 시험).
@@ -116,7 +116,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 - **트랜잭션:** 암호화·복호화와 업무 DB 시험은 저장소 트랜잭션 밖에서 한다. 업무 DB 시험 중에 Metadata 풀의 활성 연결이 0 인 것을 앱 시험이 확인한다.
 - **백업:** 저장소 사본에는 암호문만 있고 마스터 키는 따로 있다([DEPLOYMENT.md](DEPLOYMENT.md) 「백업·복구」).
 
-### 연결 관리 API (구현됨, P1-09 (커밋 전))
+### 연결 관리 API (구현됨, P1-09, caf7a72 (2026-12-07))
 
 결정은 [ADR-029](ADR/ADR-029-connection-admin-api.md)(제안. Q1–Q5 는 사람의 결정)이다. 요청과 응답의 규칙은 [API_SPECIFICATION.md](API_SPECIFICATION.md)의 「연결 리소스」에 있다.
 
@@ -128,6 +128,28 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 - **Spring JDBC 의 TRACE (P108-2, 확인됨):** `org.springframework.jdbc.core.StatementCreatorUtils` 의 TRACE 는 만들기(INSERT 열 번호 9)와 고치기(UPDATE 열 번호 8)마다 저장하는 암호문 `qh1.…` 을 바인딩 값으로 한 번씩 적는다. 다른 로거는 `qh1.` 을 적지 않고, 평문은 어디에도 없다(`ConnectionPasswordLeakTest` 가 둘 다 고정한다). 운영에서 `org.springframework.jdbc`(나 `org.springframework` 전체)를 TRACE 로 켜지 않는다. 켰다면 그 로그는 비밀 값으로 다룬다: 마스터 키 없이는 풀 수 없지만 자격 증명 자료다.
 - **지울 수 없는 사본:** Tomcat 의 입력 버퍼와 Jackson 의 재사용 파서 버퍼에 평문 비밀번호의 사본이 남는다. 애플리케이션 코드에는 본문의 `String`·`byte[]` 사본이 없다. 힙 덤프에는 이 사본이 들어 있을 수 있다.
 - **인증 방식의 제한 (P108-5, P108A-R3, 사람의 결정 Q4):** 서버를 검증하지 않는 TLS 모드(PostgreSQL `sslmode` 의 옵션 없음·disable·allow·prefer·require, MariaDB `sslMode` 의 옵션 없음·disable·trust)에서는 드라이버가 평문 계열 인증(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`)과 MariaDB `caching_sha2_password` 를 거부하고, GSS/SSPI(PostgreSQL `gss`·`sspi`, MariaDB `auth_gssapi_client`)는 모든 모드에서 거부한다. 값: PostgreSQL `requireAuth=!password,!gss,!sspi`(verify-ca·verify-full 은 `!gss,!sspi`), MariaDB `restrictedAuth=mysql_native_password,client_ed25519,parsec`(verify-ca·verify-full 은 여기에 `caching_sha2_password,mysql_clear_password,dialog`). `caching_sha2_password` 를 검증 없는 모드에서 막는 까닭(리뷰 RA1, cycle 2): Connector/J 3.5.11 은 서버가 전체 인증(0x04)을 요구하면 TLS 연결에서 sslMode 가 trust 일 때 S1010 거부를 건너뛰고 평문 비밀번호를 보낸다(javap, `CachingSha2PasswordPlugin.process` 오프셋 208→228). cycle 1 은 이 플러그인을 trust 에서도 허용했고 문서는 안전하다고 적었다. disable 에서는 RSA 공개 키가 없어 평문이 나가지 않는다. 허용하는 셋(mysql_native_password, client_ed25519, parsec)은 어느 모드에서도 비밀번호를 싣지 않는다(javap). 두 드라이버 모두 막힌 방식에는 아무것도 보내기 전에 거부한다(javap, 평문 비밀번호를 요청하는 가짜 PostgreSQL 서버와 caching_sha2_password 전체 인증을 요구하는 가짜 MariaDB 서버(TLS trust 포함)의 단위 시험과 대조 시험, ADR-029 결정 10). GSS 를 거부하므로 서버가 이끄는 pgjdbc 의 JAAS 로그인(P108A-R3)도 일어나지 않는다. `restrictedAuth` 는 허용 목록이라 드라이버를 올릴 때 새 플러그인은 검토해서 더하기 전까지 막힌다. 거부는 연결 시험에서 `UNREACHABLE` 로 보인다(P109-2).
+
+### Oracle 연결 (구현됨, P1-10 (커밋 전))
+
+결정은 [ADR-030](ADR/ADR-030-oracle-provider.md)(제안. Q1–Q4 는 사람의 결정, 2026-12-07)이다. 공통 규칙(필드로 만든 URL, 옵션 허용 목록, `Driver.connect`, 고정 메시지, 연결마다 풀)은 위 「업무 DB 연결」과 같다. 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다.
+
+- **로컬 파일:** thin 드라이버는 연결 속성 말고도 TNS 관리 디렉터리의 파일을 읽는다. 디렉터리는 연결 속성 `oracle.net.tns_admin`, JVM 의 `-Doracle.net.tns_admin`, `-DTNS_ADMIN`, 환경 변수 `TNS_ADMIN` 순서로 정해진다(Oracle Instant Client 를 깐 장비에서는 흔히 설정돼 있다).
+  - `ojdbc.properties`: 고정하지 않으면 URL 모양과 상관없이 모든 연결에서 읽히고, QueryHub 가 고정하지 않은 속성(전자 지갑 위치, 인증 서비스, `internal_logon`, 액세스 토큰 등)을 넣을 수 있다. 고정 속성 `oracle.jdbc.config.file=""` 이 그 파일을 읽지 않게 한다. 통합 시험의 함정 디렉터리(맞는 비밀번호와 다른 사용자, 표지 program 을 담은 `ojdbc.properties`)를 시스템 속성 `oracle.net.tns_admin`·`TNS_ADMIN` 으로 주어도 Provider 연결은 바뀌지 않았다(틀린 비밀번호는 여전히 `AUTHENTICATION_FAILED`). 고정을 지운 대조에서는 파일이 읽혔다(파일의 비밀번호는 연결 속성의 비밀번호를 덮지 못했다). 환경 변수 `TNS_ADMIN` 은 별도 JVM 확인(run B)만 있다.
+  - `oracle.net.tns_admin` 은 고정하지 않는다: 빈 값은 일반 TCP URL 을 드라이버 오류 17869 로 깨뜨린다. 사용자 옵션으로는 줄 수 없다.
+  - `tnsnames.ora`: TNS 별칭 URL 을 풀 때만 읽힌다. QueryHub 는 별칭 URL 을 만들지 않는다(`//호스트:포트/서비스` 나 `tcps://…` 만). 함정 디렉터리의 `FREEPDB1` 항목(닫힌 포트)은 쓰이지 않았다.
+  - `sqlnet.ora`: 함정 시험에서 읽히지 않았다(그 파일의 암호화·체크섬 요구와 `NAMES.DIRECTORY_PATH` 가 아무 효과도 없었다. 드라이버 클래스에 `sqlnet.ora` 글자도 없다).
+  - 전자 지갑: 위치를 받지 않고, 지갑을 여는 `oraclepki` 도 클래스패스에 없다. TCPS 의 신뢰 출처는 JDK 기본 신뢰 저장소다.
+  - 운영자 범위: 드라이버의 우선순위는 연결 속성 > JVM 시스템 속성 > ojdbc.properties > 기본값이다. 그래서 운영자가 런타임에 준 `-Doracle.*` 시스템 속성은 QueryHub 가 고정하지 않은 이름이면 모든 Oracle 연결에 걸린다. 사용자 입력으로는 바꿀 수 없지만 운영자는 이것을 알고 `-Doracle.*` 를 주지 않는다.
+- **인증:**
+  - 사용자 이름은 따옴표 없는 식별자만 받는다(P1-10 의 사람의 결정 Q4, `[A-Za-z][A-Za-z0-9_$#]{0,127}`). 드라이버(`PhysicalConnection.formatUserName`, `USERNAME_PATTERN`)는 user 값 안의 `AS SYSDBA|SYSOPER|SYSASM|SYSBACKUP|SYSDG|SYSKM` 를 관리자 로그온으로, `a[b]` 를 프록시 로그온으로 해석한다. 공통 필드 규칙만 있으면 이름 안의 공백을 받으므로 `sys as sysdba` 가 관리자 로그온이 될 수 있다. 거부는 드라이버를 부르기 전이고 메시지는 값을 밝히지 않는다(필드 `username`).
+  - `oracle.jdbc.allowedLogonVersion=12`: 서버가 O5LOGON 의 「12」 로그온 종류를 알리지 않으면 인증 전에 끝난다(드라이버 오류 17292). 서버가 알린 능력만 보고 계정의 검증자는 보지 않는다.
+  - 남는 위험 (P110-7): 드라이버는 비밀번호를 평문으로 보내지 않지만, 서버(또는 서버인 척하는 중간자)가 세션 키 응답에 검증자 종류를 싣지 않으면 옛 O3LOGON 으로 DES 시대의 암호화된 비밀번호를 보낸다. 평문은 아니지만 오프라인 추측에 약하다. sslMode 가 없거나 disable 이면 서버를 인증하지 않으므로 중간자가 이렇게 낮출 수 있고, 이것을 막는 드라이버 속성은 찾지 못했다(`allowedLogonVersion` 도 막지 못한다). 보호가 필요하면 verify-ca·verify-full 을 쓴다.
+  - 일반 TCP 는 암호화되지 않을 수 있다: 통합 시험의 이미지에 sslMode 없이 접속한 세션에는 Oracle 자체 암호화가 없었다. 서버가 자체 암호화를 요구하지 않으면 SQL 과 결과가 평문으로 오간다.
+  - `oracle.net.authentication_services` 는 드러내지 않는다(「없음」을 뜻하는 값이 없어 고정하지 않고 옵션으로는 거부한다). 사용자는 Kerberos·RADIUS 같은 외부 인증을 고를 수 없다(운영자의 JVM `-D` 는 위 「운영자 범위」).
+  - Oracle 에는 MariaDB·PostgreSQL 같은 드라이버 쪽 인증 방식 제한이 없다(인증 실패는 서버의 ORA-01017 이다, P109-2 의 Oracle 메모).
+  - 운영 계정이 DEFAULT 프로필이면 틀린 비밀번호의 연결 시험을 되풀이해 계정이 잠길 수 있다(Oracle 문서. 여기서 보지는 않았다). 잠긴 계정은 `CONNECTION_FAILED` 다(P110-5).
+- **진단과 로그:** 첫 실패 진단(`oracle.jdbc.diagnostic.enableDiagnoseFirstFailure`, 드라이버 기본값 true)은 고정 속성으로 끈다. 통합 시험은 JUL 로거 `oracle`, `oracle.jdbc`, `oracle.net` 을 가장 낮은 수준(ALL)으로 켜 jul-to-slf4j 다리로 잡고, 상속한 틀린 비밀번호·성공·카탈로그·HTTP 시험의 결과, 예외 사슬, 로그에 비밀번호가 없는 것을 본다. 운영자 스위치 `-Doracle.jdbc.diagnostic.enableLogging=true` 를 시험 안에서만 켠 실행에서도 `oracle.jdbc` 기록 202 개에 틀린·맞는 비밀번호가 모두 없었다. 그 실행의 JUnit XML 에도 시험 비밀번호와 컨테이너 관리 계정의 비밀번호가 없다. 드라이버의 TLS 오류 메시지는 호스트 이름과 인증서 DN 을 담는데, 드라이버 메시지는 결과로 옮기지 않는다. 오류 코드는 공통 실패 로그의 `vendorCode` 에만 남는다.
+- **쓰기:** 풀의 readOnly 는 Oracle 에서 쓰기를 막지 않는다(`setReadOnly` 는 클라이언트 표시뿐, 통합 시험에서 풀 연결의 INSERT 가 받아들여졌다). P1-12 가 모든 Oracle 조회를 autoCommit 을 끈 `SET TRANSACTION READ ONLY` 안에서 돌리기 전까지(P1-10 의 사람의 결정 Q3, P110-1) 서버 쪽 방어는 읽기 전용 계정뿐이다.
 
 ### Desktop 셸의 자식 환경 (구현됨, P0-C)
 
@@ -178,6 +200,8 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 | pgjdbc 의 `sslmode=verify-ca`·`verify-full` 은 런타임 사용자의 `~/.postgresql/root.crt` 를 읽는다(실제 TLS 서버로 시험하지 않았다). `sslrootcert` 는 정하지 않았다. P1-08a 부터 클라이언트 인증서와 키(`postgresql.crt`, `postgresql.pk8`)는 어떤 sslmode 에서도 읽지 않는다(P1-07 까지는 disable 밖의 모든 sslmode 에서 읽었다). 그 근거는 단위 시험뿐이고 Windows(`%APPDATA%\postgresql`)에서는 건너뛴다. P1-08b 까지는 서버가 GSS 인증을 요구하면 pgjdbc 의 기본값(`gsslib=auto`, `jaasLogin=true`)으로 JAAS 로그인을 해 JAAS·Kerberos 설정과 티켓 캐시를 읽을 수 있었다(실행해 보지 않았다). P1-09 부터 `requireAuth` 가 모든 모드에서 `gss`·`sspi` 를 거부하고 pgjdbc 는 GSS 를 시작하기 전에 그것을 검사한다(javap, P108A-R3). `root.crt`·`sslrootcert` 는 P1-09 에서도 바꾸지 않았다: 실제 TLS 서버가 없어 시험할 수 없다 | P107-6, PLAT-1 | 정하지 않음 (실제 TLS 서버 시험, 연결 화면과 함께) |
 | `Driver.connect` 뒤에 HikariCP 7.0.2 가 그 Connection 에 부르는 모든 호출(연결 준비의 `setReadOnly`, `getAutoCommit`, `getTransactionIsolation`, `getNetworkTimeout`/`setNetworkTimeout`, `isValid` 같은 것, 빌릴 때의 확인, 돌려받을 때의 상태 되돌리기, close)이 실패하면 드라이버 메시지(서버가 준 글. 비밀번호는 아니다)가 Hikari 의 로그(수준은 어느 것이든: ERROR, WARN, INFO, DEBUG. 예: `PoolBase.checkValidationSupport` 의 ERROR)와 예외 원인에 남을 수 있다. 풀의 `beginRequest`·`endRequest`, 종료 때의 `abort`, 커밋하지 않고 닫을 때의 `rollback` 도 같다. 정리는 `Driver.connect` 실패에만 해당한다. 이름들은 예일 뿐이고, P1-12 는 Connection 전체(또는 Hikari 가 부르는 모든 메서드)를 감싸야 한다. P1-08 까지 업무 코드는 풀에서 연결을 꺼내지 않는다 | P107-R3 | P1-12 |
 | MariaDB 의 `permitRedirect=false` 는 통합 시험이 없다 | P107-7 | 정하지 않음 |
+| Oracle 의 풀 readOnly 는 쓰기를 막지 않는다. P1-12 의 읽기 전용 트랜잭션(autoCommit 끔) 전에는 읽기 전용 계정만이 서버 쪽 방어다(위 「Oracle 연결」) | P110-1 | P1-12 |
+| Oracle 의 평문 TCP(sslMode 없음·disable)에서는 중간자가 O3LOGON 으로 낮춰 약하게 암호화된 비밀번호를 받을 수 있다. 막는 드라이버 속성이 없다. Oracle 의 TCPS 는 실제 서버로 시험하지 않았다 | P110-7, P110-3 | 남는 위험 (안내) / 정하지 않음 |
 | 통합 시험은 P1-08a 부터 Ryuk 없이 돈다(P1-07 부터 P1-08a 전까지는 Ryuk 가 8080/tcp 를 모든 인터페이스에 열었다. 2026-11-24 한 번의 실행에서 확인, LAN 에서 닿는지는 확인하지 않았다). 강제로 죽은 실행(시간 초과, SIGKILL)이 남긴 컨테이너는 저절로 지워지지 않고 사람이 세션 라벨로 지운다 | P107-11 (완료) | 남는 위험 (사람이 정리, [TEST_PLAN.md](TEST_PLAN.md)) |
 | 같은 Docker 데몬에서 Testcontainers 를 쓰는 다른 프로젝트의 실행은 여전히 Ryuk 를 `0.0.0.0`·`::` 에 연다. 그 Ryuk 는 데몬의 어느 컨테이너든(QueryHub 의 것도) 지울 수 있다. 머신 수준의 설정(`~/.testcontainers.properties` 의 `ryuk.disabled`, 방화벽 규칙 등)은 프로젝트 밖의 일이다 | P108A-R2 | 사람 (프로젝트 밖) |
 | 내장 백업 명령이 없다. 운영자가 `sqlite3` 나 멈추고 복사로 백업하고, 사본의 권한과 보관을 직접 관리한다 | P106-2 | 정하지 않음 |

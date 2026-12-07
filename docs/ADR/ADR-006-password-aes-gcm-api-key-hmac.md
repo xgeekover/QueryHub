@@ -2,7 +2,7 @@
 
 - 상태: 승인됨
 - 날짜: 2026-11-15
-- 구현: 일부 구현 — 마스터 키와 비밀번호 암호(`SecretCipher`, AES-256-GCM)는 구현됨 (P1-04, 037385b (2026-11-23), [ADR-023](ADR-023-master-key-delivery.md), [ADR-024](ADR-024-secret-cipher-format-and-rotation.md)). 연결 저장은 구현됨 (P1-08b, 1b04434 (2026-12-06), [ADR-028](ADR-028-connection-storage.md)): 비밀번호는 `database_connection.encrypted_password` 에 암호문으로만 저장하고 AAD 가 접속 대상 필드에 묶는다. 비밀번호를 받는 관리 API 는 P1-09(커밋 전, [ADR-029](ADR-029-connection-admin-api.md))이고 응답에는 비밀번호도 암호문도 없다. API Key 는 Phase 4
+- 구현: 일부 구현 — 마스터 키와 비밀번호 암호(`SecretCipher`, AES-256-GCM)는 구현됨 (P1-04, 037385b (2026-11-23), [ADR-023](ADR-023-master-key-delivery.md), [ADR-024](ADR-024-secret-cipher-format-and-rotation.md)). 연결 저장은 구현됨 (P1-08b, 1b04434 (2026-12-06), [ADR-028](ADR-028-connection-storage.md)): 비밀번호는 `database_connection.encrypted_password` 에 암호문으로만 저장하고 AAD 가 접속 대상 필드에 묶는다. 비밀번호를 받는 관리 API 는 P1-09(caf7a72 (2026-12-07), [ADR-029](ADR-029-connection-admin-api.md))이고 응답에는 비밀번호도 암호문도 없다. API Key 는 Phase 4
 
 ## 맥락
 

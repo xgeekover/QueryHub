@@ -330,8 +330,8 @@ class ConnectionAdminApiTest {
         invalid("string enabled", b -> b.put("enabled", "true"), "enabled", settings + "enabled"),
         // 이 버전이 저장하지 못하는 DB 종류: field 없음
         Arguments.of(
-            "type ORACLE",
-            (Consumer<Map<String, Object>>) b -> b.put("type", "ORACLE"),
+            "type MSSQL",
+            (Consumer<Map<String, Object>>) b -> b.put("type", "MSSQL"),
             ErrorCode.INVALID_PARAMETER,
             null,
             Kind.UNSUPPORTED_DATABASE_TYPE.message()),

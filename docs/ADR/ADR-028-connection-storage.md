@@ -2,7 +2,7 @@
 
 - 상태: 제안
 - 날짜: 2026-11-28
-- 구현: 구현됨 (P1-08b, 1b04434 (2026-12-06)). HTTP API 는 P1-09 다([ADR-029](ADR-029-connection-admin-api.md), P1-09 (커밋 전)). 실행해 본 곳은 macOS arm64 로컬(내장 SQLite, sqlite-jdbc 3.53.4.0 의 Mac/aarch64 네이티브, 로컬 컨테이너 mariadb:12.3·postgres:16-alpine)과 P1-08b 코드(공개 저장소의 9b65886)의 CI 실행 47635943964 다: `gates (ubuntu-24.04)` 의 build, test(runtime 단위 1537), lint, integration 58 이 모두 통과했다. Windows 작업은 desktop 만 돌므로 Windows 의 저장소는 미검증이다(PLAT-1)
+- 구현: 구현됨 (P1-08b, 1b04434 (2026-12-06)). HTTP API 는 P1-09 다([ADR-029](ADR-029-connection-admin-api.md), caf7a72 (2026-12-07)). 실행해 본 곳은 macOS arm64 로컬(내장 SQLite, sqlite-jdbc 3.53.4.0 의 Mac/aarch64 네이티브, 로컬 컨테이너 mariadb:12.3·postgres:16-alpine)과 P1-08b 코드(공개 저장소의 9b65886)의 CI 실행 47635943964 다: `gates (ubuntu-24.04)` 의 build, test(runtime 단위 1537), lint, integration 58 이 모두 통과했다. Windows 작업은 desktop 만 돌므로 Windows 의 저장소는 미검증이다(PLAT-1)
 
 ## 맥락
 

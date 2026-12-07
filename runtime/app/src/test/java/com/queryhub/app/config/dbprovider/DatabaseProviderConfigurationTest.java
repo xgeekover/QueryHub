@@ -69,7 +69,8 @@ class DatabaseProviderConfigurationTest {
       assertThat(pools).isNotInstanceOf(DataSource.class);
       assertThat(context.getBeanNamesForType(HikariConnectionPools.class)).hasSize(1);
       assertThat(context.getBean(TestConnectionUseCase.class).supportedTypes())
-          .containsExactlyInAnyOrder(DatabaseType.MARIADB, DatabaseType.POSTGRESQL);
+          .containsExactlyInAnyOrder(
+              DatabaseType.MARIADB, DatabaseType.POSTGRESQL, DatabaseType.ORACLE);
 
       assertThat(businessThreads()).as("기동이 만든 업무 풀·접속 테스트 스레드").isSubsetOf(threadsBefore);
     }

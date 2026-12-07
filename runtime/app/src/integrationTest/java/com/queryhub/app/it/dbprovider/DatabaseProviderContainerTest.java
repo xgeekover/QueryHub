@@ -97,6 +97,23 @@ abstract class DatabaseProviderContainerTest {
 
   abstract String productNameFragment();
 
+  /**
+   * P1-10: 시험이 접속하는 데이터베이스 이름 (ConnectionSettings.databaseName). 기본은 {@value #DATABASE}. Oracle 은
+   * 서비스 이름 (FREEPDB1) 이다.
+   */
+  String databaseName() {
+    return DATABASE;
+  }
+
+  /**
+   * P1-10 (Q3): 풀 연결의 읽기 전용 표시(readOnly=true)만으로 서버가 쓰기를 거부하는가. 기본은 거부한다(MariaDB, PostgreSQL:
+   * SQLState 25006). Oracle 은 표시가 드라이버 안의 값일 뿐이라 거부하지 않는다 (P1-12 가 SET TRANSACTION READ ONLY 로
+   * 막는다).
+   */
+  boolean poolRefusesWrites() {
+    return true;
+  }
+
   /** 읽기 사용자를 만든 시험 클래스 (JUnit 은 시험 메서드마다 인스턴스를 새로 만든다). */
   private static final Set<Class<?>> READER_CREATED = ConcurrentHashMap.newKeySet();
 
@@ -132,7 +149,7 @@ abstract class DatabaseProviderContainerTest {
 
   ConnectionSettings localSettings(int port, Duration timeout) {
     return new ConnectionSettings(
-        spi().type(), LoopbackPorts.LOOPBACK, port, DATABASE, READER, timeout, 1, Map.of());
+        spi().type(), LoopbackPorts.LOOPBACK, port, databaseName(), READER, timeout, 1, Map.of());
   }
 
   static ConnectionPassword password(String value) {
@@ -182,7 +199,7 @@ abstract class DatabaseProviderContainerTest {
       result =
           provider()
               .testConnection(
-                  readerSettings(DATABASE, CONNECT_TIMEOUT, 1), password(readerPassword()));
+                  readerSettings(databaseName(), CONNECT_TIMEOUT, 1), password(readerPassword()));
       logs = capture.text();
     }
     assertThat(result.succeeded()).as("%s", result).isTrue();
@@ -200,10 +217,11 @@ abstract class DatabaseProviderContainerTest {
     try (SecretCapture capture = new SecretCapture();
         HikariConnectionPools pools = new HikariConnectionPools(List.of(spi()))) {
       result =
-          provider().testConnection(readerSettings(DATABASE, CONNECT_TIMEOUT, 1), password(wrong));
+          provider()
+              .testConnection(readerSettings(databaseName(), CONNECT_TIMEOUT, 1), password(wrong));
 
       ConnectionId id = new ConnectionId("wrong-password");
-      pools.open(id, readerSettings(DATABASE, SHORT_TIMEOUT, 1), password(wrong));
+      pools.open(id, readerSettings(databaseName(), SHORT_TIMEOUT, 1), password(wrong));
       try (Connection unexpected = pools.getConnection(id)) {
         fail("틀린 비밀번호로 풀 연결이 생겼다: " + unexpected);
         return;
@@ -275,11 +293,16 @@ abstract class DatabaseProviderContainerTest {
     }
   }
 
+  /**
+   * 풀 연결은 SELECT 를 하고, {@link #poolRefusesWrites()} 이면 읽기 전용 세션이 INSERT 를 거부한다. 거부하지 않는 서버(Oracle,
+   * Q3 A)에서는 그 관찰(INSERT 가 들어간다)을 고정한다.
+   */
   @Test
   void poolServesSelectAndRefusesWrites() throws SQLException {
     try (HikariConnectionPools pools = new HikariConnectionPools(List.of(spi()))) {
       ConnectionId id = new ConnectionId("read-only");
-      pools.open(id, readerSettings(DATABASE, CONNECT_TIMEOUT, 2), password(readerPassword()));
+      pools.open(
+          id, readerSettings(databaseName(), CONNECT_TIMEOUT, 2), password(readerPassword()));
       try (Connection connection = pools.getConnection(id);
           Statement statement = connection.createStatement()) {
         assertThat(connection.isReadOnly()).isTrue();
@@ -287,20 +310,27 @@ abstract class DatabaseProviderContainerTest {
           assertThat(rows.next()).isTrue();
           assertThat(rows.getInt(1)).isEqualTo(1);
         }
-        assertThatThrownBy(() -> statement.executeUpdate("INSERT INTO " + TABLE + " VALUES (1)"))
-            .as("읽기 전용 풀 연결의 INSERT")
-            .isInstanceOf(SQLException.class)
-            .satisfies(e -> assertThat(((SQLException) e).getSQLState()).isEqualTo("25006"));
+        if (poolRefusesWrites()) {
+          assertThatThrownBy(() -> statement.executeUpdate("INSERT INTO " + TABLE + " VALUES (1)"))
+              .as("읽기 전용 풀 연결의 INSERT")
+              .isInstanceOf(SQLException.class)
+              .satisfies(e -> assertThat(((SQLException) e).getSQLState()).isEqualTo("25006"));
+        } else {
+          assertThat(statement.executeUpdate("INSERT INTO " + TABLE + " VALUES (1)"))
+              .as("읽기 전용 표시만 있는 풀 연결의 INSERT (서버는 거부하지 않는다)")
+              .isEqualTo(1);
+        }
       }
     }
-    assertThat(rowCount()).as("거부된 INSERT 뒤 표").isZero();
+    int afterPool = poolRefusesWrites() ? 0 : 1;
+    assertThat(rowCount()).as("풀 연결의 INSERT 뒤 표").isEqualTo(afterPool);
 
     // 거부는 권한이 아니라 읽기 전용 세션 때문이다: 같은 사용자가 풀 밖의 일반 연결로는 쓸 수 있다.
     try (Connection plain = readerPlainConnection();
         Statement statement = plain.createStatement()) {
       assertThat(statement.executeUpdate("INSERT INTO " + TABLE + " VALUES (2)")).isEqualTo(1);
     }
-    assertThat(rowCount()).isEqualTo(1);
+    assertThat(rowCount()).isEqualTo(afterPool + 1);
     try (Connection admin = adminConnection();
         Statement statement = admin.createStatement()) {
       statement.executeUpdate("DELETE FROM " + TABLE);
@@ -311,7 +341,8 @@ abstract class DatabaseProviderContainerTest {
   void closingAPoolEndsItsServerSessions() throws Exception {
     try (HikariConnectionPools pools = new HikariConnectionPools(List.of(spi()))) {
       ConnectionId id = new ConnectionId("close-check");
-      pools.open(id, readerSettings(DATABASE, CONNECT_TIMEOUT, 2), password(readerPassword()));
+      pools.open(
+          id, readerSettings(databaseName(), CONNECT_TIMEOUT, 2), password(readerPassword()));
       try (Connection first = pools.getConnection(id);
           Connection second = pools.getConnection(id)) {
         for (Connection connection : List.of(first, second)) {
@@ -545,10 +576,14 @@ abstract class DatabaseProviderContainerTest {
     assertThat(logs).as("로그").doesNotContain(readerPassword());
     assertThat(readerAuthenticationMethod())
         .as("Q4 의 제한 아래에서 읽기 사용자의 인증 방식")
-        .isEqualTo(
-            spi().type() == DatabaseType.POSTGRESQL
-                ? "scram-sha-256:" + READER
-                : "mysql_native_password");
+        .isEqualTo(expectedReaderAuthenticationMethod());
+  }
+
+  /** 이 서버에서 기대하는 읽기 사용자의 인증 방식 ({@link #readerAuthenticationMethod()} 의 값). */
+  String expectedReaderAuthenticationMethod() {
+    return spi().type() == DatabaseType.POSTGRESQL
+        ? "scram-sha-256:" + READER
+        : "mysql_native_password";
   }
 
   /**
@@ -568,7 +603,7 @@ abstract class DatabaseProviderContainerTest {
     body.put("type", spi().type().name());
     body.put("host", LoopbackPorts.LOOPBACK);
     body.put("port", mappedPort());
-    body.put("databaseName", DATABASE);
+    body.put("databaseName", databaseName());
     body.put("username", READER);
     body.put("connectTimeoutSeconds", CONNECT_TIMEOUT.toSeconds());
     body.put("maxPoolSize", 1);
@@ -588,11 +623,12 @@ abstract class DatabaseProviderContainerTest {
    * 읽기 사용자의 인증 방식. PostgreSQL 은 이 Provider 의 고정 속성(requireAuth 포함)으로 연 풀의 연결에서 {@code SYSTEM_USER}
    * (PostgreSQL 16: "방식:사용자"), MariaDB 는 관리자 연결로 읽은 그 사용자의 플러그인.
    */
-  private String readerAuthenticationMethod() throws SQLException {
+  String readerAuthenticationMethod() throws SQLException {
     if (spi().type() == DatabaseType.POSTGRESQL) {
       try (HikariConnectionPools pools = new HikariConnectionPools(List.of(spi()))) {
         ConnectionId id = new ConnectionId("auth-method");
-        pools.open(id, readerSettings(DATABASE, CONNECT_TIMEOUT, 1), password(readerPassword()));
+        pools.open(
+            id, readerSettings(databaseName(), CONNECT_TIMEOUT, 1), password(readerPassword()));
         try (Connection connection = pools.getConnection(id);
             Statement statement = connection.createStatement();
             ResultSet rows = statement.executeQuery("SELECT SYSTEM_USER")) {
@@ -618,7 +654,7 @@ abstract class DatabaseProviderContainerTest {
         spi().type(),
         LoopbackPorts.LOOPBACK,
         mappedPort(),
-        DATABASE,
+        databaseName(),
         READER,
         CONNECT_TIMEOUT,
         1,
@@ -641,7 +677,7 @@ abstract class DatabaseProviderContainerTest {
     properties.setProperty("password", readerPassword());
     return container()
         .getJdbcDriverInstance()
-        .connect(spi().jdbcUrl(readerSettings(DATABASE, CONNECT_TIMEOUT, 1)), properties);
+        .connect(spi().jdbcUrl(readerSettings(databaseName(), CONNECT_TIMEOUT, 1)), properties);
   }
 
   int rowCount() throws SQLException {

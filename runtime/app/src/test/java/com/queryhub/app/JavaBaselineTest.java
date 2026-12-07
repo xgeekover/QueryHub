@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.queryhub.adapter.crypto.AesGcmSecretCipher;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.provider.mariadb.MariaDbJdbcProvider;
+import com.queryhub.adapter.dbprovider.provider.oracle.OracleJdbcProvider;
 import com.queryhub.adapter.dbprovider.provider.postgresql.PostgreSqlJdbcProvider;
 import com.queryhub.adapter.metadata.setting.JdbcAppSettingRepository;
 import com.queryhub.adapter.web.admin.security.AdminTokenFilter;
@@ -53,6 +54,7 @@ class JavaBaselineTest {
     mainClassPerModule.put("adapter-dbprovider", JdbcDatabaseProvider.class);
     mainClassPerModule.put("provider-mariadb", MariaDbJdbcProvider.class);
     mainClassPerModule.put("provider-postgresql", PostgreSqlJdbcProvider.class);
+    mainClassPerModule.put("provider-oracle", OracleJdbcProvider.class);
     mainClassPerModule.put("app", QueryHubApplication.class);
 
     for (Map.Entry<String, Class<?>> entry : mainClassPerModule.entrySet()) {

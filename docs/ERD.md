@@ -1,6 +1,6 @@
 # QueryHub 메타데이터 ERD
 
-Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting`(V1)과 P1-08b(1b04434 (2026-12-06))의 `database_connection`·`database_connection_option`(V2)이다. P1-09(커밋 전)의 관리 API 연결 리소스가 이 두 테이블을 읽고 쓴다([API_SPECIFICATION.md](API_SPECIFICATION.md) 「연결 리소스」). 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
+Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting`(V1)과 P1-08b(1b04434 (2026-12-06))의 `database_connection`·`database_connection_option`(V2)이다. P1-09(caf7a72 (2026-12-07))의 관리 API 연결 리소스가 이 두 테이블을 읽고 쓴다([API_SPECIFICATION.md](API_SPECIFICATION.md) 「연결 리소스」). 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
 
 ## 저장소 파일 배치 (구현됨, P1-06)
 
@@ -105,7 +105,7 @@ CREATE TABLE database_connection_option (
 |---|---|
 | `connection_id` | 기본 키. `ConnectionId` 규칙(`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`)과 같다. 바이트 길이 1–64 이고 `length(x) = length(CAST(x AS BLOB))` 가 NUL 과 ASCII 밖의 글자를 막는다. 카탈로그가 UUID v4 로 만든다 |
 | `connection_name`, `name_key` | 이름은 NFC 로 정규화한 표시 이름(대소문자 그대로), 키는 `Locale.ROOT` 소문자 뒤 NFC 다. 유일성은 `uq_database_connection_name_key` 이고(대소문자를 가리지 않는다), 이름 규칙(1–100 코드 포인트 등)은 도메인이 지킨다. 다시 읽을 때 키가 이름과 맞지 않으면 그 행은 `STORED_CONNECTION_INVALID`(필드 `name`)다 |
-| `database_type` | 네 종류의 이름. Provider 가 없는 종류(ORACLE, MSSQL)의 행은 다시 읽을 때 규칙 위반이다 |
+| `database_type` | 네 종류의 이름. Provider 가 없는 종류(지금은 MSSQL. ORACLE 은 P1-10 (커밋 전)까지)의 행은 다시 읽을 때 규칙 위반이다 |
 | `host`, `port`, `database_name`, `username` | `ConnectionSettings` 의 값 그대로(호스트는 IPv6 대괄호 없이, 대소문자 그대로) |
 | `encrypted_password` | [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md) 형식 v1 의 암호문. CHECK 는 느슨한 `qh<n>.<kid>.<본문>` 모양(평문, 빈 값, `qh1.k1.`, `qh0…`, 공백을 거부한다)이고 형식 검사는 암호 어댑터가 한다. AAD 는 접속 대상 필드에 묶인다(ADR-028 결정 2) |
 | `connect_timeout_millis`, `max_pool_size`, `enabled` | 도메인 한도(1–120 초, 1–20)와 0·1 |
@@ -136,7 +136,7 @@ audit_log, app_setting (독립)
 
 | 엔티티 (테이블) | 명세 필드 | 설계 변경 | 목표 |
 |---|---|---|---|
-| DatabaseConnection (`database_connection`) | id, connectionName, databaseType, host, port, databaseName, username, encryptedPassword, jdbcUrl, connectionProperties, connectionTimeout, enabled, createdAt, updatedAt | `maxPoolSize`, `queryTimeoutSeconds` 추가. `connectionName` 유니크. 비밀번호는 AES-256-GCM([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 구현됨 (P1-08b, 1b04434 (2026-12-06), 위 「database_connection」. 관리 API 는 P1-09 (커밋 전), [ADR-029](ADR/ADR-029-connection-admin-api.md)). `connectionProperties` 는 `database_connection_option` 이고 `queryTimeoutSeconds` 는 아직 없다(Phase 2). P1-07 은 저장 없이 설정 형식(`ConnectionSettings`)과 연결 시험·풀만 만들었다. 사용자가 주는 원시 `jdbcUrl` 은 받지 않는다(사람의 결정 Q3, P107-1 완료, [ADR-027](ADR/ADR-027-database-provider.md), [ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 8) |
+| DatabaseConnection (`database_connection`) | id, connectionName, databaseType, host, port, databaseName, username, encryptedPassword, jdbcUrl, connectionProperties, connectionTimeout, enabled, createdAt, updatedAt | `maxPoolSize`, `queryTimeoutSeconds` 추가. `connectionName` 유니크. 비밀번호는 AES-256-GCM([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 구현됨 (P1-08b, 1b04434 (2026-12-06), 위 「database_connection」. 관리 API 는 P1-09, caf7a72 (2026-12-07), [ADR-029](ADR/ADR-029-connection-admin-api.md)). `connectionProperties` 는 `database_connection_option` 이고 `queryTimeoutSeconds` 는 아직 없다(Phase 2). P1-07 은 저장 없이 설정 형식(`ConnectionSettings`)과 연결 시험·풀만 만들었다. 사용자가 주는 원시 `jdbcUrl` 은 받지 않는다(사람의 결정 Q3, P107-1 완료, [ADR-027](ADR/ADR-027-database-provider.md), [ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 8) |
 | SqlDefinition (`sql_definition`) | id, sqlCode, sqlName, description, databaseConnectionId, sqlContent, queryType, version, enabled, createdAt, updatedAt | `sqlCode` 유니크 | 계획 (Phase 2) |
 | SqlParameter (`sql_parameter`) | id, sqlDefinitionId, parameterName, dataType, required, defaultValue, description, validationRule, displayOrder. 타입: STRING, INTEGER, LONG, DECIMAL, BOOLEAN, DATE, TIME, DATETIME, TIMESTAMP | `multiple` 추가 (컬렉션 여부, IN 절) | 계획 (Phase 2) |
 | ApiDefinition (`api_definition`) | id, apiCode, apiName, description, endpointPath, httpMethod, sqlDefinitionId, responseType, authenticationType, cacheEnabled, cacheTtlSeconds, maxRows, timeoutSeconds, enabled, version, createdAt, updatedAt | 유니크 `(httpMethod, endpointPath)`, `apiCode` | 계획 (Phase 3) |

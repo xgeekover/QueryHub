@@ -36,7 +36,7 @@ QueryHub 의 기술 결정을 결정 하나에 파일 하나로 남긴다. 다�
 | [ADR-012](ADR-012-flyway-connection-pin.md) | Flyway 는 검사한 메인 DataSource 로만 마이그레이션 | 승인됨 | 구현됨 (P0-B, f913239). P1-06 의 SQLite 저장소에서도 그대로 | 2026-11-18 |
 | [ADR-013](ADR-013-desktop-child-env-allowlist.md) | Desktop 셸은 자식 런타임에 허용 목록의 환경변수만 넘긴다 | 승인됨 | 구현됨 (P0-C, f84c628). P1-06 에서 `QUERYHUB_DATA_DIR` 를 더하고 Metadata DB 변수를 뺐다 | 2026-11-18 |
 | [ADR-014](ADR-014-runtime-parent-watch.md) | 런타임이 QUERYHUB_DESKTOP_PARENT_PID 로 부모 셸을 감시 | 승인됨 | 구현됨 (P0-C, f84c628) | 2026-11-15 |
-| [ADR-015](ADR-015-desktop-fixed-port-and-cors.md) | Desktop 포트 18580 고정과 Tauri 출처용 관리 API CORS | 제안 (CORS 쓰기 메서드와 거부 본문은 사람의 결정 2026-12-06) | 구현됨 (P0-C, f84c628). 쓰기 메서드는 P1-09 (커밋 전) | 2026-11-19 |
+| [ADR-015](ADR-015-desktop-fixed-port-and-cors.md) | Desktop 포트 18580 고정과 Tauri 출처용 관리 API CORS | 제안 (CORS 쓰기 메서드와 거부 본문은 사람의 결정 2026-12-06) | 구현됨 (P0-C, f84c628). 쓰기 메서드는 P1-09, caf7a72 (2026-12-07) | 2026-11-19 |
 | [ADR-016](ADR-016-env-example-naming.md) | 개발용 compose 예시 파일 이름은 deploy/env.example | 승인됨 | 구현됨 (P0-B, f913239) | 2026-11-17 |
 | [ADR-017](ADR-017-desktop-metadata-settings-from-env.md) | Phase 0 Desktop 은 Metadata DB 설정을 셸 환경변수에서 읽는다 | 대체됨(ADR-026) | 구현됨 (P0-C, f84c628). P1-06 에서 지웠다 | 2026-11-19 |
 | [ADR-018](ADR-018-mariadb-connector-j-override.md) | MariaDB Connector/J 3.5.11 로 BOM 버전을 덮어쓴다 | 제안 | 구현됨 (P0-B, f913239). P1-06 부터 드라이버는 Provider 태스크까지 클래스패스에 없다(덮어쓰기 줄은 남겼다) | 2026-11-18 |
@@ -48,11 +48,12 @@ QueryHub 의 기술 결정을 결정 하나에 파일 하나로 남긴다. 다�
 | [ADR-024](ADR-024-secret-cipher-format-and-rotation.md) | 비밀 값 암호 형식 v1(AES-256-GCM, AAD, 키 id)과 키 교체 | 제안 | 일부 구현 (P1-04, 037385b) — 이전 키 입력과 일괄 재암호화는 계획 | 2026-11-23 |
 | [ADR-025](ADR-025-java-17-baseline.md) | Java 기준선은 17 이다 (Spring Boot 4.1 은 그대로, ADR-010 의 Java 버전 결정을 대체) | 승인됨 | 구현됨 (P1-05, 6ceef51) — Linux·macOS 는 CI 통과(2026-11-23), Windows 미검증 | 2026-11-23 |
 | [ADR-026](ADR-026-sqlite-embedded-metadata-store.md) | Metadata 저장소는 두 모드 모두 내장 SQLite 다 (ADR-009 를 대체) | 승인됨 | 구현됨 (P1-06, 39c90e1 (2026-11-23)), P1-07 보강 bb0cd8c (2026-11-23) — macOS arm64 와 Linux x86_64(CI) 실행, 다른 네이티브와 Windows 미검증 | 2026-11-23 |
-| [ADR-027](ADR-027-database-provider.md) | 업무 DB Provider: 필드로 만든 URL, 옵션 허용 목록, 고정 속성, `Driver.connect`, 연결마다 읽기 전용 Hikari 풀(Spring 빈 아님), 고정 메시지 | 제안 | 구현됨 (P1-07, bb0cd8c (2026-11-23)) — MariaDB·PostgreSQL 만, Oracle·MSSQL 계획(P1-10, P1-11) | 2026-11-23 |
+| [ADR-027](ADR-027-database-provider.md) | 업무 DB Provider: 필드로 만든 URL, 옵션 허용 목록, 고정 속성, `Driver.connect`, 연결마다 읽기 전용 Hikari 풀(Spring 빈 아님), 고정 메시지 | 제안 | 구현됨 (P1-07, bb0cd8c (2026-11-23)) — MariaDB·PostgreSQL. Oracle 은 P1-10 (커밋 전, ADR-030), MSSQL 은 계획(P1-11) | 2026-11-23 |
 | [ADR-028](ADR-028-connection-storage.md) | 연결 정보 저장: V2 테이블, 접속 대상에 묶은 비밀번호(AAD b1), 새 비밀번호 없는 수정의 정책(TLS 약화는 재입력), 짧은 쓰기 트랜잭션과 BEGIN 을 지키는 트랜잭션 관리자, 기동 때의 키 보고 | 제안 | 구현됨 (P1-08b, 1b04434 (2026-12-06)) — 로컬은 macOS arm64, CI 실행 47635943964(Linux) 통과. HTTP API 는 P1-09 (ADR-029) | 2026-11-28 |
-| [ADR-029](ADR-029-connection-admin-api.md) | 관리 API 의 연결 리소스: 계약, 오류 코드 22개, PUT 본문의 version, char[] 비밀번호 입력, CORS 쓰기 메서드, Provider 인증 제한 | 제안 (Q1–Q5 는 사람의 결정 2026-12-06) | 구현됨 (P1-09 (커밋 전)) — macOS arm64 로컬만 | 2026-12-06 |
+| [ADR-029](ADR-029-connection-admin-api.md) | 관리 API 의 연결 리소스: 계약, 오류 코드 22개, PUT 본문의 version, char[] 비밀번호 입력, CORS 쓰기 메서드, Provider 인증 제한 | 제안 (Q1–Q5 는 사람의 결정 2026-12-06) | 구현됨 (P1-09, caf7a72 (2026-12-07)) — 로컬은 macOS arm64, CI 실행 47720014539(Linux) | 2026-12-06 |
+| [ADR-030](ADR-030-oracle-provider.md) | Oracle Provider: 서비스 이름 URL, 해석하는 TLS 옵션 sslMode, 드라이버 파일을 막는 고정 속성, 따옴표 없는 사용자 이름, 읽기 전용은 P1-12 의 트랜잭션 | 제안 (Q1–Q4 는 사람의 결정 2026-12-07) | 구현됨 (P1-10 (커밋 전)) — 로컬 macOS arm64 와 로컬 이미지 gvenzl/oracle-free:23-slim 만. CI, 실제 TCPS 서버 미검증 | 2026-12-07 |
 
-제안 상태인 ADR-015, ADR-018, ADR-020, ADR-022, ADR-023, ADR-024, ADR-027, ADR-028, ADR-029 는 사용자가 받아들이면 승인됨으로 바꾼다. ADR-009, ADR-011, ADR-017 은 2026-11-23 에 ADR-026 이 대체했다.
+제안 상태인 ADR-015, ADR-018, ADR-020, ADR-022, ADR-023, ADR-024, ADR-027, ADR-028, ADR-029, ADR-030 은 사용자가 받아들이면 승인됨으로 바꾼다. ADR-009, ADR-011, ADR-017 은 2026-11-23 에 ADR-026 이 대체했다.
 
 ## 템플릿
 

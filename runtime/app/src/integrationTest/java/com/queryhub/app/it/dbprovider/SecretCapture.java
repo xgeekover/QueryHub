@@ -8,14 +8,22 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.SimpleFormatter;
 import org.slf4j.LoggerFactory;
+import org.slf4j.bridge.SLF4JBridgeHandler;
 
 /**
  * 모든 로그를 가장 낮은 수준까지 붙잡는다: SLF4J/Logback(HikariCP, Connector/J, 우리 코드)과 java.util.logging(pgjdbc).
  * 붙잡은 글과 예외 사슬 글에 비밀번호가 없는지 시험이 확인한다.
+ *
+ * <p>P1-10 (AC19): ojdbc 의 JUL 로거({@value #ORACLE_JUL_ROOT}, oracle.jdbc, oracle.net)도 가장 낮은
+ * 수준(ALL)으로 두고, 그 기록은 jul-to-slf4j 다리(SLF4JBridgeHandler)로 Logback 에 들어와 같은 목록에 붙잡힌다. 다리가 설치되어 있지
+ * 않으면(Spring 런타임이 없는 시험) 붙잡는 동안만 설치하고 닫을 때 지운다. Spring 이 설치한 다리는 그대로 둔다.
  */
 final class SecretCapture implements AutoCloseable {
 
@@ -27,6 +35,13 @@ final class SecretCapture implements AutoCloseable {
       java.util.logging.Logger.getLogger("org.postgresql");
   private final java.util.logging.Level previousPgjdbcLevel = pgjdbc.getLevel();
   private final StringBuilder julText = new StringBuilder();
+
+  static final String ORACLE_JUL_ROOT = "oracle";
+
+  // 강한 참조와 이전 수준. 부모(oracle)만 낮추면 드라이버가 자식에 수준을 두었을 때 막히므로 자식도 낮춘다.
+  private final Map<java.util.logging.Logger, java.util.logging.Level> oracleJul =
+      new LinkedHashMap<>();
+  private final boolean bridgeInstalledHere;
   private final Handler julHandler =
       new Handler() {
         private final SimpleFormatter formatter = new SimpleFormatter();
@@ -52,6 +67,15 @@ final class SecretCapture implements AutoCloseable {
     julHandler.setLevel(java.util.logging.Level.ALL);
     pgjdbc.setLevel(java.util.logging.Level.ALL);
     pgjdbc.addHandler(julHandler);
+    for (String name : List.of(ORACLE_JUL_ROOT, "oracle.jdbc", "oracle.net")) {
+      java.util.logging.Logger logger = java.util.logging.Logger.getLogger(name);
+      oracleJul.put(logger, logger.getLevel());
+      logger.setLevel(java.util.logging.Level.ALL);
+    }
+    bridgeInstalledHere = !SLF4JBridgeHandler.isInstalled();
+    if (bridgeInstalledHere) {
+      SLF4JBridgeHandler.install();
+    }
   }
 
   /** 붙잡은 모든 로그 (메시지, 인자, 예외 스택). */
@@ -79,6 +103,13 @@ final class SecretCapture implements AutoCloseable {
     return appender.list.size();
   }
 
+  /** 이름이 {@code loggerPrefix} 로 시작하는 로거의 붙잡은 기록 수 (JUL 기록은 다리를 거쳐 같은 이름으로 온다). */
+  long eventCount(String loggerPrefix) {
+    return appender.list.stream()
+        .filter(event -> event.getLoggerName().startsWith(loggerPrefix))
+        .count();
+  }
+
   /** 예외와 원인, 다음 예외, 억제된 예외의 toString 과 스택 전체. */
   static String describe(Throwable failure) {
     StringWriter text = new StringWriter();
@@ -98,5 +129,9 @@ final class SecretCapture implements AutoCloseable {
     root.setLevel(previousRootLevel);
     pgjdbc.removeHandler(julHandler);
     pgjdbc.setLevel(previousPgjdbcLevel);
+    oracleJul.forEach(java.util.logging.Logger::setLevel);
+    if (bridgeInstalledHere) {
+      SLF4JBridgeHandler.uninstall();
+    }
   }
 }

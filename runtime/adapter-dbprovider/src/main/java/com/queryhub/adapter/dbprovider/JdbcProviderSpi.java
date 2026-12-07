@@ -3,6 +3,7 @@ package com.queryhub.adapter.dbprovider;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.TlsModeOrder;
 import java.sql.Driver;
 import java.sql.SQLException;
@@ -16,7 +17,8 @@ import java.util.Set;
  * JdbcDatabaseProvider}, {@link HikariConnectionPools})는 이 인터페이스만 안다.
  *
  * <p>공통 코드가 맡는 것: 옵션 이름과 값의 허용 목록 검사, 고정 속성 우선, user/password 속성, Driver.connect 호출과 제한 시간, 오류 메시지
- * 정리. 그래서 구현은 아래 값만 돌려주면 되고 비밀번호를 보지 않는다.
+ * 정리. 그래서 구현은 아래 값만 돌려주면 되고 비밀번호를 보지 않는다. Provider 가 스스로 해석하는 옵션({@link #interpretedOptions()})과
+ * Provider 의 필드 규칙({@link #checkFields})은 기본 구현이 있다 (P1-10).
  */
 public interface JdbcProviderSpi {
 
@@ -63,6 +65,32 @@ public interface JdbcProviderSpi {
    * 생성자가 {@link IllegalStateException} 을 던진다.
    */
   Optional<TlsModeOrder> tlsModeOrder();
+
+  /**
+   * Provider 가 스스로 해석하는 옵션의 이름 (P1-10 F4a). 예: URL 의 프로토콜을 고르는 TLS 모드 옵션. 이 옵션도 {@link
+   * #allowedOptions()} 에 있어야 하고 이름과 값을 다른 옵션과 똑같이 검사받지만, 드라이버에 주는 속성에는 들어가지 않는다 (드라이버가 모르는 이름이나 언젠가
+   * 드라이버가 다르게 읽을 이름을 넘기지 않는다). Provider 는 {@link #jdbcUrl} 이나 {@link #fixedProperties} 에서 {@code
+   * settings.options()} 의 값을 읽어 쓴다.
+   *
+   * <p>기본은 빈 집합이다: 허용 목록을 통과한 모든 옵션이 드라이버 속성으로 간다. {@link #allowedOptions()} 에 없는 이름이 있으면 공통 코드가
+   * {@link IllegalStateException} 을 던진다 (옵션을 주지 않은 설정에서도).
+   */
+  default Set<String> interpretedOptions() {
+    return Set.of();
+  }
+
+  /**
+   * Provider 의 필드 규칙 (P1-10 F4b): 공통 규칙({@link ConnectionSettings} 의 생성자)을 통과한 필드를 이 DB 종류에 맞게 더
+   * 좁힌다. 공통 코드가 옵션 검사보다 먼저, 드라이버 속성을 만드는 같은 자리에서 부르므로 {@link JdbcDatabaseProvider#checkSettings},
+   * {@link JdbcDatabaseProvider#testConnection} 과 풀 열기({@link HikariConnectionPools})가 모두 이 규칙을 쓴다.
+   * 드라이버를 부르지 않고 로그를 남기지 않는다.
+   *
+   * <p>거부는 {@link InvalidConnectionSettingsException#providerRule} 로만 한다: 필드 이름과 메시지가 고정이라 거부된 값이
+   * 결과, 예외, 로그 어디에도 나가지 않는다. 기본 구현은 아무것도 거부하지 않는다.
+   *
+   * @throws InvalidConnectionSettingsException 필드가 이 Provider 의 규칙에 맞지 않으면
+   */
+  default void checkFields(ConnectionSettings settings) {}
 
   /** 접속 테스트의 확인 쿼리 (예: SELECT 1). */
   String validationQuery();
