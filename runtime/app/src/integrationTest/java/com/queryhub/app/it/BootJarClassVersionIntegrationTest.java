@@ -56,14 +56,18 @@ class BootJarClassVersionIntegrationTest {
           "adapter-dbprovider",
           "provider-mariadb",
           "provider-postgresql",
-          "provider-oracle");
+          "provider-oracle",
+          "provider-mssql");
 
-  /** 업무 DB 드라이버 JAR (P1-07, P1-10 ojdbc17). 이 JAR 들의 클래스도 위 검사(주 버전 61 이하)를 받는다. */
+  /**
+   * 업무 DB 드라이버 JAR (P1-07, P1-10 ojdbc17, P1-11 mssql-jdbc). 이 JAR 들의 클래스도 위 검사(주 버전 61 이하)를 받는다.
+   */
   private static final List<String> DRIVER_JARS =
       List.of(
           "BOOT-INF/lib/mariadb-java-client-3.5.11.jar",
           "BOOT-INF/lib/postgresql-42.7.14.jar",
-          "BOOT-INF/lib/ojdbc17-23.26.3.0.0.jar");
+          "BOOT-INF/lib/ojdbc17-23.26.3.0.0.jar",
+          "BOOT-INF/lib/mssql-jdbc-13.4.0.jre11.jar");
 
   /** 검사 결과. 위반은 "JAR!항목 (major n)" 꼴로 모은다. */
   private static final class Scan {

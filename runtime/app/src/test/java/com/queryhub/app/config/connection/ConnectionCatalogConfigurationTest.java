@@ -162,15 +162,19 @@ class ConnectionCatalogConfigurationTest {
   }
 
   /**
-   * P1-10 AC4: 앱의 Provider 로 만든 유스케이스(컨텍스트의 빈)는 ORACLE 을 다루고 MSSQL 에는 여전히 UNSUPPORTED_DATABASE_TYPE
-   * 으로 답한다. ORACLE 은 실제 Oracle Provider 의 검사와 TLS 순서를 쓰고, 닫힌 로컬 포트라 UNREACHABLE 이다.
+   * P1-10 AC4, P1-11 AC12: 앱의 Provider 로 만든 유스케이스(컨텍스트의 빈)는 {@link DatabaseType} 의 네 종류를 모두 다룬다.
+   * 그래서 앱에서는 UNSUPPORTED_DATABASE_TYPE 경로에 닿지 않는다 (그 경로는 application 계층 시험 ConnectionCatalogTest,
+   * TestConnectionUseCaseTest 가 자기 Provider 묶음으로 확인한다). ORACLE 과 MSSQL 은 실제 Provider 의 검사와 TLS 순서를
+   * 쓰고, 닫힌 로컬 포트라 UNREACHABLE 이다.
    */
   @Test
-  void theAppsUseCaseHandlesOracleAndStillAnswersUnsupportedForMssql() throws Exception {
+  void theAppsUseCaseHandlesEveryDatabaseTypeIncludingOracleAndMssql() throws Exception {
     TestConnectionUseCase useCase = context.getBean(TestConnectionUseCase.class);
     assertThat(useCase.supportedTypes())
         .containsExactlyInAnyOrder(
-            DatabaseType.POSTGRESQL, DatabaseType.MARIADB, DatabaseType.ORACLE);
+            DatabaseType.POSTGRESQL, DatabaseType.MARIADB, DatabaseType.ORACLE, DatabaseType.MSSQL)
+        .as("Provider 가 없는 DatabaseType 이 없다")
+        .containsExactlyInAnyOrder(DatabaseType.values());
     int closedPort;
     try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       closedPort = socket.getLocalPort();
@@ -206,27 +210,41 @@ class ConnectionCatalogConfigurationTest {
             InvalidConnectionSettingsException.class,
             refused -> assertThat(refused.field()).isEqualTo("username"));
 
-    ConnectionSettings mssql =
-        new ConnectionSettings(
-            DatabaseType.MSSQL,
-            "127.0.0.1",
-            closedPort,
-            "app",
-            "qh_reader",
-            Duration.ofSeconds(3),
-            1,
-            Map.of());
+    ConnectionSettings mssql = mssql(closedPort, "qh_reader", Map.of());
+    useCase.checkSettings(mssql);
+    useCase.checkSettings(mssql(closedPort, "qh_reader", Map.of("sslMode", "strict")));
+    // P1-11 RB1: 등록된 SQL Server Provider 의 순서 전체(옵션 이름, 값, 기본값)가 application 시험의 사본
+    // PasswordRebindPolicyTest.MSSQL_ORDER 와 같은 값이다. application 은 Provider 모듈을, app 시험은
+    // application 의 시험 클래스를 보지 못하므로 같은 값을 여기서도 적는다.
+    TlsModeOrder mssqlOrder = useCase.tlsModeOrder(DatabaseType.MSSQL).orElseThrow();
+    assertThat(mssqlOrder.optionName()).isEqualTo("sslMode");
+    assertThat(mssqlOrder.values()).containsExactly("disable", "trust", "verify-full", "strict");
+    assertThat(mssqlOrder.defaultValue()).as("옵션 없음 = verify-full").isEqualTo("verify-full");
+    assertThat(mssqlOrder)
+        .isEqualTo(
+            new TlsModeOrder(
+                "sslMode", List.of("disable", "trust", "verify-full", "strict"), "verify-full"));
     assertThat(useCase.test(mssql, password()).failureKind())
-        .isEqualTo(ConnectionFailureKind.UNSUPPORTED_DATABASE_TYPE);
-    assertThatThrownBy(() -> useCase.checkSettings(mssql))
+        .as("P1-11 AC12: 닫힌 포트의 MSSQL")
+        .isEqualTo(ConnectionFailureKind.UNREACHABLE);
+    assertThatThrownBy(() -> useCase.checkSettings(mssql(closedPort, "CORP\\reader", Map.of())))
         .isInstanceOfSatisfying(
             InvalidConnectionSettingsException.class,
             refused -> {
-              assertThat(refused.field()).isEqualTo("type");
+              assertThat(refused.field()).isEqualTo("username");
               assertThat(refused.rejectedOption()).isNull();
+              assertThat(refused.getMessage()).doesNotContain("CORP");
             });
-    assertThatThrownBy(() -> useCase.tlsModeOrder(DatabaseType.MSSQL))
-        .isInstanceOf(InvalidConnectionSettingsException.class);
+    assertThatThrownBy(
+            () -> useCase.checkSettings(mssql(closedPort, "qh_reader", Map.of("sslMode", "Trust"))))
+        .isInstanceOfSatisfying(
+            InvalidConnectionSettingsException.class,
+            refused -> assertThat(refused.rejectedOption()).isEqualTo("sslMode"));
+  }
+
+  private static ConnectionSettings mssql(int port, String username, Map<String, String> options) {
+    return new ConnectionSettings(
+        DatabaseType.MSSQL, "127.0.0.1", port, "app", username, Duration.ofSeconds(3), 1, options);
   }
 
   @Test

@@ -198,21 +198,21 @@
 | 필드 | 타입 | 규칙 |
 |---|---|---|
 | `name` | 문자열 | NFC 로 정규화한 뒤 1–100 코드 포인트, 제어·서식 문자와 앞뒤 공백 없음. 대소문자를 무시하고 유일하다(아니면 409 `NAME_TAKEN`) |
-| `type` | 문자열 | `POSTGRESQL`, `MARIADB`, `ORACLE`(P1-10 (a2b6c39 (2026-12-07))) 가운데 하나, 대소문자까지 정확히. Provider 가 없는 `DatabaseType` 이름(지금은 `MSSQL`)은 field 없는 400 `INVALID_PARAMETER` |
+| `type` | 문자열 | `POSTGRESQL`, `MARIADB`, `ORACLE`(P1-10 (a2b6c39 (2026-12-07))), `MSSQL`(P1-11 (커밋 전)) 가운데 하나, 대소문자까지 정확히. P1-11 부터 네 `DatabaseType` 이름 모두에 Provider 가 있다(Provider 가 없는 이름은 field 없는 400 `INVALID_PARAMETER` 이고, P1-10a 까지는 `MSSQL` 이 그랬다) |
 | `host` | 문자열 | 호스트 이름이나 IP 주소(IPv6 는 대괄호 없이). 공백 없음. 저장한 문자열 그대로 비교한다(아래) |
 | `port` | 정수 | 1–65535 |
 | `databaseName` | 문자열 | 1–128 자의 글자, 숫자, `_ $ - .`. Oracle 에서는 서비스 이름이다(예: `FREEPDB1`, `orclpdb1.example.com`. SID 와 TNS 별칭은 받지 않는다, [ADR-030](ADR/ADR-030-oracle-provider.md) 결정 1) |
-| `username` | 문자열 | 1–128 자, 제어 문자와 앞뒤 공백 없음. Oracle 은 따옴표 없는 식별자 `[A-Za-z][A-Za-z0-9_$#]{0,127}` 만 받는다(P1-10 의 사람의 결정 Q4, `C##` 공통 사용자 포함). `sys as sysdba`, 프록시 `a[b]`, 공백, 큰따옴표 이름은 field `username` 의 400 이다 |
+| `username` | 문자열 | 1–128 자, 제어 문자와 앞뒤 공백 없음. Oracle 은 따옴표 없는 식별자 `[A-Za-z][A-Za-z0-9_$#]{0,127}` 만 받는다(P1-10 의 사람의 결정 Q4, `C##` 공통 사용자 포함). `sys as sysdba`, 프록시 `a[b]`, 공백, 큰따옴표 이름은 field `username` 의 400 이다. SQL Server 는 역슬래시(`\`)가 든 이름(Windows 도메인 형식)을 field `username` 의 400 으로 거부하고 값은 응답에 나오지 않는다(P1-11 의 사람의 결정 (c)). `user@domain` 은 받는다 |
 | `connectTimeoutSeconds` | 정수 | 1–120 |
 | `maxPoolSize` | 정수 | 1–20 |
-| `options` | 객체(문자열 → 문자열) | Provider 의 허용 목록만: PostgreSQL `sslmode`(disable, allow, prefer, require, verify-ca, verify-full), MariaDB `sslMode`(disable, trust, verify-ca, verify-full), Oracle `sslMode`(disable, verify-ca, verify-full. P1-10 (a2b6c39 (2026-12-07)), 아래). 그 밖의 이름과 값은 field `options` 의 400 |
+| `options` | 객체(문자열 → 문자열) | Provider 의 허용 목록만: PostgreSQL `sslmode`(disable, allow, prefer, require, verify-ca, verify-full), MariaDB `sslMode`(disable, trust, verify-ca, verify-full), Oracle `sslMode`(disable, verify-ca, verify-full. P1-10 (a2b6c39 (2026-12-07)), 아래), SQL Server `sslMode`(disable, trust, verify-full, strict. P1-11 (커밋 전), 아래). 그 밖의 이름과 값은 field `options` 의 400 |
 | `enabled` | 불리언 | 필수 |
 | `password` | 문자열 | POST 는 필수. PUT 은 없거나 null 이면 새 비밀번호 없음. 1–1024 자, 짝 없는 서로게이트 없음 |
 | `version` | 정수 | PUT 만, 필수. 마지막으로 읽은 `version`. POST 에 있으면 알 수 없는 속성이다 |
 
 - 타입은 엄격하다: `"5432"`, `5432.7`, `"true"`, `1`(불리언 자리), 문자열 자리의 숫자는 모두 그 필드의 400 이다. 여러 오류가 있으면 문서 순서의 첫째가 답이 된다.
 - 원시 JDBC URL 은 받지 않는다(사람의 결정 Q3). `jdbcUrl` 을 포함해 위 표에 없는 속성은 모두 field 없는 400 `INVALID_REQUEST` 이고, 이름도 값도 응답에 나오지 않는다.
-- **새 비밀번호 없는 PUT (ADR-028 결정 4).** 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면 400 `PASSWORD_REQUIRED` 이고 아무것도 쓰지 않는다. 옵션을 지우면 드라이버 기본값(PostgreSQL `prefer`, MariaDB `disable`, Oracle `disable`)으로 옮긴 것으로 본다. 데이터베이스 이름, TLS 가 아닌 옵션, 같거나 강한 TLS 모드만 바꾸면 200 이다(비밀번호를 다시 암호화한다). 이름, 접속 제한 시간, 풀 크기, 사용 여부만 바꾸면 저장된 암호문이 그대로다.
+- **새 비밀번호 없는 PUT (ADR-028 결정 4).** 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면 400 `PASSWORD_REQUIRED` 이고 아무것도 쓰지 않는다. 옵션을 지우면 드라이버 기본값(PostgreSQL `prefer`, MariaDB `disable`, Oracle `disable`, SQL Server `verify-full`)으로 옮긴 것으로 본다. 데이터베이스 이름, TLS 가 아닌 옵션, 같거나 강한 TLS 모드만 바꾸면 200 이다(비밀번호를 다시 암호화한다). 이름, 접속 제한 시간, 풀 크기, 사용 여부만 바꾸면 저장된 암호문이 그대로다.
 - **호스트는 문자열로 비교한다 (P108-3).** 대소문자(`DB-01` 과 `db-01`), IPv6 표기(`::1` 과 `0:0:0:0:0:0:0:1`), 같은 서버의 다른 이름이나 주소로만 바꿔도 「호스트가 바뀐 것」이라 비밀번호를 함께 보내야 한다. 실패 닫힘이고 설계대로다. 반대로 같은 이름이 DNS 에서 다른 주소로 풀리는 것은 이 비교로 막지 못한다.
 - **동시성.** PUT 의 `version` 이 저장된 버전과 다르면 409 `VERSION_CONFLICT` 이고 아무것도 쓰지 않는다. 다시 GET 한 뒤 고친다. DELETE 는 버전을 보지 않으므로 다른 사람이 방금 고친 연결도 지운다.
 - **드문 503.** 쓰기 중의 `NAME_TAKEN`, `VERSION_CONFLICT`, `NOT_FOUND` 가 드물게 503 `STORE_BUSY` 로 보일 수 있다. 롤백 순간에 다른 프로세스(예: 저장소 파일을 연 `sqlite3`)가 쓰기 잠금을 5 초보다 오래 쥐었을 때이고 아무것도 쓰이지 않았다(ADR-028 「결과」, P108-8). 커밋된 쓰기가 같은 창에서 503 으로 보고될 수도 있으므로 503 뒤에는 GET 으로 상태를 확인한다.
@@ -228,7 +228,7 @@
 | PUT 의 `version` 이 없거나 null 이거나 정수가 아님 | 400 | `INVALID_PARAMETER` | `version` |
 | 빈 비밀번호, 1024 자 초과, 짝 없는 서로게이트 | 400 | `INVALID_PARAMETER` | `password` |
 | 허용하지 않는 옵션 이름이나 값 | 400 | `INVALID_PARAMETER` | `options` (메시지 끝의 「옵션: <이름>」은 요청의 옵션 이름을 그대로 돌려준다. 이름은 `[A-Za-z][A-Za-z0-9_.-]{0,63}` 만 받고, 값은 어디에도 나오지 않는다) |
-| 저장하지 못하는 DB 종류(`MSSQL`. `ORACLE` 은 P1-10 (a2b6c39 (2026-12-07))부터 저장한다) | 400 | `INVALID_PARAMETER` | 없음 |
+| 저장하지 못하는 DB 종류(Provider 가 없는 `DatabaseType`. P1-11 (커밋 전)부터 배포되는 앱에서는 생기지 않는다. P1-09 까지는 `ORACLE`·`MSSQL`, P1-10a 까지는 `MSSQL` 이 이 답이었다. 코드 경로 `UNSUPPORTED_DATABASE_TYPE` 은 남아 있고 application 시험이 다룬다) | 400 | `INVALID_PARAMETER` | 없음 |
 | 새 비밀번호 없는 수정이 정책에 걸림 | 400 | `PASSWORD_REQUIRED` | 없음 |
 | 토큰 없음·틀림 | 401 | `UNAUTHORIZED` | 없음 |
 | desktop 의 루프백·Host 검사 실패 | 403 | `FORBIDDEN` | 없음 |
@@ -267,6 +267,24 @@ Oracle 의 TLS 는 드라이버 속성이 아니라 URL 의 프로토콜로 고�
 - 값은 위 셋과 대소문자까지 정확히 같아야 한다(`Disable`, `require`, `trust` 등은 field `options` 의 400). 자체 서명 인증서는 JDK 신뢰 저장소에 넣는다. 전자 지갑은 받지 않는다.
 - `databaseName` 은 리스너가 아는 서비스 이름이다. 모르는 서비스는 연결 시험에서 `DATABASE_NOT_FOUND`(ORA-12514)다.
 - 실제 TCPS 서버로는 시험하지 않았다(BACKLOG P110-3).
+
+#### SQL Server 의 `sslMode` 와 `username` (P1-11 (커밋 전))
+
+SQL Server 의 `sslMode` 도 Provider 가 해석하는 옵션이고 드라이버에 넘기지 않는다. Provider 가 드라이버 속성 `encrypt`·`trustServerCertificate` 로 바꾼다([ADR-031](ADR/ADR-031-mssql-provider.md) 결정 2–4, P1-11 의 사람의 결정 (b) 「기본 verify-full (권장)」). URL 은 상수 `jdbc:sqlserver://` 이고 호스트·포트·`databaseName` 은 드라이버 속성으로 준다. 고정 속성 `authentication=SqlPassword`(사람의 결정 Q-A1 「SqlPassword 유지」) 때문에 드라이버는 모든 모드에서 암호화를 요구한다.
+
+| `sslMode` | 드라이버 속성 | 실제 동작 (가짜 TDS 서버 시험 `SqlServerWireTest` 의 관찰) |
+|---|---|---|
+| `disable` | `encrypt=false`, `trustServerCertificate=false`(사람의 결정 Q-A2) | 관찰한 길은 verify-full 과 같다: PRELOGIN 에서 암호화를 요구하고, 서버가 받으면 인증서를 확인하는 신뢰 관리자로 TLS 를 시작한다(인증서 거부 자체는 관찰하지 않았다). TLS 를 지원하지 않거나 끈 서버에는 LOGIN7 전에 포기한다(`UNREACHABLE`). TLS 가 없는 서버에는 연결할 수 없다 |
+| `trust` | `encrypt=true`, `trustServerCertificate=true` | TLS 이지만 서버 인증서를 확인하지 않는다. TLS 가 없는 서버에는 LOGIN7 전에 포기한다 |
+| 없음, `verify-full` | `encrypt=true`, `trustServerCertificate=false` | TLS 와 인증서 확인(JDK 기본 신뢰 저장소). TLS 가 없는 서버에는 LOGIN7 전에 포기한다 |
+| `strict` | `encrypt=strict`, `trustServerCertificate=false` | TDS 8: 첫 바이트부터 TLS 이고 인증서를 확인한다. SQL Server 2022 이상이 필요하다(실제 서버로는 시험하지 않았다) |
+
+- 순서는 disable < trust < verify-full < strict 이고 옵션이 없으면 verify-full 이다. 새 비밀번호 없는 PUT 에서 이 순서로 약해지면 400 `PASSWORD_REQUIRED` 다(위). 위 표처럼 실제 보호는 disable 이 trust 보다 강할 수 있는데, 선언한 순서로는 disable → trust 가 강해지는 것이라 비밀번호를 다시 받지 않는다(BACKLOG P111-1. 순서를 바꾸는 것은 사람의 결정이다).
+- 세션 전체의 암호화와 호스트 이름 확인은 드라이버 바이트코드에서 본 것이고 실제 TLS 핸드셰이크로는 보지 않았다(BACKLOG P111-5).
+- 값은 위 넷과 대소문자까지 정확히 같아야 한다(`Verify-Full`, `true`, `mandatory`, `verify-ca` 등은 field `options` 의 400). 드라이버 속성 이름(`encrypt`, `trustServerCertificate`, `hostNameInCertificate` 등)과 PostgreSQL 의 `sslmode` 도 field `options` 의 400 이고, 메시지는 옵션 이름만 말한다. 자체 서명 인증서는 JDK 신뢰 저장소에 넣거나 `trust` 를 고른다.
+- `username`: 역슬래시가 든 이름은 field `username` 의 400 이고 메시지는 고정이다(값은 응답에 없다). Windows 인증과 Entra ID 인증은 지원하지 않는다(고정 속성 `integratedSecurity=false`, `authentication=SqlPassword`). `user@domain` 은 받는다.
+- 연결 시험: 인증 실패는 오류 18456 의 `AUTHENTICATION_FAILED`, 열 수 없는 데이터베이스는 4060 의 `DATABASE_NOT_FOUND`, 잠긴·사용 안 함·만료된 로그인(18470, 18486, 18487, 18488)은 `CONNECTION_FAILED` 다. 가짜 서버의 오류 토큰으로 고정했고 실제 서버로는 시험하지 않았다.
+- 통합 시험은 없다(사람의 결정 「Oracle만, MSSQL은 테스트 생략」). 실제 HTTP 시험(`ConnectionAdminApiTest`)이 만들기, PUT(trust → verify-full 은 새 비밀번호 없이 200), 저장된 연결의 시험(닫힌 루프백 포트의 `UNREACHABLE`), 지우기를 확인한다.
 
 ## 계획
 

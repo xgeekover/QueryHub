@@ -80,7 +80,15 @@ public final class InvalidConnectionSettingsException extends QueryHubException 
     UNQUOTED_IDENTIFIER_USERNAME(
         "username",
         "사용자 이름은 영문자로 시작하고 영문자, 숫자, _ $ # 만 쓴 1-128 자여야 합니다"
-            + " (큰따옴표, 공백, AS SYSDBA, 프록시 형식은 쓸 수 없습니다).");
+            + " (큰따옴표, 공백, AS SYSDBA, 프록시 형식은 쓸 수 없습니다)."),
+
+    /**
+     * 역슬래시가 없는 사용자 이름 (SQL Server, P1-11 사람의 결정 (c)): Windows 도메인 형식 DOMAIN&#92;user 는 Windows 인증을
+     * 뜻하는데 QueryHub 는 SQL Server 인증만 쓰므로 역슬래시가 든 이름은 거부된다. 'user@domain' 은 SQL 로그인 이름이나 Azure 의
+     * 'user@server' 형식일 수 있어서 받는다.
+     */
+    NO_WINDOWS_DOMAIN_USERNAME(
+        "username", "사용자 이름에 역슬래시를 쓸 수 없습니다 (Windows 도메인 형식의 이름과 Windows 인증은 지원하지 않습니다).");
 
     private final String field;
     private final String message;

@@ -13,8 +13,8 @@ import org.testcontainers.images.PullPolicy;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * P1-10a: {@link ImagePolicies} 의 두 갈래를 주입한 환경으로 본다. 실제 환경 변수를 읽지 않고 Docker 에 묻지 않는다 (CI=true 갈래는
- * 정책이 무엇인지만 보고 그 정책을 부르지 않는다).
+ * P1-10a, P1-11 R2: {@link ImagePolicies} 의 갈래를 주입한 환경으로 본다. 실제 환경 변수를 읽지 않고 Docker 에 묻지 않는다 (CI
+ * 갈래는 정책이 무엇인지만 보고 그 정책을 부르지 않는다).
  */
 class ImagePoliciesTest {
 
@@ -23,31 +23,47 @@ class ImagePoliciesTest {
       DockerImageName.parse("queryhub-it/no-such-image:p1-10a");
 
   @Test
-  void withoutTheCiVariableTheImageIsNeverPulled() {
+  void withoutTheCiVariablesTheImageIsNeverPulled() {
     ImagePullPolicy policy = ImagePolicies.pullOnlyOnCi(Map.<String, String>of()::get);
 
-    assertThat(policy).isNotSameAs(PullPolicy.defaultPolicy());
-    assertThat(policy.shouldPull(MISSING)).isFalse();
+    assertNeverPulls(policy);
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"", "false", "TRUE", "True", "1", " true", "true "})
   void ciValuesOtherThanExactlyTrueNeverPull(String value) {
-    ImagePullPolicy policy = ImagePolicies.pullOnlyOnCi(Map.of("CI", value)::get);
+    assertNeverPulls(
+        ImagePolicies.pullOnlyOnCi(Map.of("CI", value, "GITHUB_ACTIONS", "true")::get));
+  }
 
-    assertThat(policy).isNotSameAs(PullPolicy.defaultPolicy());
-    assertThat(policy.shouldPull(MISSING)).isFalse();
+  @ParameterizedTest
+  @ValueSource(strings = {"", "false", "TRUE", "True", "1", " true", "true "})
+  void githubActionsValuesOtherThanExactlyTrueNeverPull(String value) {
+    assertNeverPulls(
+        ImagePolicies.pullOnlyOnCi(Map.of("CI", "true", "GITHUB_ACTIONS", value)::get));
+  }
+
+  /** P1-11 사람의 결정 (d): 셸 전역의 CI=true 만으로는 받지 않는다. */
+  @Test
+  void ciTrueWithoutGithubActionsNeverPulls() {
+    assertNeverPulls(ImagePolicies.pullOnlyOnCi(Map.of("CI", "true")::get));
   }
 
   @Test
-  void ciTrueUsesTheTestcontainersDefaultPolicy() {
-    ImagePullPolicy policy = ImagePolicies.pullOnlyOnCi(Map.of("CI", "true")::get);
+  void githubActionsTrueWithoutCiNeverPulls() {
+    assertNeverPulls(ImagePolicies.pullOnlyOnCi(Map.of("GITHUB_ACTIONS", "true")::get));
+  }
+
+  @Test
+  void ciAndGithubActionsTrueUseTheTestcontainersDefaultPolicy() {
+    ImagePullPolicy policy =
+        ImagePolicies.pullOnlyOnCi(Map.of("CI", "true", "GITHUB_ACTIONS", "true")::get);
 
     assertThat(policy).isSameAs(PullPolicy.defaultPolicy());
   }
 
   @Test
-  void onlyTheCiVariableIsRead() {
+  void onlyTheCiAndGithubActionsVariablesAreRead() {
     List<String> asked = new ArrayList<>();
 
     ImagePolicies.pullOnlyOnCi(
@@ -56,6 +72,11 @@ class ImagePoliciesTest {
           return null;
         });
 
-    assertThat(asked).containsExactly("CI");
+    assertThat(asked).containsExactly("CI", "GITHUB_ACTIONS");
+  }
+
+  private static void assertNeverPulls(ImagePullPolicy policy) {
+    assertThat(policy).isNotSameAs(PullPolicy.defaultPolicy());
+    assertThat(policy.shouldPull(MISSING)).isFalse();
   }
 }

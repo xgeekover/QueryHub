@@ -328,13 +328,10 @@ class ConnectionAdminApiTest {
         // 형식이 틀린 JSON 값 (D2b 의 엄격한 읽기)
         invalid("string port", b -> b.put("port", "abc"), "port", settings + "port"),
         invalid("string enabled", b -> b.put("enabled", "true"), "enabled", settings + "enabled"),
-        // 이 버전이 저장하지 못하는 DB 종류: field 없음
-        Arguments.of(
-            "type MSSQL",
-            (Consumer<Map<String, Object>>) b -> b.put("type", "MSSQL"),
-            ErrorCode.INVALID_PARAMETER,
-            null,
-            Kind.UNSUPPORTED_DATABASE_TYPE.message()),
+        // P1-11: DatabaseType 의 네 종류 모두 Provider 가 있어서 HTTP 로는 UNSUPPORTED_DATABASE_TYPE 에 닿지 않는다.
+        // 그 경로는
+        // application 계층 시험(ConnectionCatalogTest, TestConnectionUseCaseTest)이 자기 Provider 묶음으로
+        // 확인한다.
         // 모르는 속성: INVALID_REQUEST, field 없음
         unknownProperty("jdbcUrl", "jdbc:postgresql://127.0.0.1/qh", unknown),
         unknownProperty("encryptedPassword", "qh1.k.AAAA", unknown),
@@ -359,6 +356,192 @@ class ConnectionAdminApiTest {
     JsonNode error = LocalHttp.assertErrorEnvelope(response, 400, code, field);
     assertThat(error.path("message").stringValue()).as(label).isEqualTo(message);
     assertThat(counts()).as("저장소의 행 수 (%s)", label).isEqualTo(before);
+  }
+
+  // ---- P1-11 AC8, AC12: SQL Server. P1-10 RA2: Oracle 의 sys as sysdba ----
+
+  /** SQL Server 연결은 만들고 고치고 시험할 수 있다. 닫힌 루프백 포트라 접속 시험은 UNREACHABLE 이다 (P1-11 AC12). */
+  @Test
+  void anMssqlConnectionIsCreatedUpdatedAndTestedOverHttp() {
+    String name = "api-mssql-" + UUID.randomUUID();
+    String id = createdId(name, newPassword(), mssql(Map.of("sslMode", "trust")));
+    JsonNode created = successData(exchange(http.adminGet(CONNECTIONS + "/" + id)));
+    assertThat(created.path("type").stringValue()).isEqualTo("MSSQL");
+    assertThat(created.path("username").stringValue()).isEqualTo("qh_reader@corp.example.com");
+    assertThat(created.path("options").path("sslMode").stringValue()).isEqualTo("trust");
+
+    // trust -> verify-full 은 TLS 를 강화하므로 비밀번호 없이 고칠 수 있다.
+    Map<String, Object> change = body(name, null);
+    mssql(Map.of("sslMode", "verify-full")).accept(change);
+    change.put("version", 1);
+    HttpResponse<String> updated = exchange(put(id, change));
+    assertThat(updated.statusCode()).as("PUT, body=%s", updated.body()).isEqualTo(200);
+    assertThat(successData(updated).path("options").path("sslMode").stringValue())
+        .isEqualTo("verify-full");
+    assertThat(rowState(id).version()).isEqualTo(2);
+
+    // verify-full -> trust 는 등록된 Provider 의 순서로 TLS 를 약하게 하므로 비밀번호 없이는 400 PASSWORD_REQUIRED 이고 행은
+    // 그대로다 (P1-11 RB1: PasswordRebindPolicyTest 의 MSSQL_ORDER 사본이 아니라 실제 Provider 로 판단한다).
+    RowState strengthened = rowState(id);
+    Map<String, Object> weaker = body(name, null);
+    mssql(Map.of("sslMode", "trust")).accept(weaker);
+    weaker.put("version", 2);
+    JsonNode refused =
+        LocalHttp.assertErrorEnvelope(exchange(put(id, weaker)), 400, ErrorCode.PASSWORD_REQUIRED);
+    assertThat(refused.path("message").stringValue()).isEqualTo(Kind.PASSWORD_REQUIRED.message());
+    assertThat(rowState(id)).isEqualTo(strengthened);
+    assertThat(
+            successData(exchange(http.adminGet(CONNECTIONS + "/" + id)))
+                .path("options")
+                .path("sslMode")
+                .stringValue())
+        .isEqualTo("verify-full");
+
+    HttpResponse<String> tested = exchange(postTest(id));
+    assertThat(tested.statusCode()).as("POST /test, body=%s", tested.body()).isEqualTo(200);
+    JsonNode result = successData(tested);
+    assertThat(result.path("succeeded").booleanValue()).isFalse();
+    assertThat(result.path("failureKind").stringValue()).isEqualTo("UNREACHABLE");
+    assertThat(result.path("rejectedOption").isNull()).isTrue();
+
+    assertThat(exchange(delete(id)).statusCode()).isEqualTo(204);
+  }
+
+  /**
+   * Provider 의 필드 규칙과 옵션 허용 목록이 거부한 값은 만들기(POST)와 고치기(PUT, 이 API 의 고치기 동사) 모두 400 이고 필드 이름이나 옵션 이름만
+   * 밝힌다. 거부된 값은 응답 본문에 없고 저장소는 그대로다. MSSQL 의 사용자 이름 규칙은 사람의 결정 (c), Oracle 은 P1-10 Q4 (RA2).
+   */
+  static Stream<Arguments> providerRefusals() {
+    String settings = Kind.INVALID_SETTINGS.message() + " 필드: ";
+    return Stream.of(
+        refusal(
+            "MSSQL username with a backslash",
+            "MSSQL",
+            "QHCORP\\qh_reader",
+            Map.of("sslMode", "verify-full"),
+            "QHCORP",
+            "username",
+            settings + "username"),
+        refusal(
+            "MSSQL sslMode value that is not exact",
+            "MSSQL",
+            "qh_reader",
+            Map.of("sslMode", "Verify-Full"),
+            "Verify-Full",
+            "options",
+            ConnectionCatalogException.optionRejected("sslMode").clientMessage()),
+        refusal(
+            "MSSQL driver property as an option",
+            "MSSQL",
+            "qh_reader",
+            Map.of("hostNameInCertificate", "qh-foreign.example"),
+            "qh-foreign.example",
+            "options",
+            ConnectionCatalogException.optionRejected("hostNameInCertificate").clientMessage()),
+        refusal(
+            "MSSQL with a PostgreSQL option",
+            "MSSQL",
+            "qh_reader",
+            Map.of("sslmode", "qh-pg-value"),
+            "qh-pg-value",
+            "options",
+            ConnectionCatalogException.optionRejected("sslmode").clientMessage()),
+        refusal(
+            "ORACLE username sys as sysdba",
+            "ORACLE",
+            "sys as sysdba",
+            Map.of("sslMode", "verify-full"),
+            "sysdba",
+            "username",
+            settings + "username"));
+  }
+
+  @ParameterizedTest(name = "POST {0}")
+  @MethodSource("providerRefusals")
+  void aProviderRefusalOnCreateIs400NamingOnlyTheFieldOrOptionAndWritesNothing(
+      String label,
+      String type,
+      String username,
+      Map<String, String> options,
+      String hidden,
+      String field,
+      String message) {
+    Map<String, Object> body = body("api-refused-" + UUID.randomUUID(), newPassword());
+    body.put("type", type);
+    body.put("username", username);
+    body.put("options", options);
+    Counts before = counts();
+
+    HttpResponse<String> response = exchange(post(body));
+
+    assertRefused(response, label, hidden, field, message);
+    assertThat(counts()).as("저장소의 행 수 (%s)", label).isEqualTo(before);
+  }
+
+  @ParameterizedTest(name = "PUT {0}")
+  @MethodSource("providerRefusals")
+  void aProviderRefusalOnUpdateIs400NamingOnlyTheFieldOrOptionAndChangesNothing(
+      String label,
+      String type,
+      String username,
+      Map<String, String> options,
+      String hidden,
+      String field,
+      String message) {
+    String name = "api-refused-put-" + UUID.randomUUID();
+    Map<String, String> valid = Map.of("sslMode", "verify-full");
+    Consumer<Map<String, Object>> validBody =
+        b -> {
+          b.put("type", type);
+          b.put("options", valid);
+        };
+    String id = createdId(name, newPassword(), validBody);
+    String storedUsername = column(id, "username");
+    Counts before = counts();
+
+    Map<String, Object> change = body(name, newPassword());
+    validBody.accept(change);
+    change.put("username", username);
+    change.put("options", options);
+    change.put("version", 1);
+    HttpResponse<String> response = exchange(put(id, change));
+
+    assertRefused(response, label, hidden, field, message);
+    assertThat(rowState(id).version()).as("행 버전 (%s)", label).isEqualTo(1);
+    assertThat(column(id, "username")).isEqualTo(storedUsername);
+    assertThat(counts()).as("저장소의 행 수 (%s)", label).isEqualTo(before);
+    assertThat(exchange(delete(id)).statusCode()).isEqualTo(204);
+  }
+
+  private static void assertRefused(
+      HttpResponse<String> response, String label, String hidden, String field, String message) {
+    JsonNode error =
+        LocalHttp.assertErrorEnvelope(response, 400, ErrorCode.INVALID_PARAMETER, field);
+    assertThat(error.path("message").stringValue()).as(label).isEqualTo(message);
+    assertThat(response.body())
+        .as("거부된 값이 응답 본문에 없다 (%s)", label)
+        .doesNotContainIgnoringCase(hidden);
+  }
+
+  private static Arguments refusal(
+      String label,
+      String type,
+      String username,
+      Map<String, String> options,
+      String hidden,
+      String field,
+      String message) {
+    return Arguments.of(label, type, username, options, hidden, field, message);
+  }
+
+  /** MSSQL 만들기 본문으로 바꾼다. 사용자 이름은 user@domain 형식이다 (사람의 결정 (c) 이 받는 형식). */
+  private static Consumer<Map<String, Object>> mssql(Map<String, String> options) {
+    return b -> {
+      b.put("type", "MSSQL");
+      b.put("databaseName", "qh_app");
+      b.put("username", "qh_reader@corp.example.com");
+      b.put("options", options);
+    };
   }
 
   @Test

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.provider.postgresql.PostgreSqlJdbcProvider;
+import com.queryhub.app.it.support.ImagePolicies;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
@@ -24,7 +25,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
-/** P1-07 AC18, AC19: PostgreSQL Provider 를 로컬 이미지 postgres:16-alpine 로 시험한다. */
+/**
+ * P1-07 AC18, AC19: PostgreSQL Provider 를 로컬 이미지 postgres:16-alpine 로 시험한다. 끌어오기 정책은 {@link
+ * ImagePolicies#pullOnlyOnCi()} 다 (P1-11 R3, 사람의 결정 (e)): 로컬에서는 이미지를 받지 않고 (이미지가 없으면 기동이 실패한다),
+ * CI(환경 변수 CI 와 GITHUB_ACTIONS 가 둘 다 true)에서만 Testcontainers 의 기본 정책으로 받는다.
+ */
 @Testcontainers
 class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
 
@@ -37,6 +42,7 @@ class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
   @Container
   static final PostgreSQLContainer POSTGRES =
       new PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine"))
+          .withImagePullPolicy(ImagePolicies.pullOnlyOnCi())
           .withDatabaseName(DATABASE)
           .withUsername("qh_admin")
           .withPassword(ADMIN_PASSWORD)

@@ -17,8 +17,10 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 유스케이스: 접속 설정으로 연결을 시험한다. DB 종류로 Provider 를 고르고, 등록된 Provider 가 없는 종류(P1-07 에서는 ORACLE, MSSQL)는
- * {@link ConnectionFailureKind#UNSUPPORTED_DATABASE_TYPE} 결과를 돌려준다.
+ * 유스케이스: 접속 설정으로 연결을 시험한다. DB 종류로 Provider 를 고르고, 등록된 Provider 가 없는 종류는 {@link
+ * ConnectionFailureKind#UNSUPPORTED_DATABASE_TYPE} 결과를 돌려준다. 앱은 P1-11 부터 {@link DatabaseType} 의 네
+ * 종류 모두에 Provider 를 등록하므로(MariaDB, PostgreSQL P1-07, Oracle P1-10, SQL Server P1-11) 앱에서는 이 경로에 닿지
+ * 않는다. 이 클래스는 받은 Provider 묶음만 알기 때문에 경로는 남아 있다.
  *
  * <p>Provider 등록부이기도 하다 (P1-08b): 종류마다 설정 검사({@link #checkSettings})와 TLS 모드 순서({@link
  * #tlsModeOrder})를 준다. 이 둘은 결과가 아닌 예외로 답하므로, 등록되지 않은 종류는 {@link
@@ -44,7 +46,14 @@ public final class TestConnectionUseCase {
     this.providers = Collections.unmodifiableMap(byType);
   }
 
-  /** 접속을 시험한다. 실패도 결과로 돌려준다. */
+  /**
+   * 접속을 시험한다. 접속 실패, 거부된 옵션(OPTION_REJECTED), Provider 가 없는 종류는 예외가 아닌 결과로 돌려준다.
+   *
+   * @throws InvalidConnectionSettingsException 그 종류의 Provider 의 필드 규칙이 필드를 거부하면 ({@link
+   *     InvalidConnectionSettingsException#providerRule}: 예를 들어 Oracle 의 따옴표 없는 사용자 이름 P1-10, SQL
+   *     Server 의 역슬래시가 든 사용자 이름 거부 (NO_WINDOWS_DOMAIN_USERNAME) P1-11). 필드 이름과 고정 메시지만 있고 거부된 옵션은
+   *     null 이며 거부된 값은 밝히지 않는다. 드라이버를 부르지 않는다 ({@link DatabaseProvider#testConnection})
+   */
   public ConnectionTestResult test(ConnectionSettings settings, ConnectionPassword password) {
     Objects.requireNonNull(settings, "settings");
     Objects.requireNonNull(password, "password");
@@ -58,11 +67,13 @@ public final class TestConnectionUseCase {
   }
 
   /**
-   * 설정을 그 종류의 Provider 규칙(옵션 이름과 값의 허용 목록)으로 검사한다. 접속하지 않는다.
+   * 설정을 그 종류의 Provider 규칙(필드 규칙, 옵션 이름과 값의 허용 목록)으로 검사한다. 접속하지 않는다.
    *
    * @throws InvalidConnectionSettingsException 그 종류의 Provider 가 없으면 ({@link
-   *     InvalidConnectionSettingsException#unsupportedType}: 필드 {@code type}, 거부된 옵션 없음), 또는 거부된
-   *     옵션이 있으면 (그 옵션 이름만 밝힌다, {@link DatabaseProvider#checkSettings})
+   *     InvalidConnectionSettingsException#unsupportedType}: 필드 {@code type}, 거부된 옵션 없음), Provider
+   *     의 필드 규칙이 필드를 거부하면 ({@link InvalidConnectionSettingsException#providerRule}: 그 필드 이름과 고정
+   *     메시지만 있고 거부된 옵션은 null, 옵션보다 먼저 검사한다), 또는 거부된 옵션이 있으면 (그 옵션 이름만 밝힌다, {@link
+   *     DatabaseProvider#checkSettings})
    */
   public void checkSettings(ConnectionSettings settings) {
     Objects.requireNonNull(settings, "settings");

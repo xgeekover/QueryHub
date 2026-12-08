@@ -32,6 +32,30 @@ class InvalidConnectionSettingsExceptionTest {
   }
 
   @Test
+  void theSqlServerUsernameRuleCarriesOnlyItsFieldAndFixedMessage() {
+    InvalidConnectionSettingsException refused =
+        InvalidConnectionSettingsException.providerRule(
+            ProviderFieldRule.NO_WINDOWS_DOMAIN_USERNAME);
+
+    assertThat(refused.field()).isEqualTo("username");
+    assertThat(refused.getMessage())
+        .isEqualTo("사용자 이름에 역슬래시를 쓸 수 없습니다" + " (Windows 도메인 형식의 이름과 Windows 인증은 지원하지 않습니다).");
+    assertThat(refused.rejectedOption()).isNull();
+    assertThat(refused.getCause()).isNull();
+    assertThat(refused.errorCode()).isEqualTo(ErrorCode.INVALID_PARAMETER);
+  }
+
+  @Test
+  void theRuleConstantsArePinned() {
+    assertThat(ProviderFieldRule.values())
+        .containsExactly(
+            ProviderFieldRule.UNQUOTED_IDENTIFIER_USERNAME,
+            ProviderFieldRule.NO_WINDOWS_DOMAIN_USERNAME);
+    assertThat(ProviderFieldRule.NO_WINDOWS_DOMAIN_USERNAME.message())
+        .isNotEqualTo(ProviderFieldRule.UNQUOTED_IDENTIFIER_USERNAME.message());
+  }
+
+  @Test
   void everyRuleNamesAKnownFieldAndHasAPlainFixedMessage() {
     for (ProviderFieldRule rule : ProviderFieldRule.values()) {
       assertThat(rule.field()).as(rule.name()).isIn(PROVIDER_FIELDS);

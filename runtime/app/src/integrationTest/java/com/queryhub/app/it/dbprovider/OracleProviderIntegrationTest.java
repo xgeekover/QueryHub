@@ -38,7 +38,7 @@ import org.testcontainers.utility.DockerImageName;
 /**
  * P1-10 F14, AC11, AC12, AC19: Oracle Provider 를 이미지 gvenzl/oracle-free:23-slim 로 시험한다. 끌어오기 정책은
  * {@link ImagePolicies#pullOnlyOnCi()} 다 (P1-10a): 로컬에서는 이미지를 받지 않고 (이미지가 없으면 기동이 실패한다), CI(환경 변수
- * CI=true)에서만 Testcontainers 의 기본 정책으로 받는다 (약 715 MB).
+ * CI 와 GITHUB_ACTIONS 가 둘 다 true, P1-11 R2)에서만 Testcontainers 의 기본 정책으로 받는다 (약 715 MB).
  *
  * <p>서비스 FREEPDB1, 관리자 SYSTEM. 읽기 사용자 {@value #READER} 는 실패 로그인 수 제한이 없는 프로필을 쓴다 (틀린 비밀번호 시험이 여러 번
  * 돌아도 계정이 잠기지 않는다). 시험 표 {@value #TABLE} 는 SYSTEM 의 표이고 공개 동의어로 읽기 사용자에게 같은 이름으로 보인다.
@@ -314,6 +314,10 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
       assertThat(unpinnedControl.encrypted())
           .as("드라이버는 함정 디렉터리를 읽을 때도 sqlnet.ora 를 쓰지 않는다 %s", unpinnedControl)
           .isFalse();
+      // P1-10 RB2: 고정이 없는 대조 연결도 틀린 비밀번호는 서버가 1017 로 거부한다 (함정 파일이 인증을 바꾸지 않는다).
+      assertThat(unpinnedWrongOutcome)
+          .as("대조: config.file 고정이 없을 때 틀린 비밀번호의 결과")
+          .isEqualTo("errorCode=1017");
       assertThat(alias.program())
           .as("별칭 URL 은 tnsnames.ora 로 실제 포트에 닿는다")
           .isNotEqualTo(TRAP_PROGRAM);
