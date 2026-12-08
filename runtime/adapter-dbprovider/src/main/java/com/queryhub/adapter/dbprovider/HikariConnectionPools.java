@@ -27,14 +27,19 @@ import java.util.Objects;
  *       MBean 등록 없음.
  *   <li>여는 순간에는 접속하지 않는다 (minimumIdle=0, initializationFailTimeout=-1). 연결은 {@link #getConnection}
  *       때 만든다.
- *   <li>연결은 {@link DriverConnectDataSource} 로 만든다: Provider 드라이버의 connect, 고정 속성, 정리된 예외. 정리는
- *       Driver.connect 실패에만 해당한다. connect 뒤에 HikariCP 7.0.2 가 그 연결에 부르는 모든 호출(연결 준비의
- *       setReadOnly(readOnly=true 라서), getAutoCommit, getTransactionIsolation,
- *       getNetworkTimeout/setNetworkTimeout, isValid 같은 것, 빌릴 때의 확인, 돌려받을 때의 상태 되돌리기, close)이 실패하면
- *       Hikari(PoolBase)가 드라이버 예외를 그대로 받아 그 메시지를 로그(수준은 어느 것이든: ERROR, WARN, INFO, DEBUG. 예:
- *       PoolBase.checkValidationSupport 는 연결 확인(isValid 또는 시험 쿼리) 실패의 드라이버 메시지를 ERROR 로 남긴다)와 예외
- *       원인에 남길 수 있다. 이름들은 예일 뿐이고, 돌려받은 Connection 전체(또는 Hikari 가 부르는 모든 메서드)를 감싸는 일은 P1-12 로 미룬다
- *       (BACKLOG P107-R3). P1-08 까지 업무 코드는 {@link #getConnection} 을 부르지 않는다.
+ *   <li>연결은 풀용 {@link DriverConnectDataSource} 로 만든다 (P1-12a): Provider 드라이버의 connect, 접속 테스트와 같은
+ *       고정 속성({@link JdbcProviderSpi#fixedProperties}: 로그인은 접속 제한 시간에 끝난다), 로그인 바로 뒤의 {@code
+ *       setNetworkTimeout}({@link QueryTimeouts#POOL_READ_TIMEOUT} 330 초, BACKLOG P107-5. 실패하면 연결을
+ *       닫고 정리된 예외), 정리된 예외. 연결은 {@link SanitizingJdbcProxy} 로 감싸여 있어서 connect 뒤에 HikariCP 7.0.2 가
+ *       연결에 부르는 모든 호출(연결 준비의 setReadOnly(readOnly=true 라서), getAutoCommit, getTransactionIsolation,
+ *       getNetworkTimeout/setNetworkTimeout, isValid, 빌릴 때의 확인, beginRequest/endRequest, 돌려받을 때의
+ *       rollback 과 상태 되돌리기, close, 종료 때의 abort)과 업무 코드의 호출이 실패해도 Hikari 는 정리된 {@link
+ *       DriverCallFailedException} 만 받는다 (BACKLOG P107-R3). 그래서 Hikari 의 로그(어느 수준이든)와 Hikari 가 던지는
+ *       예외의 원인에 드라이버 메시지가 없다. SQLState 와 오류 코드는 남으므로 Hikari 가 연결을 버릴지 정하는
+ *       판단(ProxyConnection.checkException)은 그대로다.
+ *   <li>Hikari 의 connectionTimeout(빌리기 대기)과 validationTimeout 은 그대로 설정의 접속 제한 시간을 따른다.
+ *   <li>생성자가 Provider 의 모양을 검사한다 (P1-12a, BACKLOG P108A-R6, {@code
+ *       ConnectionProperties.checkProvider}).
  *   <li>Spring 빈이 아니다 (앱의 DataSource 는 Metadata 저장소 하나뿐이다). 앱은 종료할 때 {@link #closeAll()} 을 부른다.
  * </ul>
  */
@@ -59,6 +64,11 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
   private final Duration borrowMargin;
   private final Map<ConnectionId, Pool> pools = new HashMap<>();
 
+  /**
+   * @throws IllegalArgumentException 같은 DB 종류의 Provider 가 둘 이상이면
+   * @throws IllegalStateException Provider 가 잘못 만들어졌으면: 허용 옵션에 값 집합이 없거나 비어 있거나, 스스로 해석하는 옵션이 허용
+   *     옵션에 없거나, 고정 속성에 user 나 password 가 있으면. 메시지에는 DB 종류만 있다
+   */
   public HikariConnectionPools(Collection<? extends JdbcProviderSpi> providers) {
     this(providers, BORROW_MARGIN);
   }
@@ -68,6 +78,7 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
     Objects.requireNonNull(providers, "providers");
     EnumMap<DatabaseType, JdbcProviderSpi> byType = new EnumMap<>(DatabaseType.class);
     for (JdbcProviderSpi provider : providers) {
+      ConnectionProperties.checkProvider(provider);
       if (byType.putIfAbsent(provider.type(), provider) != null) {
         throw new IllegalArgumentException("DB 종류 " + provider.type() + " 의 Provider 가 둘 이상이다.");
       }
@@ -87,7 +98,9 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
       throw InvalidConnectionSettingsException.unsupportedType(settings.type());
     }
     // 검사(옵션 허용 목록)를 먼저 한다: 실패하면 기존 풀은 그대로다.
-    DriverConnectDataSource source = DriverConnectDataSource.create(spi, settings, password);
+    DriverConnectDataSource source =
+        DriverConnectDataSource.create(
+            spi, settings, password, DriverConnectDataSource.Purpose.POOL);
     Pool previous = pools.remove(id);
     if (previous != null) {
       previous.close();
@@ -125,10 +138,9 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
    *
    * @throws IllegalStateException 열린 풀이 없으면
    * @throws SQLException 제한 시간 안에 연결을 얻지 못하면. 접속(Driver.connect) 실패이면 원인은 정리된 {@link
-   *     ConnectionFailedException} 이다. connect 뒤에 Hikari 가 연결에 부른 호출(연결 준비의 setReadOnly,
-   *     getAutoCommit, getTransactionIsolation, getNetworkTimeout/setNetworkTimeout, isValid 같은 것,
-   *     빌릴 때의 확인)의 실패이면 원인에 드라이버 예외가 남을 수 있다. 이름들은 예일 뿐이고 Connection 전체를 감싸는 일은 P1-12 다 (BACKLOG
-   *     P107-R3)
+   *     ConnectionFailedException} 이다. 로그인 뒤의 setNetworkTimeout 이나 Hikari 가 연결에 부른 호출(연결 준비, 빌릴 때의
+   *     확인 등)의 실패이면 원인 사슬에 정리된 {@link DriverCallFailedException} 이 있다 (분류, SQLState, 오류 코드). 돌려준
+   *     연결과 그 연결이 돌려주는 JDBC 객체의 실패도 {@link DriverCallFailedException} 이다 (P1-12a)
    */
   public Connection getConnection(ConnectionId id) throws SQLException {
     return dataSource(id).getConnection();

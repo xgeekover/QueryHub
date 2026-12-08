@@ -24,7 +24,10 @@ import java.util.Set;
  *
  * <ul>
  *   <li>{@code connectTimeout}, {@code socketTimeout}: 설정의 접속 제한 시간(밀리초). 응답하지 않는 서버에서 드라이버의 읽기도 이
- *       시간에 끝나서 접속 테스트의 작업 스레드가 남지 않는다. 업무 쿼리의 제한 시간은 쿼리 실행 작업(P1-12)이 다시 정한다.
+ *       시간에 끝나서 접속 테스트의 작업 스레드가 남지 않는다. 풀 연결도 이 속성으로 로그인하고, 로그인 뒤에 공통 코드가 {@code setNetworkTimeout}
+ *       으로 읽기 제한을 {@link com.queryhub.adapter.dbprovider.QueryTimeouts#POOL_READ_TIMEOUT}(330 초,
+ *       P1-12a, 사람의 결정 Q7)으로 늘린다 (Connector/J 는 {@code Socket.setSoTimeout} 을 바꾼다). 업무 조회는 {@code
+ *       Statement.setQueryTimeout} 으로 끊는다.
  *   <li>{@code allowLocalInfile=false}: 서버가 LOAD DATA LOCAL INFILE 로 클라이언트 파일을 읽지 못한다
  *       (GHSA-fhx5-2xqw-2cgm).
  *   <li>{@code readOnlyPropagatesToServer=true}: Connector/J 3 은 이 값이 없으면 {@code setReadOnly(true)}

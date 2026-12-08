@@ -73,6 +73,9 @@ abstract class DatabaseProviderContainerTest {
   /** AC18: 응답 없는 서버의 TIMEOUT 은 접속 제한 시간 + 5 초 안에 온다. */
   static final Duration TIMEOUT_ALLOWANCE = Duration.ofSeconds(5);
 
+  /** P1-12a AC7: 풀 연결이 견뎌야 하는 서버의 잠, 접속 제한 시간({@link #SHORT_TIMEOUT}, 2 초)보다 길다. */
+  static final Duration SERVER_SLEEP = Duration.ofSeconds(4);
+
   static String throwawayPassword() {
     return "it-" + UUID.randomUUID();
   }
@@ -93,6 +96,9 @@ abstract class DatabaseProviderContainerTest {
   /** 사용자의 서버 세션 수 (매개변수 1 개: 사용자 이름). */
   abstract String sessionCountSql();
 
+  /** P1-12a AC7: 서버가 주어진 초 동안 잠자는 문장 (읽기 사용자가 읽기 전용 세션에서 실행할 수 있어야 한다). */
+  abstract String serverSleepSql(long seconds);
+
   abstract String readerPassword();
 
   abstract String productNameFragment();
@@ -107,7 +113,7 @@ abstract class DatabaseProviderContainerTest {
 
   /**
    * P1-10 (Q3): 풀 연결의 읽기 전용 표시(readOnly=true)만으로 서버가 쓰기를 거부하는가. 기본은 거부한다(MariaDB, PostgreSQL:
-   * SQLState 25006). Oracle 은 표시가 드라이버 안의 값일 뿐이라 거부하지 않는다 (P1-12 가 SET TRANSACTION READ ONLY 로
+   * SQLState 25006). Oracle 은 표시가 드라이버 안의 값일 뿐이라 거부하지 않는다 (P1-12b 가 SET TRANSACTION READ ONLY 로
    * 막는다).
    */
   boolean poolRefusesWrites() {
@@ -334,6 +340,85 @@ abstract class DatabaseProviderContainerTest {
     try (Connection admin = adminConnection();
         Statement statement = admin.createStatement()) {
       statement.executeUpdate("DELETE FROM " + TABLE);
+    }
+  }
+
+  /**
+   * P1-12a AC7 (BACKLOG P107-5, 사람의 결정 Q7 「30초·상한 300초 (권장)」): 접속 제한 시간 2 초로 연 풀의 연결은 서버가 4 초 잠자는
+   * 문장({@link #serverSleepSql})을 예외 없이 끝낸다. 풀의 연결도 접속 테스트 고정 속성(드라이버 읽기 제한 = 접속 제한 시간)으로 로그인하지만, 풀
+   * 용도의 {@code DriverConnectDataSource} 가 로그인 바로 뒤에 {@code Connection.setNetworkTimeout} 으로 읽기 제한을
+   * 330 초로 올리기 때문이다. 연결은 그 뒤에도 쓸 수 있다.
+   *
+   * <p>대조: 같은 설정의 같은 접속 테스트 고정 속성({@link JdbcProviderSpi#fixedProperties}, 읽기 제한 = 접속 제한 시간)으로
+   * 드라이버에 직접 연 연결({@code setNetworkTimeout} 없음)에서는 같은 문장이 잠이 끝나기 전에 접속 제한 시간 무렵 SQLException 으로 끊긴다
+   * (시험이 실제로 읽기 제한을 가른다). 끝에 읽기 사용자의 서버 세션이 남지 않는다.
+   */
+  @Test
+  void aPoolConnectionCompletesAServerSleepLongerThanTheConnectTimeout() throws Exception {
+    ConnectionSettings settings = readerSettings(databaseName(), SHORT_TIMEOUT, 1);
+    String sleep = serverSleepSql(SERVER_SLEEP.toSeconds());
+    Duration pooled;
+    try (HikariConnectionPools pools = new HikariConnectionPools(List.of(spi()))) {
+      ConnectionId id = new ConnectionId("outlives-connect-timeout");
+      pools.open(id, settings, password(readerPassword()));
+      try (Connection connection = pools.getConnection(id);
+          Statement statement = connection.createStatement()) {
+        long start = System.nanoTime();
+        statement.execute(sleep);
+        pooled = Duration.ofNanos(System.nanoTime() - start);
+        assertThat(connection.isValid((int) SHORT_TIMEOUT.toSeconds())).as("잠을 끝낸 풀 연결").isTrue();
+      }
+    }
+    assertThat(pooled).as("풀 연결의 잠 (실제로 잤다)").isGreaterThanOrEqualTo(SERVER_SLEEP);
+
+    Properties properties = new Properties();
+    spi().fixedProperties(settings).forEach(properties::setProperty);
+    properties.setProperty("user", READER);
+    properties.setProperty("password", readerPassword());
+    Connection direct = spi().driver().connect(spi().jdbcUrl(settings), properties);
+    Duration controlled;
+    SQLException cut = null;
+    try {
+      // Statement 는 연결과 함께 닫는다 (읽기 제한으로 끊긴 연결에서는 Statement.close 도 실패할 수 있다).
+      Statement statement = direct.createStatement();
+      long start = System.nanoTime();
+      try {
+        statement.execute(sleep);
+      } catch (SQLException expected) {
+        cut = expected;
+      }
+      controlled = Duration.ofNanos(System.nanoTime() - start);
+    } finally {
+      closeQuietly(direct);
+    }
+    System.out.printf(
+        "[P1-12a] %s %s: pool connection (connectTimeout %d s) slept %d ms; connection-test"
+            + " properties: %s after %d ms%n",
+        spi().type(),
+        sleep,
+        SHORT_TIMEOUT.toSeconds(),
+        pooled.toMillis(),
+        cut == null
+            ? "no exception"
+            : cut.getClass().getSimpleName()
+                + "(sqlState="
+                + cut.getSQLState()
+                + ", errorCode="
+                + cut.getErrorCode()
+                + ", kind="
+                + spi().classify(cut)
+                + ")",
+        controlled.toMillis());
+    assertThat((Throwable) cut).as("대조: 접속 테스트 속성(읽기 제한 = 접속 제한 시간)의 같은 잠").isNotNull();
+    assertThat(controlled).as("대조가 끊긴 시간").isLessThan(SERVER_SLEEP);
+    assertThat(awaitSessions(0, Duration.ofSeconds(15))).as("시험 뒤 읽기 사용자의 세션").isZero();
+  }
+
+  private static void closeQuietly(Connection connection) {
+    try {
+      connection.close();
+    } catch (SQLException ignored) {
+      // 읽기 제한으로 끊긴 연결은 닫기도 실패할 수 있다.
     }
   }
 

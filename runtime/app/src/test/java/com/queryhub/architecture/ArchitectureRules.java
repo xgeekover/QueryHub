@@ -137,8 +137,7 @@ public final class ArchitectureRules {
         .dependOnClassesThat()
         .resideInAnyPackage(
             // P1-11: mssql-jdbc 13.4.0.jre11 의 최상위 패키지 전부 (jar tf: com.microsoft.sqlserver 411,
-            // microsoft.sql 5,
-            // mssql 42 클래스).
+            // microsoft.sql 5, mssql 42 클래스).
             "com.microsoft.sqlserver..",
             "microsoft.sql..",
             "mssql..",

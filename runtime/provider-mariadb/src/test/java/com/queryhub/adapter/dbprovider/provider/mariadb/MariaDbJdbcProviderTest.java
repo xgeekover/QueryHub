@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.entry;
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.adapter.dbprovider.QueryTimeouts;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -16,6 +17,7 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.sql.Connection;
@@ -36,6 +38,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -113,6 +116,55 @@ class MariaDbJdbcProviderTest {
     assertThat(provider.allowedOptions()).containsOnlyKeys("sslMode");
     assertThat(provider.allowedOptions().get("sslMode"))
         .containsExactlyInAnyOrder("disable", "trust", "verify-ca", "verify-full");
+  }
+
+  /**
+   * P1-12a AC6 (F8 amended, BACKLOG P107-5, 사람의 결정 Q7 「30초·상한 300초 (권장)」): 풀 연결은 접속 제한 시간(2 초, 7 초,
+   * 120 초)과 모든 TLS 모드에서 접속 테스트와 같은 URL 과 속성으로 로그인한다. socketTimeout 은 접속 제한 시간이라 응답 없는 서버에서 로그인이 그
+   * 시간에 끝난다. 330 초 읽기 제한은 속성 어디에도 없고, 로그인 바로 뒤 공통 코드가 드라이버 연결에 setNetworkTimeout(330000) 으로 준다 (그
+   * 연결의 첫 호출, HikariCP 의 호출보다 먼저). 드라이버의 설정 해석기({@code Configuration.parse})도 socketTimeout 을 접속 제한
+   * 시간으로 읽는다.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {2, 7, 120})
+  void aPoolConnectionLogsInWithTheConnectionTestPropertiesThenGetsThePoolReadTimeout(int seconds)
+      throws Exception {
+    String connectMillis = Long.toString(seconds * 1000L);
+    for (String mode : new String[] {null, "disable", "trust", "verify-ca", "verify-full"}) {
+      Map<String, String> options = mode == null ? Map.of() : Map.of("sslMode", mode);
+      ConnectionSettings given = withTimeout(seconds, options);
+      Captured connectionTest = capture(given);
+      PoolLogin pool = poolLogin(given);
+
+      assertThat(pool.captured()).as("%s", mode).isEqualTo(connectionTest);
+      assertThat(pool.calls().get(0)).as("%s", mode).isEqualTo("setNetworkTimeout=330000");
+      assertThat(connectionTest.properties())
+          .containsEntry("socketTimeout", connectMillis)
+          .containsEntry("connectTimeout", connectMillis)
+          .doesNotContainValue("330000");
+
+      Properties driverProperties = new Properties();
+      driverProperties.putAll(provider.fixedProperties(given));
+      Configuration parsed = Configuration.parse(provider.jdbcUrl(given), driverProperties);
+      assertThat(parsed.socketTimeout()).isEqualTo(seconds * 1000);
+      assertThat(parsed.connectTimeout()).isEqualTo(seconds * 1000);
+    }
+    assertThat(QueryTimeouts.POOL_READ_TIMEOUT.toMillis()).isEqualTo(330_000L);
+    // P1-12a AC10: 이 Provider 는 생성자의 모양 검사를 통과한다.
+    assertThat(new JdbcDatabaseProvider(provider).type()).isEqualTo(DatabaseType.MARIADB);
+    new HikariConnectionPools(List.of(provider)).closeAll();
+  }
+
+  private static ConnectionSettings withTimeout(int seconds, Map<String, String> options) {
+    return new ConnectionSettings(
+        DatabaseType.MARIADB,
+        "db",
+        3306,
+        "app_db",
+        "reader",
+        Duration.ofSeconds(seconds),
+        3,
+        options);
   }
 
   @ParameterizedTest
@@ -445,11 +497,28 @@ class MariaDbJdbcProviderTest {
   private static final class CapturingDriver implements Driver {
     private volatile Captured captured;
 
+    /** P1-12a: true 이면 접속하지 않고 {@link #answeringConnection} 을 돌려준다 (풀 경로). */
+    private final boolean answering;
+
+    /** answering 연결에 불린 메서드 이름 (setNetworkTimeout 은 받은 값과 함께), 부른 순서대로. */
+    private final List<String> calls = new CopyOnWriteArrayList<>();
+
+    CapturingDriver() {
+      this(false);
+    }
+
+    CapturingDriver(boolean answering) {
+      this.answering = answering;
+    }
+
     @Override
     public Connection connect(String url, Properties info) throws SQLException {
       Properties copy = new Properties();
       copy.putAll(info);
       captured = new Captured(url, copy);
+      if (answering) {
+        return answeringConnection(calls);
+      }
       throw new SQLException("captured, not connected", "08001");
     }
 
@@ -484,46 +553,119 @@ class MariaDbJdbcProviderTest {
     }
   }
 
+  /**
+   * P1-12a: 풀 경로용 드라이버 연결. 접속하지 않는다. 부른 메서드를 남기고 HikariCP 가 연결을 준비하고 빌려줄 만큼만 답한다 (읽기 제한은
+   * setNetworkTimeout 이 바꾸고 getNetworkTimeout 이 돌려준다).
+   */
+  private static Connection answeringConnection(List<String> calls) {
+    int[] networkTimeout = {0};
+    return (Connection)
+        Proxy.newProxyInstance(
+            Connection.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (self, method, args) -> {
+              String name = method.getName();
+              if (method.getDeclaringClass() == Object.class) {
+                return switch (name) {
+                  case "equals" -> self == args[0];
+                  case "hashCode" -> System.identityHashCode(self);
+                  default -> "AnsweringConnection";
+                };
+              }
+              if (name.equals("setNetworkTimeout")) {
+                networkTimeout[0] = (Integer) args[1];
+                calls.add(name + "=" + args[1]);
+                return null;
+              }
+              calls.add(name);
+              Class<?> type = method.getReturnType();
+              return switch (name) {
+                case "getNetworkTimeout" -> networkTimeout[0];
+                case "isValid", "getAutoCommit" -> true;
+                case "getTransactionIsolation" -> Connection.TRANSACTION_READ_COMMITTED;
+                default -> defaultValue(type);
+              };
+            });
+  }
+
+  /** answering 연결의 기본 답: 원시형이면 0 이나 false, 아니면 null. */
+  private static Object defaultValue(Class<?> type) {
+    if (type == boolean.class) {
+      return false;
+    }
+    if (type == int.class) {
+      return 0;
+    }
+    if (type == long.class) {
+      return 0L;
+    }
+    return null;
+  }
+
+  /** P1-12a: 풀 경로의 로그인에서 드라이버가 받은 URL 과 속성, 그리고 드라이버 연결에 불린 메서드. */
+  private record PoolLogin(Captured captured, List<String> calls) {}
+
+  /**
+   * P1-12a: 이 Provider 그대로, 드라이버만 답하는 CapturingDriver 로 바꾼 {@link HikariConnectionPools} 풀에서 연결 하나를
+   * 빌리고 돌려준다. 빌린 연결의 읽기 제한은 330 000 밀리초다.
+   */
+  private PoolLogin poolLogin(ConnectionSettings settings) throws SQLException {
+    CapturingDriver answering = new CapturingDriver(true);
+    try (HikariConnectionPools pools = new HikariConnectionPools(List.of(withDriver(answering)))) {
+      ConnectionId id = new ConnectionId("pool-login");
+      pools.open(id, settings, password());
+      try (Connection connection = pools.getConnection(id)) {
+        assertThat(connection.getNetworkTimeout()).isEqualTo(330_000);
+      }
+    }
+    assertThat(answering.captured).as("드라이버의 connect 가 불렸다").isNotNull();
+    return new PoolLogin(answering.captured, List.copyOf(answering.calls));
+  }
+
+  /** 이 Provider 그대로, 드라이버만 바꾼 SPI. */
+  private JdbcProviderSpi withDriver(Driver driver) {
+    return new JdbcProviderSpi() {
+      @Override
+      public DatabaseType type() {
+        return provider.type();
+      }
+
+      @Override
+      public Driver driver() {
+        return driver;
+      }
+
+      @Override
+      public String jdbcUrl(ConnectionSettings given) {
+        return provider.jdbcUrl(given);
+      }
+
+      @Override
+      public Map<String, String> fixedProperties(ConnectionSettings given) {
+        return provider.fixedProperties(given);
+      }
+
+      @Override
+      public Map<String, Set<String>> allowedOptions() {
+        return provider.allowedOptions();
+      }
+
+      @Override
+      public Optional<TlsModeOrder> tlsModeOrder() {
+        return provider.tlsModeOrder();
+      }
+
+      @Override
+      public String validationQuery() {
+        return provider.validationQuery();
+      }
+    };
+  }
+
   /** 이 Provider 그대로, 드라이버만 CapturingDriver 로 바꾼 SPI 로 접속 테스트를 돌려 드라이버가 받을 값을 잡는다. */
   private Captured capture(ConnectionSettings settings) {
     CapturingDriver capturing = new CapturingDriver();
-    JdbcProviderSpi spi =
-        new JdbcProviderSpi() {
-          @Override
-          public DatabaseType type() {
-            return provider.type();
-          }
-
-          @Override
-          public Driver driver() {
-            return capturing;
-          }
-
-          @Override
-          public String jdbcUrl(ConnectionSettings given) {
-            return provider.jdbcUrl(given);
-          }
-
-          @Override
-          public Map<String, String> fixedProperties(ConnectionSettings given) {
-            return provider.fixedProperties(given);
-          }
-
-          @Override
-          public Map<String, Set<String>> allowedOptions() {
-            return provider.allowedOptions();
-          }
-
-          @Override
-          public Optional<TlsModeOrder> tlsModeOrder() {
-            return provider.tlsModeOrder();
-          }
-
-          @Override
-          public String validationQuery() {
-            return provider.validationQuery();
-          }
-        };
+    JdbcProviderSpi spi = withDriver(capturing);
     ConnectionTestResult result =
         new JdbcDatabaseProvider(spi).testConnection(settings, password());
     assertThat(result.succeeded()).isFalse();

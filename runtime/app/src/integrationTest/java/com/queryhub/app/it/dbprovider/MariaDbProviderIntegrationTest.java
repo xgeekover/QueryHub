@@ -96,6 +96,11 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
   }
 
   @Override
+  String serverSleepSql(long seconds) {
+    return "SELECT SLEEP(" + seconds + ")";
+  }
+
+  @Override
   String readerPassword() {
     return READER_PASSWORD;
   }

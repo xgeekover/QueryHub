@@ -29,9 +29,10 @@ import java.util.Set;
  * 해석은 {@code [::1]:1433} 을 잘못 나누므로 IPv6 를 URL 에 넣지 않는다. 호스트와 데이터베이스 이름의 공통 필드 규칙이 세미콜론, 등호, 중괄호,
  * 역슬래시를 막으므로 이름 있는 인스턴스(SQL Browser UDP 1434)나 덧붙인 속성은 만들 수 없다.
  *
- * <p>TLS 모드 (사람의 결정 (b)): 옵션 {@code sslMode} 하나, 순서 disable &lt; trust &lt; verify-full &lt;
- * strict, 옵션이 없으면 verify-full (드라이버 기본값 encrypt=true, trustServerCertificate=false 와 같다). 드라이버에 넘기지
- * 않고 고정 속성 {@code encrypt}, {@code trustServerCertificate} 로 바꾼다 ({@link #TLS_BY_MODE}):
+ * <p>TLS 모드 (사람의 결정 (b), 순서는 P1-12a 의 사람의 결정 Q3 「trust &lt; disable로 변경 (권장)」(2026-12-08)): 옵션
+ * {@code sslMode} 하나, 순서 trust &lt; disable &lt; verify-full &lt; strict, 옵션이 없으면 verify-full (드라이버
+ * 기본값 encrypt=true, trustServerCertificate=false 와 같다). 드라이버에 넘기지 않고 고정 속성 {@code encrypt}, {@code
+ * trustServerCertificate} 로 바꾼다 ({@link #TLS_BY_MODE}):
  *
  * <ul>
  *   <li>disable: encrypt=false, trustServerCertificate=false (Q-A2 「드라이버 기본값(검증)」). 그런데 고정 속성
@@ -52,23 +53,30 @@ import java.util.Set;
  *       검증한다. SQL Server 2022 이상이나 Azure SQL 에서만 된다.
  * </ul>
  *
- * <p>남은 위험 (P111-n): 선언한 순서에서 disable 이 trust 보다 약하지만 실제 보호는 trust(검증 안 함)가 disable(암호화 요구와 검증)보다
- * 약할 수 있다. 그래서 저장된 연결을 disable 에서 trust 로 바꾸면 비밀번호 재입력을 요구하지 않는다. 순서를 바꾸는 것은 사람의 결정이다.
+ * <p>순서 (BACKLOG P111-1, 사람의 결정 Q3 「trust &lt; disable로 변경 (권장)」, 2026-12-08): P1-11 의 순서는 disable
+ * &lt; trust 였는데, 실제 보호는 trust(인증서를 확인하지 않는 신뢰 관리자)가 disable(암호화를 요구하고 확인하는 신뢰 관리자를 고른다. 신뢰 관리자 선택은
+ * 관찰, 인증서 거부 자체는 javap 추론, P111-5)보다 약해질 수 있다. 그래서 P1-12a 부터 trust 가 가장 약하다: 저장된 연결을 새 비밀번호 없이
+ * disable 에서 trust 로 바꾸면 PASSWORD_REQUIRED 이고, trust 에서 disable 로 바꾸면 다시 암호화한다. 저장된 연결은 그대로다 (옮기기
+ * 없음: 순서는 고칠 때의 비교에만 쓰인다).
  *
  * <p>고정 속성 ({@link #fixedProperties}). 이름은 모두 드라이버 enum({@code SQLServerDriverStringProperty},
  * {@code …IntProperty}, {@code …BooleanProperty})의 상수 {@code toString()} 값이고 단위 시험이 리플렉션으로 확인한다:
  * serverName, portNumber, databaseName (검사된 필드), loginTimeout (접속 제한 시간을 올림한 초, 1-120),
- * socketTimeout (접속 제한 시간의 밀리초. 업무 쿼리의 제한 시간은 P1-12 가 다시 정한다), encrypt, trustServerCertificate (TLS
- * 모드), integratedSecurity=false, authenticationScheme=NativeAuthentication (Windows, Kerberos, NTLM
- * 인증 없음), authentication=SqlPassword (Entra ID, 관리 ID 같은 네트워크 인증 흐름 없음),
- * columnEncryptionSetting=Disabled (Always Encrypted 키 저장소와 enclave URL 없음),
- * applicationIntent=ReadWrite (읽기 전용 라우팅 없음), multiSubnetFailover=false, connectRetryCount=0 (드라이버
- * 기본값 1. 로그인을 다시 보내는 조용한 재접속 없음, findings §9), applicationName=QueryHub.
+ * socketTimeout (접속 제한 시간의 밀리초. 풀 연결도 이 값으로 로그인하고, 로그인 뒤에 공통 코드가 {@code setNetworkTimeout} 으로 읽기
+ * 제한을 {@link com.queryhub.adapter.dbprovider.QueryTimeouts#POOL_READ_TIMEOUT}(330 초, P1-12a, 사람의 결정
+ * Q7)으로 늘린다. mssql-jdbc 는 {@code TDSChannel} 의 {@code Socket.setSoTimeout} 을 바꾼다), encrypt,
+ * trustServerCertificate (TLS 모드), integratedSecurity=false,
+ * authenticationScheme=NativeAuthentication (Windows, Kerberos, NTLM 인증 없음),
+ * authentication=SqlPassword (Entra ID, 관리 ID 같은 네트워크 인증 흐름 없음), columnEncryptionSetting=Disabled
+ * (Always Encrypted 키 저장소와 enclave URL 없음), applicationIntent=ReadWrite (읽기 전용 라우팅 없음),
+ * multiSubnetFailover=false, connectRetryCount=0 (드라이버 기본값 1. 로그인을 다시 보내는 조용한 재접속 없음, findings §9),
+ * applicationName=QueryHub.
  *
  * <p>막지 못한 것 (findings §7, §8, BACKLOG P111-n): 서버가 보내는 라우팅 ENVCHANGE 로 로그인이 다른 호스트로 옮겨질 수 있고, 이를
  * 끄는 속성은 없다. {@code ConfigurableRetryLogic} 은 접속마다 드라이버 jar 옆의 {@code mssql-jdbc.properties} 를 찾는다
  * (재시도 규칙). 읽기 전용 (findings §6): {@code SQLServerConnection.setReadOnly} 는 아무것도 하지 않으므로 풀의
- * readOnly=true 는 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않고 방식은 P1-12 가 정한다.
+ * readOnly=true 는 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않는다. 방식은 P1-12c 가 만든다 (사람의 결정 Q2 「늘 롤백하는 트랜잭션 (권장)」,
+ * BACKLOG P111-2).
  *
  * <p>옵션 허용 목록은 {@code sslMode} 하나이고 값은 {@link #TLS_MODE_ORDER} 의 값과 정확히(대소문자 구분) 같아야 한다. 나머지
  * 이름(encrypt, trustServerCertificate, hostNameInCertificate, trustStore, trustManagerClass,
@@ -107,10 +115,14 @@ public final class SqlServerJdbcProvider implements JdbcProviderSpi {
   /** {@code applicationName} 의 고정 값. DBA 가 세션 목록에서 본다. */
   static final String APPLICATION_NAME_VALUE = "QueryHub";
 
-  /** TLS 모드 순서, 약한 것부터 강한 것 순서 (사람의 결정 (b)). 기본값 verify-full 은 드라이버 기본값이다. 허용 값의 유일한 출처다. */
+  /**
+   * TLS 모드 순서, 약한 것부터 강한 것 순서: trust &lt; disable &lt; verify-full &lt; strict (사람의 결정 (b) 의 값과
+   * 기본값, 순서는 P1-12a 의 사람의 결정 Q3 「trust &lt; disable로 변경 (권장)」, 2026-12-08, BACKLOG P111-1). 기본값
+   * verify-full 은 드라이버 기본값이다. 허용 값의 유일한 출처다.
+   */
   static final TlsModeOrder TLS_MODE_ORDER =
       new TlsModeOrder(
-          "sslMode", List.of("disable", "trust", "verify-full", "strict"), "verify-full");
+          "sslMode", List.of("trust", "disable", "verify-full", "strict"), "verify-full");
 
   /** sslMode 의 허용 값: {@link #TLS_MODE_ORDER} 의 값 목록 그대로. */
   static final Set<String> SSL_MODES = Set.copyOf(TLS_MODE_ORDER.values());

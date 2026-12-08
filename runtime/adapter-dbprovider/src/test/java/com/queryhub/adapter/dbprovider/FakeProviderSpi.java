@@ -11,13 +11,15 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
  * 단위 테스트용 Provider SPI: FakeDriver, 고정 속성 두 개, 허용 옵션 하나(sslMode, 값 {@link #SSL_MODES}), TLS 모드 순서
- * {@link #TLS_MODE_ORDER}. 다른 허용 목록은 세 인자 생성자로 준다 (옵션 이름 → 허용 값, TLS 모드 순서 없음). TLS 모드 순서를 바꾸려면 네
- * 인자 생성자에 순서를 만드는 함수를 준다 (부를 때마다 만든다: 잘못된 순서는 그때 예외가 난다). 스스로 해석하는 옵션과 필드 규칙(P1-10)은 {@link
- * #interpreted}, {@link #fieldCheck} 로 준다 (null 이면 SPI 의 기본 구현).
+ * {@link #TLS_MODE_ORDER}. 고정 속성은 {@link #fixedOverride} 로 바꿀 수 있다 (null 이면 기본, P1-12a). 다른 허용 목록은
+ * 세 인자 생성자로 준다 (옵션 이름 → 허용 값, TLS 모드 순서 없음). TLS 모드 순서를 바꾸려면 네 인자 생성자에 순서를 만드는 함수를 준다 (부를 때마다 만든다:
+ * 잘못된 순서는 그때 예외가 난다). 스스로 해석하는 옵션과 필드 규칙(P1-10)은 {@link #interpreted}, {@link #fieldCheck} 로 준다
+ * (null 이면 SPI 의 기본 구현).
  */
 final class FakeProviderSpi implements JdbcProviderSpi {
 
@@ -43,6 +45,9 @@ final class FakeProviderSpi implements JdbcProviderSpi {
 
   /** checkFields() 를 부른 횟수. */
   final AtomicInteger fieldCheckCalls = new AtomicInteger();
+
+  /** 고정 속성 (P1-12a). null 이면 기본 (connectTimeout, allowLocalInfile). */
+  volatile Function<ConnectionSettings, Map<String, String>> fixedOverride;
 
   FakeProviderSpi(FakeDriver driver) {
     this(
@@ -84,6 +89,11 @@ final class FakeProviderSpi implements JdbcProviderSpi {
 
   @Override
   public Map<String, String> fixedProperties(ConnectionSettings settings) {
+    Function<ConnectionSettings, Map<String, String>> given = fixedOverride;
+    return given == null ? defaultFixed(settings) : given.apply(settings);
+  }
+
+  static Map<String, String> defaultFixed(ConnectionSettings settings) {
     Map<String, String> fixed = new LinkedHashMap<>();
     fixed.put("connectTimeout", String.valueOf(settings.connectTimeout().toMillis()));
     fixed.put("allowLocalInfile", "false");

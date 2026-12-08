@@ -136,6 +136,12 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
     return "SELECT COUNT(*) FROM v$session WHERE username = UPPER(?)";
   }
 
+  /** DBMS_SESSION 은 기본으로 PUBLIC 에 실행 권한이 있다 (읽기 사용자에게 따로 주지 않는다). */
+  @Override
+  String serverSleepSql(long seconds) {
+    return "BEGIN DBMS_SESSION.SLEEP(" + seconds + "); END;";
+  }
+
   @Override
   String readerPassword() {
     return READER_PASSWORD;
@@ -409,7 +415,7 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
   /**
    * AC12 (Q3 A): 풀 연결의 readOnly=true 로는 쓰기가 막히지 않는다(상속한 poolServesSelectAndRefusesWrites 가 관찰을
    * 고정한다). 명시적 SET TRANSACTION READ ONLY (자동 커밋 끔) 안의 SELECT 는 되고 INSERT 는 ORA-01456 으로 거부된다. 자동
-   * 커밋이 켜진 채로는 그 문장의 커밋이 읽기 전용 트랜잭션을 끝내므로 다음 INSERT 가 들어간다 (P1-12 는 자동 커밋을 끄고 써야 한다).
+   * 커밋이 켜진 채로는 그 문장의 커밋이 읽기 전용 트랜잭션을 끝내므로 다음 INSERT 가 들어간다 (P1-12b 는 자동 커밋을 끄고 써야 한다).
    */
   @Test
   void aReadOnlyTransactionRefusesInsertWithOra01456() throws SQLException {

@@ -328,10 +328,9 @@ class ConnectionAdminApiTest {
         // 형식이 틀린 JSON 값 (D2b 의 엄격한 읽기)
         invalid("string port", b -> b.put("port", "abc"), "port", settings + "port"),
         invalid("string enabled", b -> b.put("enabled", "true"), "enabled", settings + "enabled"),
-        // P1-11: DatabaseType 의 네 종류 모두 Provider 가 있어서 HTTP 로는 UNSUPPORTED_DATABASE_TYPE 에 닿지 않는다.
-        // 그 경로는
-        // application 계층 시험(ConnectionCatalogTest, TestConnectionUseCaseTest)이 자기 Provider 묶음으로
-        // 확인한다.
+        // P1-11: DatabaseType 의 네 종류 모두 Provider 가 있어서 HTTP 로는 UNSUPPORTED_DATABASE_TYPE 에
+        // 닿지 않는다. 그 경로는 application 계층 시험(ConnectionCatalogTest, TestConnectionUseCaseTest)이
+        // 자기 Provider 묶음으로 확인한다.
         // 모르는 속성: INVALID_REQUEST, field 없음
         unknownProperty("jdbcUrl", "jdbc:postgresql://127.0.0.1/qh", unknown),
         unknownProperty("encryptedPassword", "qh1.k.AAAA", unknown),
@@ -403,6 +402,63 @@ class ConnectionAdminApiTest {
     assertThat(result.path("succeeded").booleanValue()).isFalse();
     assertThat(result.path("failureKind").stringValue()).isEqualTo("UNREACHABLE");
     assertThat(result.path("rejectedOption").isNull()).isTrue();
+
+    assertThat(exchange(delete(id)).statusCode()).isEqualTo(204);
+  }
+
+  /**
+   * P1-12a AC11 (BACKLOG P111-1, 사람의 결정 Q3 「trust &lt; disable로 변경 (권장)」, 2026-12-08): 등록된 SQL
+   * Server Provider 의 순서 trust &lt; disable 로 판단한다. 비밀번호 없이 trust → disable 은 강해지는 쪽이라 200 이고 다시
+   * 암호화한다 (REENCRYPT). 비밀번호 없이 disable → trust 는 약해지는 쪽이라 400 PASSWORD_REQUIRED 이고 행(버전, 암호문)은
+   * 그대로다.
+   */
+  @Test
+  void anMssqlDisableToTrustNeedsThePasswordAndTrustToDisableReencrypts() {
+    String name = "api-mssql-order-" + UUID.randomUUID();
+    String id = createdId(name, newPassword(), mssql(Map.of("sslMode", "trust")));
+    RowState created = rowState(id);
+    SECRETS.add(created.encrypted());
+    assertThat(created.version()).isEqualTo(1);
+
+    Map<String, Object> stronger = body(name, null);
+    mssql(Map.of("sslMode", "disable")).accept(stronger);
+    stronger.put("version", 1);
+    HttpResponse<String> reencrypted = exchange(put(id, stronger));
+    assertThat(reencrypted.statusCode())
+        .as("비밀번호 없이 trust -> disable, body=%s", reencrypted.body())
+        .isEqualTo(200);
+    assertThat(successData(reencrypted).path("options").path("sslMode").stringValue())
+        .isEqualTo("disable");
+    RowState afterDisable = rowState(id);
+    SECRETS.add(afterDisable.encrypted());
+    assertThat(afterDisable.version()).isEqualTo(2);
+    assertThat(afterDisable.encrypted())
+        .as("trust -> disable 은 새 문맥으로 다시 암호화한다")
+        .startsWith("qh1.")
+        .isNotEqualTo(created.encrypted());
+
+    Map<String, Object> weaker = body(name, null);
+    mssql(Map.of("sslMode", "trust")).accept(weaker);
+    weaker.put("version", 2);
+    JsonNode refused =
+        LocalHttp.assertErrorEnvelope(exchange(put(id, weaker)), 400, ErrorCode.PASSWORD_REQUIRED);
+    assertThat(refused.path("message").stringValue()).isEqualTo(Kind.PASSWORD_REQUIRED.message());
+    assertThat(rowState(id)).as("거부된 disable -> trust 는 버전과 암호문을 바꾸지 않는다").isEqualTo(afterDisable);
+    assertThat(
+            successData(exchange(http.adminGet(CONNECTIONS + "/" + id)))
+                .path("options")
+                .path("sslMode")
+                .stringValue())
+        .isEqualTo("disable");
+
+    // 비밀번호를 함께 보내면 같은 변경이 저장된다.
+    weaker.put("password", newPassword());
+    HttpResponse<String> withPassword = exchange(put(id, weaker));
+    assertThat(withPassword.statusCode()).as("body=%s", withPassword.body()).isEqualTo(200);
+    RowState afterTrust = rowState(id);
+    SECRETS.add(afterTrust.encrypted());
+    assertThat(afterTrust.version()).isEqualTo(3);
+    assertThat(afterTrust.encrypted()).isNotEqualTo(afterDisable.encrypted());
 
     assertThat(exchange(delete(id)).statusCode()).isEqualTo(204);
   }

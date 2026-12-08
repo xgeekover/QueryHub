@@ -22,7 +22,9 @@ Phase 0 은 마지막 태스크 P0-D 의 커밋(d0b0f0f, 2026-11-20)으로 완�
 
 여섯째 태스크 P1-06(39c90e1 (2026-11-23))은 MariaDB Metadata DB 를 두 모드 모두 내장 SQLite 저장소로 바꿨다(2026-11-23 사용자 결정 「2. SQLite 내장」, [ADR-026](docs/ADR/ADR-026-sqlite-embedded-metadata-store.md)). 런타임은 데이터 디렉터리(`QUERYHUB_DATA_DIR`) 안의 `queryhub.db` 를 쓰고, 데스크톱 앱은 환경변수 없이 시작한다. 외부 DB 와 개발용 compose 가 필요 없다. 로컬에서는 macOS arm64, CI 에서는 Linux 에서 실행했다.
 
-일곱째 태스크 P1-07(bb0cd8c (2026-11-23))은 업무 DB 연결의 첫 부분이다. 공통 모듈 `adapter-dbprovider` 와 MariaDB·PostgreSQL Provider 가 검사한 필드로 URL 을 만들고, TLS 모드 말고는 드라이버 옵션을 거부하고, `Driver.connect` 로 연결을 시험하고, 연결마다 읽기 전용 풀을 연다([ADR-027](docs/ADR/ADR-027-database-provider.md)). P1-06 리뷰 후속 N1–N7 로 Metadata 저장소의 롤백 저널 안내, 파일 규칙, `open_mode=2`, UNC 실제 경로 검사도 고쳤다. 다음은 P1-08(연결 저장), P1-09(관리 API), P1-10(Oracle), P1-11(MSSQL), P1-12(Phase 1 마무리)다.
+일곱째 태스크 P1-07(bb0cd8c (2026-11-23))은 업무 DB 연결의 첫 부분이다. 공통 모듈 `adapter-dbprovider` 와 MariaDB·PostgreSQL Provider 가 검사한 필드로 URL 을 만들고, TLS 모드 말고는 드라이버 옵션을 거부하고, `Driver.connect` 로 연결을 시험하고, 연결마다 읽기 전용 풀을 연다([ADR-027](docs/ADR/ADR-027-database-provider.md)). P1-06 리뷰 후속 N1–N7 로 Metadata 저장소의 롤백 저널 안내, 파일 규칙, `open_mode=2`, UNC 실제 경로 검사도 고쳤다.
+
+그 뒤의 태스크도 끝났다(아래 표). P1-07a(1bcf01b (2026-11-24))·P1-07b(019a9b8 (2026-11-24))·P1-07c(e842b66 (2026-11-28))는 Windows CI 의 실패를 고쳤고(P1-07c 는 P1-08a 리뷰 후속도 했다), P1-08a(5bd3315 (2026-11-24))는 P1-07 리뷰 후속, P1-08b(1b04434 (2026-12-06))는 연결 저장, P1-09(caf7a72 (2026-12-07))는 관리 API 의 연결 리소스, P1-10(a2b6c39 (2026-12-07))은 Oracle Provider, P1-10a(1b30d29 (2026-12-07))는 Oracle 통합 시험의 이미지를 CI 에서만 받기, P1-11(720bb64 (2026-12-08))은 MSSQL(SQL Server) Provider 다. 지금은 P1-12(Phase 1 마무리)를 진행 중이다. 한 태스크로는 커서 P1-12a → P1-12b → P1-12c → P1-12e → P1-08c → P1-12g → P1-12h 순서의 하위 태스크로 나눴다.
 
 | 구분 | 내용 |
 |---|---|
@@ -37,8 +39,16 @@ Phase 0 은 마지막 태스크 P0-D 의 커밋(d0b0f0f, 2026-11-20)으로 완�
 | 구현됨 (P1-04, 037385b (2026-11-23)) | 마스터 키와 비밀 값 암호([ADR-023](docs/ADR/ADR-023-master-key-delivery.md), [ADR-024](docs/ADR/ADR-024-secret-cipher-format-and-rotation.md)). 런타임은 두 프로파일 모두 16진수 64 자의 마스터 키가 없으면 기동을 거부한다. server 는 `QUERYHUB_MASTER_KEY` 나 `QUERYHUB_MASTER_KEY_FILE` 로 받는다. desktop 셸은 첫 실행에 앱 로컬 데이터 디렉터리의 `secrets/master.key` 를 만들고(unix 0700/0600, 있는 파일은 덮어쓰지 않는다) 시작마다 읽어 환경변수로 넘긴다. 키 파일은 파일 권한만 지킨다([SECURITY.md](docs/SECURITY.md) 「마스터 키」). 새 모듈 `adapter-crypto` 의 AES-256-GCM 과 저장 형식 `qh1`. 비밀번호를 저장하는 연결 기능은 다음 태스크다. Windows·Linux 의 셸은 미검증이다(PLAT-1) |
 | 구현됨 (P1-05, 6ceef51 (2026-11-23)) | Java 17 기준선([ADR-025](docs/ADR/ADR-025-java-17-baseline.md)). Spring Boot 4.1.2 는 그대로다. Gradle toolchain 은 정확히 17 이고 로컬에 설치된 JDK 만 자동 감지한다(foojay 없음, `runtime/gradle.properties` 의 `org.gradle.java.installations.auto-download=false`). 단위·통합 테스트와 통합 테스트가 띄우는 실행 JAR 이 Java 17 에서 돈다. 테스트가 테스트 JVM 의 버전, 모듈마다 클래스 파일 버전(61), 실행 JAR 안의 모든 클래스 버전을 확인한다. 데스크톱 셸은 Java 17 이상을 받고 16 이하는 `java_too_old` 로 거부한다. CI 는 Temurin 17 을 준비한다(2026-11-23 부터 실행). 더 높은 Java 버전에서는 이 변경 뒤에 다시 시험하지 않았다. Windows·Linux 는 미검증이다(PLAT-1) |
 | 구현됨 (P1-06, 39c90e1 (2026-11-23)) | 내장 SQLite Metadata 저장소([ADR-026](docs/ADR/ADR-026-sqlite-embedded-metadata-store.md), ADR-009·ADR-011·ADR-017 을 대체). `org.xerial:sqlite-jdbc` 3.53.4.0(BOM 관리, Apache-2.0)과 Flyway core 의 SQLite 지원. 데이터 디렉터리 `QUERYHUB_DATA_DIR`(환경변수, 외부 설정 파일 또는 명령행, 두 프로파일 필수)의 `queryhub.db`. 디렉터리 0700·파일 0600, 심볼릭 링크·다른 소유자·느슨한 권한 거부, 알려진 네트워크 파일 시스템 거부, `queryhub.lock` 으로 런타임 하나, 네이티브 라이브러리는 `java.io.tmpdir` 대신 `<data-dir>/native`(`QUERYHUB_SQLITE_NATIVE_DIR` 로 옮긴다), SQLite 머리글·`quick_check`·PRAGMA 검사. 모두 포트를 열기 전에 실패 닫힘. `QUERYHUB_METADATA_DB_*`, MariaDB 드라이버, `flyway-mysql`, Testcontainers, `deploy/compose.dev.yml` 은 지웠다. 데스크톱 셸은 `<앱 로컬 데이터 디렉터리>/data` 를 준비해 넘기고(`data_dir_unavailable`), 앱은 환경변수 없이 시작한다. 로컬은 macOS arm64, CI 는 Linux x86_64 에서 실행했다. 다른 SQLite 네이티브와 Windows 는 미검증이다(PLAT-1). 백업·복구는 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
-| 구현됨 (P1-07, bb0cd8c (2026-11-23)) | 업무 DB Provider([ADR-027](docs/ADR/ADR-027-database-provider.md)): 공통 모듈 `adapter-dbprovider`, `provider-mariadb`(Connector/J 3.5.11), `provider-postgresql`(pgjdbc 42.7.14). 검사한 필드로 만든 URL, TLS 모드 하나만 받는 옵션 허용 목록, 이기는 고정 속성(MariaDB `allowLocalInfile=false`·`readOnlyPropagatesToServer=true`·`permitRedirect=false`, PostgreSQL `readOnlyMode=always`), `DriverManager` 없는 `Driver.connect`, connectTimeout + 2 초 마감, 고정 한국어 메시지, 연결마다 읽기 전용 Hikari 풀(Spring 빈 아님, DataSource 빈은 하나). 저장과 API 는 아직 없다. 통합 시험은 로컬 `mariadb:12.3`·`postgres:16-alpine` 컨테이너(127.0.0.1 에만 바인딩)로 돈다. Oracle·MSSQL 은 계획(P1-10, P1-11). P1-06 리뷰 후속 N1–N7(Metadata 저장소) 포함 |
-| 계획 | 연결 저장과 비밀번호의 암호화 저장(P1-08), 관리 API(P1-09), Oracle Provider(P1-10), Phase 1 마무리(P1-12), SQL 저장소(Phase 2), API 관리(Phase 3), API 런타임·API Key(Phase 4), Export(Phase 5), Desktop UI·운영 지표 화면(Phase 6), 모니터링과 운영 지표 수집(Phase 7), 배포·Dockerfile(Phase 8) |
+| 구현됨 (P1-07, bb0cd8c (2026-11-23)) | 업무 DB Provider([ADR-027](docs/ADR/ADR-027-database-provider.md)): 공통 모듈 `adapter-dbprovider`, `provider-mariadb`(Connector/J 3.5.11), `provider-postgresql`(pgjdbc 42.7.14). 검사한 필드로 만든 URL, TLS 모드 하나만 받는 옵션 허용 목록, 이기는 고정 속성(MariaDB `allowLocalInfile=false`·`readOnlyPropagatesToServer=true`·`permitRedirect=false`, PostgreSQL `readOnlyMode=always`), `DriverManager` 없는 `Driver.connect`, connectTimeout + 2 초 마감, 고정 한국어 메시지, 연결마다 읽기 전용 Hikari 풀(Spring 빈 아님, DataSource 빈은 하나). 저장과 API 는 아직 없다. 통합 시험은 로컬 `mariadb:12.3`·`postgres:16-alpine` 컨테이너(127.0.0.1 에만 바인딩)로 돈다. Oracle·MSSQL 은 P1-10·P1-11 이 더했다(아래). P1-06 리뷰 후속 N1–N7(Metadata 저장소) 포함 |
+| 구현됨 (P1-08a, 5bd3315 (2026-11-24)) | P1-07 리뷰 후속 R1–R7: 옵션 값의 허용 목록, pgjdbc 의 클라이언트 인증서, 통합 시험의 Ryuk 끄기 |
+| 구현됨 (P1-07c, e842b66 (2026-11-28)) | Windows CI 의 cargo-test-check(`src\lib.rs`)와 P1-08a 리뷰 후속 |
+| 구현됨 (P1-08b, 1b04434 (2026-12-06)) | 연결 저장([ADR-028](docs/ADR/ADR-028-connection-storage.md)): 저장소 V2 `database_connection`, 접속 대상에 묶은 암호화 비밀번호, 새 비밀번호 없는 수정의 정책, 기동 때의 키 보고 |
+| 구현됨 (P1-09, caf7a72 (2026-12-07)) | 관리 API 의 연결 리소스와 CORS 쓰기 메서드([ADR-029](docs/ADR/ADR-029-connection-admin-api.md)): 목록·만들기·읽기·고치기·지우기·시험, 오류 코드 22개, Provider 인증 제한 |
+| 구현됨 (P1-10, a2b6c39 (2026-12-07)) | Oracle Provider([ADR-030](docs/ADR/ADR-030-oracle-provider.md)): 서비스 이름 URL, Provider 가 해석하는 TLS 옵션 `sslMode`, TNS 관리 디렉터리의 파일을 막는 고정 속성, 따옴표 없는 사용자 이름. 연결 시험과 풀까지이고 쓰기 거부는 P1-12b |
+| 구현됨 (P1-10a, 1b30d29 (2026-12-07)) | Oracle 통합 시험의 이미지를 CI 에서만 받기 |
+| 구현됨 (P1-11, 720bb64 (2026-12-08)) | MSSQL(SQL Server) Provider([ADR-031](docs/ADR/ADR-031-mssql-provider.md)): 드라이버만, 상수 URL 과 고정 속성, TLS 옵션 `sslMode` 기본 verify-full, 역슬래시 사용자 이름 거부, 통합 시험 없음 |
+| 진행 중 (P1-12) | Phase 1 마무리. 하위 태스크 순서: P1-12a(풀 경화와 P1-11 후속) → P1-12b(업무 조회 경로: SELECT, JDBC 타입 변환, 문장 제한 시간, Oracle 의 읽기 전용 트랜잭션) → P1-12c(SQL Server 의 읽기 전용, 쓰기 권한 경고) → P1-12e(설정 경화) → P1-08c → P1-12g(Gradle 의존성 검증, CI-2) → P1-12h(Phase 1 보고) |
+| 계획 | SQL 저장소(Phase 2), API 관리(Phase 3), API 런타임·API Key(Phase 4), Export(Phase 5), Desktop UI·운영 지표 화면(Phase 6), 모니터링과 운영 지표 수집(Phase 7), 배포·Dockerfile(Phase 8) |
 
 Phase 별 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#phase-계획), 태스크별 변경과 테스트 수는 [CHANGELOG.md](CHANGELOG.md), 남은 문제는 [docs/BACKLOG.md](docs/BACKLOG.md), Phase 0 의 결과·사람의 결정·미검증 항목은 [docs/PHASE0-REPORT.md](docs/PHASE0-REPORT.md)에 있다.
 
@@ -126,7 +136,7 @@ pnpm --dir desktop tauri dev
 | [docs/ADR/README.md](docs/ADR/README.md) | 아키텍처 결정 기록 ADR-001..ADR-026, 상태 규칙과 템플릿 |
 | [docs/ERD.md](docs/ERD.md) | Metadata 저장소의 파일 배치와 테이블(`app_setting`, SQLite DDL), ERD 초안, 마이그레이션 규칙 |
 | [docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md) | 엔드포인트, 공통 응답 형식, 오류 코드와 HTTP 상태, X-Request-Id, 관리 API CORS, 계획된 데이터·관리 API |
-| [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) | Metadata 저장소(내장 SQLite: 드라이버, 라이선스, 크기, 연결 설정, 네이티브 20개와 검증 상태)와 업무 DB 4종의 계획 |
+| [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) | Metadata 저장소(내장 SQLite: 드라이버, 라이선스, 크기, 연결 설정, 네이티브 20개와 검증 상태)와 업무 DB 4종(MariaDB, PostgreSQL, Oracle, SQL Server: 드라이버, 연결 동작, TLS 모드, 시험한 이미지. 네 Provider 모두 연결 시험과 풀이 구현됐고 조회는 P1-12b) |
 | [docs/SECURITY.md](docs/SECURITY.md) | 명세 9절 정책과 상태, 구현된 통제, 관리자 토큰, 마스터 키, Metadata 저장소 파일 규칙과 백업의 민감도, 자식 환경 허용 목록, 알려진 빈 곳 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 준비물, 데이터 디렉터리(설정 파일, 네이티브 디렉터리, 로컬 디스크, 런타임 하나), 백업·복구, 런타임 실행, 관리자 토큰, 마스터 키, Desktop 셸 실행과 변수, 서명 없는 번들 |
 | [docs/TEST_PLAN.md](docs/TEST_PLAN.md) | 테스트 계층, 게이트 스크립트와 거짓 통과 방어, 게이트 범위, CI 와 그 실행 결과, 테스트 수, 명세 12절 기준, 문서 점검 절차 |
@@ -138,4 +148,4 @@ pnpm --dir desktop tauri dev
 
 QueryHub 는 MIT 라이선스로 배포한다(2026-11-23 사용자 결정). 전문과 저작권 표시(`Copyright (c) 2026 xgeekover`)는 저장소 루트의 [LICENSE](LICENSE)에 있다.
 
-서드파티 의존성은 MIT 가 아니라 각자의 라이선스를 따른다. Metadata 저장소 드라이버 `sqlite-jdbc` 의 라이선스(Apache-2.0, 번들된 SQLite 는 public domain)와 업무 DB 드라이버(계획)의 라이선스는 [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md)에 있다.
+서드파티 의존성은 MIT 가 아니라 각자의 라이선스를 따른다. Metadata 저장소 드라이버 `sqlite-jdbc` 의 라이선스(Apache-2.0, 번들된 SQLite 는 public domain)와 업무 DB 드라이버 4종(pgjdbc, MariaDB Connector/J, ojdbc17, mssql-jdbc)의 라이선스는 [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md)에 있다.

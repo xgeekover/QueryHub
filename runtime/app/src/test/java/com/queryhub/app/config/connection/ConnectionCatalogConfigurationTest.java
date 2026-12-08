@@ -215,15 +215,16 @@ class ConnectionCatalogConfigurationTest {
     useCase.checkSettings(mssql(closedPort, "qh_reader", Map.of("sslMode", "strict")));
     // P1-11 RB1: 등록된 SQL Server Provider 의 순서 전체(옵션 이름, 값, 기본값)가 application 시험의 사본
     // PasswordRebindPolicyTest.MSSQL_ORDER 와 같은 값이다. application 은 Provider 모듈을, app 시험은
-    // application 의 시험 클래스를 보지 못하므로 같은 값을 여기서도 적는다.
+    // application 의 시험 클래스를 보지 못하므로 같은 값을 여기서도 적는다. P1-12a AC11 (BACKLOG P111-1, 사람의 결정 Q3
+    // 「trust < disable로 변경 (권장)」, 2026-12-08): trust 가 가장 약하다.
     TlsModeOrder mssqlOrder = useCase.tlsModeOrder(DatabaseType.MSSQL).orElseThrow();
     assertThat(mssqlOrder.optionName()).isEqualTo("sslMode");
-    assertThat(mssqlOrder.values()).containsExactly("disable", "trust", "verify-full", "strict");
+    assertThat(mssqlOrder.values()).containsExactly("trust", "disable", "verify-full", "strict");
     assertThat(mssqlOrder.defaultValue()).as("옵션 없음 = verify-full").isEqualTo("verify-full");
     assertThat(mssqlOrder)
         .isEqualTo(
             new TlsModeOrder(
-                "sslMode", List.of("disable", "trust", "verify-full", "strict"), "verify-full"));
+                "sslMode", List.of("trust", "disable", "verify-full", "strict"), "verify-full"));
     assertThat(useCase.test(mssql, password()).failureKind())
         .as("P1-11 AC12: 닫힌 포트의 MSSQL")
         .isEqualTo(ConnectionFailureKind.UNREACHABLE);

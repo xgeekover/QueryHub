@@ -90,6 +90,11 @@ class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
   }
 
   @Override
+  String serverSleepSql(long seconds) {
+    return "SELECT pg_sleep(" + seconds + ")";
+  }
+
+  @Override
   String readerPassword() {
     return READER_PASSWORD;
   }

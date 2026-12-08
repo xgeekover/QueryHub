@@ -14,8 +14,10 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import javax.management.ObjectName;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -154,6 +156,47 @@ class HikariConnectionPoolsTest {
       assertThatThrownBy(() -> pools.getConnection(A)).isInstanceOf(SQLException.class);
     }
     assertThat(driver.connects).hasValue(1);
+  }
+
+  /**
+   * P1-12a AC6 (F8 amended, P107-5): 접속 테스트와 풀에서 빌린 연결이 같은 고정 속성(접속 테스트 속성)으로 로그인한다. 330 초 읽기 제한은
+   * 어느 속성에도 없다 (풀 연결은 로그인 뒤 setNetworkTimeout 으로 받는다). 두 호출 모두 끝난 뒤 드라이버가 받은 속성 객체에는 비밀번호가 남지 않는다
+   * (공통 코드가 비운다).
+   */
+  @Test
+  void theConnectionTestAndAPooledConnectionLogInWithTheSameFixedProperties() throws Exception {
+    FakeProviderSpi spi = new FakeProviderSpi(driver);
+    ConnectionSettings settings = settings(1, Map.of("sslMode", "require"));
+
+    assertThat(new JdbcDatabaseProvider(spi).testConnection(settings, password()).succeeded())
+        .isTrue();
+    pools.open(A, settings, password());
+    try (Connection connection = pools.getConnection(A)) {
+      assertThat(connection.isValid(1)).isTrue();
+    }
+
+    assertThat(driver.connects).hasValue(2);
+    Properties connectionTest = driver.seenProperties.get(0);
+    Properties pool = driver.seenProperties.get(1);
+    Map<String, String> expected = new LinkedHashMap<>(spi.fixedProperties(settings));
+    expected.put("sslMode", "require");
+    expected.put("user", "app_user");
+    expected.put("password", SECRET);
+    assertThat(connectionTest).containsExactlyInAnyOrderEntriesOf(expected);
+    assertThat(pool).containsExactlyInAnyOrderEntriesOf(expected);
+    String poolReadTimeout = String.valueOf(QueryTimeouts.POOL_READ_TIMEOUT.toMillis());
+    for (Properties login : List.of(connectionTest, pool)) {
+      assertThat(login.values()).doesNotContain(poolReadTimeout);
+      assertThat(login).containsEntry("connectTimeout", "1000");
+    }
+    // 접속 테스트의 연결은 읽기 제한을 바꾸지 않는다. 풀 연결만 로그인 뒤에 바꾼다.
+    assertThat(driver.connections.get(0).calls).noneMatch(call -> call.startsWith("setNetwork"));
+    assertThat(driver.connections.get(1).calls.get(0)).isEqualTo("setNetworkTimeout=330000");
+
+    assertThat(driver.givenProperties).hasSize(2);
+    for (Properties given : driver.givenProperties) {
+      assertThat(given).doesNotContainKey("password").isEmpty();
+    }
   }
 
   @Test

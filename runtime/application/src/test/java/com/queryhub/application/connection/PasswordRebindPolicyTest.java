@@ -33,15 +33,16 @@ class PasswordRebindPolicyTest {
           "sslMode", List.of("disable", "trust", "verify-ca", "verify-full"), "disable");
 
   /**
-   * SqlServerJdbcProvider.TLS_MODE_ORDER 의 사본 (P1-11 사람의 결정 (b)). application 은 Provider 모듈을 모르므로
-   * 값을 옮겨 적고, SqlServerJdbcProviderTest 가 Provider 쪽 값을 같은 목록으로 고정한다. 등록된 Provider 와의 연결은 app 시험이
-   * 맡는다 (P1-11 RB1): ConnectionCatalogConfigurationTest 가 등록된 순서 전체(기본값 verify-full 포함)를 이 값과 같게
-   * 고정하고, ConnectionAdminApiTest 가 실제 Provider 로 verify-full → trust 를 비밀번호 없이 고치면 400
-   * PASSWORD_REQUIRED 임을 본다.
+   * SqlServerJdbcProvider.TLS_MODE_ORDER 의 사본 (값과 기본값은 P1-11 사람의 결정 (b), 순서 trust &lt; disable 은
+   * P1-12a 의 사람의 결정 Q3 「trust &lt; disable로 변경 (권장)」, 2026-12-08, BACKLOG P111-1). application 은
+   * Provider 모듈을 모르므로 값을 옮겨 적고, SqlServerJdbcProviderTest 가 Provider 쪽 값을 같은 목록으로 고정한다. 등록된
+   * Provider 와의 연결은 app 시험이 맡는다 (P1-11 RB1): ConnectionCatalogConfigurationTest 가 등록된 순서 전체(기본값
+   * verify-full 포함)를 이 값과 같게 고정하고, ConnectionAdminApiTest 가 실제 Provider 로 verify-full → trust 와
+   * disable → trust 를 비밀번호 없이 고치면 400 PASSWORD_REQUIRED 이고 trust → disable 은 다시 암호화됨을 본다.
    */
   static final TlsModeOrder MSSQL_ORDER =
       new TlsModeOrder(
-          "sslMode", List.of("disable", "trust", "verify-full", "strict"), "verify-full");
+          "sslMode", List.of("trust", "disable", "verify-full", "strict"), "verify-full");
 
   private static final ConnectionId ID = new ConnectionId("policy-1");
 
@@ -159,7 +160,9 @@ class PasswordRebindPolicyTest {
             Decision.PASSWORD_REQUIRED),
         Arguments.of(
             "MariaDB trust -> absent", maria("trust"), maria(null), Decision.PASSWORD_REQUIRED),
-        // P1-11 AC7: SQL Server (기본값 verify-full, 순서 disable < trust < verify-full < strict).
+        // P1-11 AC7: SQL Server (기본값 verify-full). P1-12a AC11, 사람의 결정 Q3:
+        // 「trust < disable로 변경 (권장)」
+        // 순서 trust < disable < verify-full < strict.
         Arguments.of(
             "MSSQL verify-full -> trust",
             mssql("verify-full"),
@@ -176,8 +179,15 @@ class PasswordRebindPolicyTest {
             mssql("strict"),
             mssql("verify-full"),
             Decision.PASSWORD_REQUIRED),
+        // P1-12a AC11: trust 가 disable 보다 약하므로 disable -> trust 는 비밀번호를 다시 받는다 (P1-11 에서는
+        // REENCRYPT).
         Arguments.of(
-            "MSSQL trust -> disable", mssql("trust"), mssql("disable"), Decision.PASSWORD_REQUIRED),
+            "MSSQL disable -> trust", mssql("disable"), mssql("trust"), Decision.PASSWORD_REQUIRED),
+        Arguments.of(
+            "MSSQL verify-full -> disable",
+            mssql("verify-full"),
+            mssql("disable"),
+            Decision.PASSWORD_REQUIRED),
         // 같거나 강한 TLS 와 그 밖의 묶인 필드는 다시 암호화한다.
         Arguments.of("PG absent -> prefer", pg(null), pg("prefer"), Decision.REENCRYPT),
         Arguments.of(
@@ -196,10 +206,14 @@ class PasswordRebindPolicyTest {
         Arguments.of("MSSQL absent -> strict", mssql(null), mssql("strict"), Decision.REENCRYPT),
         Arguments.of(
             "MSSQL verify-full -> absent", mssql("verify-full"), mssql(null), Decision.REENCRYPT),
-        // 선언한 순서로는 강해지는 쪽이라 비밀번호를 다시 받지 않는다. 실제 보호는 trust 가 더 약할 수 있다
-        // (authentication=SqlPassword 의 disable 은 암호화를 요구하고 검증한다): 남은 위험 P111-n, 순서는 사람의 결정 (b).
+        // P1-12a AC11: trust -> disable 은 강해지는 쪽이라 비밀번호 없이 다시 암호화한다 (P1-11 에서는 PASSWORD_REQUIRED).
         Arguments.of(
-            "MSSQL disable -> trust", mssql("disable"), mssql("trust"), Decision.REENCRYPT),
+            "MSSQL trust -> disable", mssql("trust"), mssql("disable"), Decision.REENCRYPT),
+        Arguments.of(
+            "MSSQL disable -> verify-full",
+            mssql("disable"),
+            mssql("verify-full"),
+            Decision.REENCRYPT),
         Arguments.of(
             "databaseName",
             pg(null),

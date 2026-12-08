@@ -22,7 +22,11 @@ import java.util.Set;
  *
  * <ul>
  *   <li>{@code connectTimeout}, {@code socketTimeout}: 설정의 접속 제한 시간(올림한 초). 응답하지 않는 서버에서 드라이버의 읽기도
- *       이 시간에 끝난다. 업무 쿼리의 제한 시간은 쿼리 실행 작업(P1-12)이 다시 정한다.
+ *       이 시간에 끝난다 (pgjdbc 의 접속 스레드도 그때 끝난다). 풀 연결도 이 속성으로 로그인하고, 로그인 뒤에 공통 코드가 {@code
+ *       setNetworkTimeout} 으로 읽기 제한을 {@link
+ *       com.queryhub.adapter.dbprovider.QueryTimeouts#POOL_READ_TIMEOUT}(330 초, P1-12a, 사람의 결정
+ *       Q7)으로 늘린다 (pgjdbc 는 {@code Socket.setSoTimeout} 을 바꾼다). 업무 조회는 {@code
+ *       Statement.setQueryTimeout} 으로 끊는다.
  *   <li>{@code loginTimeout}: 접속 제한 시간 + {@link JdbcDatabaseProvider#DEADLINE_MARGIN} + 1 초. pgjdbc
  *       는 이 시간이 지나면 원인 없는 08001 을 던져서 연결 불가와 구별되지 않는다. 그래서 공통 제한 시간(접속 제한 시간 + 여유)이 먼저 TIMEOUT 으로
  *       답하고, 이 값은 pgjdbc 자신의 접속 스레드를 끝내는 마지막 경계로만 둔다.

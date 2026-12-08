@@ -17,8 +17,9 @@ import java.util.Set;
  * JdbcDatabaseProvider}, {@link HikariConnectionPools})는 이 인터페이스만 안다.
  *
  * <p>공통 코드가 맡는 것: 옵션 이름과 값의 허용 목록 검사, 고정 속성 우선, user/password 속성, Driver.connect 호출과 제한 시간, 오류 메시지
- * 정리. 그래서 구현은 아래 값만 돌려주면 되고 비밀번호를 보지 않는다. Provider 가 스스로 해석하는 옵션({@link #interpretedOptions()})과
- * Provider 의 필드 규칙({@link #checkFields})은 기본 구현이 있다 (P1-10).
+ * 정리 (풀 연결은 Connection 과 그것이 돌려주는 JDBC 객체 전체, P1-12a). 그래서 구현은 아래 값만 돌려주면 되고 비밀번호를 보지 않는다. Provider
+ * 가 스스로 해석하는 옵션({@link #interpretedOptions()})과 Provider 의 필드 규칙({@link #checkFields})은 기본 구현이 있다
+ * (P1-10).
  */
 public interface JdbcProviderSpi {
 
@@ -37,7 +38,13 @@ public interface JdbcProviderSpi {
 
   /**
    * 고정 속성 (예: 접속·소켓 제한 시간, allowLocalInfile=false, 읽기 전용 모드). 옵션보다 우선하고, 같은 이름(대소문자 무시)의 옵션은 거부된다.
-   * user 와 password 는 넣지 않는다.
+   * user 와 password 는 넣지 않는다. 접속 테스트와 설정 검사({@link JdbcDatabaseProvider})와 풀 연결({@link
+   * HikariConnectionPools})이 모두 이 속성으로 로그인한다.
+   *
+   * <p>드라이버의 접속, 로그인, 읽기(소켓) 제한은 모두 설정의 접속 제한 시간이어야 한다: 응답 없는 서버에서 로그인이 그 시간에 끝나고 작업 스레드나 풀의 연결 추가
+   * 스레드가 남지 않는다. 풀 연결의 읽기 제한은 로그인이 끝난 뒤 공통 코드가 {@code Connection.setNetworkTimeout} 으로 {@link
+   * QueryTimeouts#POOL_READ_TIMEOUT}(330 초, 사람의 결정 Q7)으로 늘린다 (P1-12a, BACKLOG P107-5). 그러니 Provider
+   * 는 풀용 속성을 따로 두지 않는다.
    */
   Map<String, String> fixedProperties(ConnectionSettings settings);
 
@@ -46,7 +53,9 @@ public interface JdbcProviderSpi {
    * 않는다). 목록에 없는 이름이나 허용 값이 아닌 값은 옵션 이름만 밝혀 거부되고 값은 어디에도 밝히지 않는다.
    *
    * <p>모든 옵션은 비어 있지 않은 값 집합을 가져야 한다. 값 집합이 없거나(null) 비어 있으면 공통 코드가 {@link IllegalStateException} 을
-   * 던진다 (값을 검사하지 않는 옵션은 둘 수 없다).
+   * 던진다 (값을 검사하지 않는 옵션은 둘 수 없다). P1-12a (BACKLOG P108A-R6) 부터 {@link JdbcDatabaseProvider} 와 {@link
+   * HikariConnectionPools} 의 생성자가 이 규칙, {@link #interpretedOptions()} 규칙, 고정 속성의 user/password 규칙을
+   * 먼저 검사하므로 잘못 만든 Provider 는 앱이 뜰 때 멈춘다.
    *
    * <p>보안 규칙 (P1-08b 리뷰 RA3, BACKLOG P108-4): TLS 검증(인증서·호스트 이름 검사, 신뢰 출처, 소켓 팩토리 같은 것)이나 접속 대상에
    * 영향을 주는 옵션을 허용 목록에 더하려면, 그 옵션이 {@link #tlsModeOrder()} 의 TLS 모드 옵션이거나 비밀번호 없이 바꿀 때 {@code

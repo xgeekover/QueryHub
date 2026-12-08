@@ -13,8 +13,10 @@ import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
@@ -43,6 +45,16 @@ final class FakeDriver implements Driver {
 
   final AtomicInteger connects = new AtomicInteger();
   final List<Properties> seenProperties = new CopyOnWriteArrayList<>();
+
+  /** connect 가 받은 속성 객체 그대로 (사본이 아니다): 호출이 끝난 뒤 공통 코드가 비웠는지 본다 (P1-12a). */
+  final List<Properties> givenProperties = new CopyOnWriteArrayList<>();
+
+  /**
+   * 연결, 문장, 메타데이터의 메서드마다 (인터페이스, 메서드 이름)으로 묻는다 (P1-12a). 예외를 돌려주면 그 호출이 그 예외를 던진다. null 이거나 null 을
+   * 돌려주면 평소대로 답한다. toString, hashCode, equals 에는 묻지 않는다.
+   */
+  volatile BiFunction<Class<?>, String, Throwable> callFailure;
+
   final List<String> seenUrls = new CopyOnWriteArrayList<>();
   final List<FakeConnection> connections = new CopyOnWriteArrayList<>();
   final CountDownLatch entered = new CountDownLatch(1);
@@ -59,6 +71,7 @@ final class FakeDriver implements Driver {
     Properties copy = new Properties();
     copy.putAll(info);
     seenProperties.add(copy);
+    givenProperties.add(info);
     entered.countDown();
     switch (mode) {
       case THROW -> throw failure.get();
@@ -88,7 +101,7 @@ final class FakeDriver implements Driver {
       }
       default -> {}
     }
-    FakeConnection connection = new FakeConnection(this);
+    FakeConnection connection = new FakeConnection(this, copy);
     connections.add(connection);
     return connection.proxy;
   }
@@ -131,10 +144,28 @@ final class FakeDriver implements Driver {
     final List<String> executed = new CopyOnWriteArrayList<>();
     volatile boolean readOnly;
     volatile boolean autoCommit = true;
+
+    /**
+     * 연결에 불린 메서드 이름, 부른 순서대로 (P1-12a). Object 의 메서드는 빼고, 실패하도록 정한 호출도 넣는다. 그 가운데
+     * get/setNetworkTimeout 은 값과 함께 {@code "getNetworkTimeout=330000"}, {@code
+     * "setNetworkTimeout=330000"} 처럼 남는다 (get 은 그때의 값, set 은 받은 값. set 이 실패하면 받은 값만 남고 상태는 그대로다).
+     */
+    final List<String> calls = new CopyOnWriteArrayList<>();
+
+    /** setNetworkTimeout 이 받은 실행기 (P1-12a). */
+    final List<Executor> networkTimeoutExecutors = new CopyOnWriteArrayList<>();
+
+    /**
+     * 드라이버의 읽기 제한(밀리초) (P1-12a). 실제 드라이버처럼 처음 값은 로그인 속성의 connectTimeout 이고(없으면 0),
+     * setNetworkTimeout 이 바꾸고 getNetworkTimeout 이 돌려준다.
+     */
+    volatile int networkTimeout;
+
     private final FakeDriver driver;
 
-    FakeConnection(FakeDriver driver) {
+    FakeConnection(FakeDriver driver, Properties login) {
       this.driver = driver;
+      this.networkTimeout = Integer.parseInt(login.getProperty("connectTimeout", "0"));
       this.proxy =
           (Connection)
               Proxy.newProxyInstance(
@@ -144,7 +175,26 @@ final class FakeDriver implements Driver {
     }
 
     private Object connectionCall(Object self, Method method, Object[] args) throws Throwable {
+      if (method.getDeclaringClass() != Object.class) {
+        calls.add(
+            method.getName().equals("setNetworkTimeout")
+                ? "setNetworkTimeout=" + args[1]
+                : method.getName().equals("getNetworkTimeout")
+                    ? "getNetworkTimeout=" + networkTimeout
+                    : method.getName());
+        if (method.getName().equals("setNetworkTimeout")) {
+          networkTimeoutExecutors.add((Executor) args[0]);
+        }
+      }
+      driver.failIfAsked(Connection.class, method);
       switch (method.getName()) {
+        case "setNetworkTimeout" -> {
+          networkTimeout = (Integer) args[1];
+          return null;
+        }
+        case "getNetworkTimeout" -> {
+          return networkTimeout;
+        }
         case "close" -> {
           closed.set(true);
           return null;
@@ -200,6 +250,7 @@ final class FakeDriver implements Driver {
               FakeDriver.class.getClassLoader(),
               new Class<?>[] {Statement.class},
               (self, method, args) -> {
+                driver.failIfAsked(Statement.class, method);
                 if (method.getName().equals("execute")) {
                   executed.add((String) args[0]);
                   SQLException failure = driver.validationFailure;
@@ -220,13 +271,27 @@ final class FakeDriver implements Driver {
           Proxy.newProxyInstance(
               FakeDriver.class.getClassLoader(),
               new Class<?>[] {DatabaseMetaData.class},
-              (self, method, args) ->
-                  switch (method.getName()) {
-                    case "getDatabaseProductName" -> "FakeDB";
-                    case "getDatabaseProductVersion" -> "1.2.3";
-                    case "toString" -> "FakeMetaData";
-                    default -> defaultValue(method.getReturnType());
-                  });
+              (self, method, args) -> {
+                driver.failIfAsked(DatabaseMetaData.class, method);
+                return switch (method.getName()) {
+                  case "getDatabaseProductName" -> "FakeDB";
+                  case "getDatabaseProductVersion" -> "1.2.3";
+                  case "toString" -> "FakeMetaData";
+                  default -> defaultValue(method.getReturnType());
+                };
+              });
+    }
+  }
+
+  /** {@link #callFailure} 가 이 호출에 예외를 주면 던진다. Object 의 메서드는 묻지 않는다. */
+  void failIfAsked(Class<?> type, Method method) throws Throwable {
+    BiFunction<Class<?>, String, Throwable> asked = callFailure;
+    if (asked == null || method.getDeclaringClass() == Object.class) {
+      return;
+    }
+    Throwable failure = asked.apply(type, method.getName());
+    if (failure != null) {
+      throw failure;
     }
   }
 

@@ -38,6 +38,11 @@ import org.slf4j.LoggerFactory;
  *
  * <p>TLS 모드 순서 (P1-08b F11): 생성자가 SPI 의 {@link JdbcProviderSpi#tlsModeOrder()} 를 한 번 읽어 검사하고 그 값을
  * 그대로 {@link #tlsModeOrder()} 로 준다. 순서의 값 집합이 허용 목록의 그 옵션 값 집합과 다르면 잘못 만든 Provider 이므로 앱이 뜨지 않는다.
+ *
+ * <p>Provider 의 모양 (P1-12a, BACKLOG P108A-R6): 생성자가 허용 옵션의 값 집합, 스스로 해석하는 옵션, 고정 속성의 user/password
+ * 도 검사한다 ({@code ConnectionProperties.checkProvider}). 접속 테스트와 설정 검사는 Provider 의 고정 속성({@link
+ * JdbcProviderSpi#fixedProperties})을 쓰고 연결을 감싸지 않으며 읽기 제한을 바꾸지 않는다 (풀만 감싸고 로그인 뒤에 읽기 제한을 늘린다,
+ * {@link HikariConnectionPools}).
  */
 public final class JdbcDatabaseProvider implements DatabaseProvider {
 
@@ -63,8 +68,10 @@ public final class JdbcDatabaseProvider implements DatabaseProvider {
   private final Optional<TlsModeOrder> tlsModeOrder;
 
   /**
-   * @throws IllegalStateException SPI 의 TLS 모드 순서가 잘못되었으면: null 이거나, 만들다 실패했거나(예: 기본값이 목록에 없다), 그
-   *     옵션이 허용 목록에 없거나, 값 집합이 그 옵션의 허용 값 집합과 다르면 (빠진 값, 더한 값, 대소문자만 다른 값)
+   * @throws IllegalStateException Provider 가 잘못 만들어졌으면 (메시지에는 DB 종류만 있다): 허용 옵션에 값 집합이 없거나 비어 있거나,
+   *     스스로 해석하는 옵션이 허용 옵션에 없거나, 고정 속성에 user 나 password 가 있으면 (P1-12a), 또는 SPI 의 TLS 모드 순서가 잘못되었으면:
+   *     null 이거나, 만들다 실패했거나(예: 기본값이 목록에 없다), 그 옵션이 허용 목록에 없거나, 값 집합이 그 옵션의 허용 값 집합과 다르면 (빠진 값, 더한
+   *     값, 대소문자만 다른 값)
    */
   public JdbcDatabaseProvider(JdbcProviderSpi spi) {
     this(spi, DEADLINE_MARGIN);
@@ -75,6 +82,7 @@ public final class JdbcDatabaseProvider implements DatabaseProvider {
     this.spi = Objects.requireNonNull(spi, "spi");
     this.margin = Objects.requireNonNull(margin, "margin");
     Objects.requireNonNull(spi.type(), "spi.type()");
+    ConnectionProperties.checkProvider(spi);
     this.tlsModeOrder = checkedTlsModeOrder(spi);
   }
 

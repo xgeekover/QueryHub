@@ -40,8 +40,12 @@ import javax.net.ssl.SSLException;
  *
  * <ul>
  *   <li>{@code oracle.net.CONNECT_TIMEOUT}, {@code oracle.jdbc.ReadTimeout}: 설정의 접속 제한 시간(밀리초).
- *       응답하지 않는 서버에서 드라이버의 읽기도 이 시간에 끝나서 접속 테스트의 작업 스레드가 남지 않는다. 업무 쿼리의 제한 시간은 쿼리 실행 작업(P1-12)이 다시
- *       정한다.
+ *       응답하지 않는 서버에서 드라이버의 읽기도 이 시간에 끝나서 접속 테스트의 작업 스레드가 남지 않는다. ojdbc17 은 로그인의 NS 협상({@code
+ *       NSProtocolNIO.negotiateConnection})도 ReadTimeout 으로 기다리므로 이 값이 로그인의 끝을 정한다. 풀 연결도 이 속성으로
+ *       로그인하고, 로그인 뒤에 공통 코드가 {@code setNetworkTimeout} 으로 읽기 제한을 {@link
+ *       com.queryhub.adapter.dbprovider.QueryTimeouts#POOL_READ_TIMEOUT}(330 초, P1-12a, 사람의 결정
+ *       Q7)으로 늘린다 (ojdbc17 은 {@code TcpNTAdapter.setTcpReadTimeout} 으로 소켓의 읽기 제한을 바꾼다). 업무 조회는
+ *       {@code Statement.setQueryTimeout} 으로 끊는다.
  *   <li>{@code oracle.jdbc.fanEnabled=false}: FAN(ONS) 이벤트 구독을 끈다 (기본값 true). 서버가 알려 주는 다른 주소에 접속하지
  *       않는다.
  *   <li>{@code oracle.jdbc.config.file=""}: 드라이버는 TNS 관리 디렉터리를 알면 URL 형식과 상관없이 {@code
@@ -80,7 +84,7 @@ import javax.net.ssl.SSLException;
  * verify-ca 나 verify-full 을 쓴다.
  *
  * <p>읽기 전용 (사람의 결정 Q3 A): {@code PhysicalConnection.setReadOnly} 는 클라이언트의 표시만 바꾸고 서버에 아무것도 보내지 않는다.
- * 그래서 풀의 readOnly=true 는 Oracle 에서 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않고, 실제 조회를 만드는 P1-12 가 모든 Oracle 조회를
+ * 그래서 풀의 readOnly=true 는 Oracle 에서 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않고, 실제 조회를 만드는 P1-12b 가 모든 Oracle 조회를
  * {@code SET TRANSACTION READ ONLY} 안에서 돌린다. 읽기 전용 계정을 쓰기를 권한다.
  *
  * <p>사용자 이름 ({@link #checkFields}, 사람의 결정 Q4 A): 드라이버는 user 속성을 {@code

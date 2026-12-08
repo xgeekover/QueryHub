@@ -572,11 +572,17 @@ class JdbcDatabaseProviderTest {
     assertThatThrownBy(() -> provider.checkSettings(mariadb))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> provider.checkSettings(null)).isInstanceOf(NullPointerException.class);
-    // 값 집합이 빈 허용 옵션은 옵션을 주지 않아도 IllegalStateException 이다 (설정 거부로 숨기지 않는다).
-    JdbcDatabaseProvider careless =
-        new JdbcDatabaseProvider(
-            new FakeProviderSpi(
-                new FakeDriver(), DatabaseType.POSTGRESQL, Map.of("sslMode", Set.of())));
+    // 값 집합이 빈 허용 옵션은 IllegalStateException 이다 (설정 거부로 숨기지 않는다). P1-12a (P108A-R6) 부터는 생성자가 먼저 멈춘다.
+    FakeProviderSpi emptyValues =
+        new FakeProviderSpi(new FakeDriver(), DatabaseType.POSTGRESQL, Map.of("sslMode", Set.of()));
+    assertThatThrownBy(() -> new JdbcDatabaseProvider(emptyValues))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> ConnectionProperties.build(emptyValues, settings(Map.of())))
+        .isInstanceOf(IllegalStateException.class);
+    // 만든 뒤에 잘못된 모양(허용 옵션에 없는 스스로 해석하는 옵션)도 checkSettings 가 IllegalStateException 으로 드러낸다.
+    FakeProviderSpi later = new FakeProviderSpi(new FakeDriver());
+    JdbcDatabaseProvider careless = new JdbcDatabaseProvider(later);
+    later.interpreted = Set.of("tlsMode");
     assertThatThrownBy(() -> careless.checkSettings(settings(Map.of())))
         .isInstanceOf(IllegalStateException.class);
   }

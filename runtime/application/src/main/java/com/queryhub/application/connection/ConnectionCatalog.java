@@ -68,7 +68,7 @@ public final class ConnectionCatalog {
    * @param repository 접속 정보 저장소
    * @param cipher 비밀번호 암호기
    * @param providers Provider 등록부 (설정 검사, TLS 모드 순서, 접속 시험)
-   * @param pools 업무 DB 풀. 고치거나 지운 뒤 닫기만 한다 (여는 것은 P1-12 의 질의 경로다)
+   * @param pools 업무 DB 풀. 고치거나 지운 뒤 닫기만 한다 (여는 것은 P1-12b 의 질의 경로다. SQL Server 는 P1-12c)
    */
   public ConnectionCatalog(
       ConnectionRepository repository,
