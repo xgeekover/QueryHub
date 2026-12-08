@@ -2,7 +2,7 @@
 
 - 상태: 제안 ((a)–(e) 는 사람의 결정 2026-12-07, Q-A1·Q-A2 는 사람의 결정 2026-12-08, 결정 2 의 순서 변경은 P1-12 의 사람의 결정 Q3 2026-12-08)
 - 날짜: 2026-12-08
-- 구현: 구현됨 (P1-11 (720bb64 (2026-12-08))). 드라이버는 Microsoft JDBC Driver for SQL Server `mssql-jdbc` 13.4.0.jre11 이다. 실행해 본 곳은 단위 시험뿐이다: macOS arm64 로컬과 CI(Linux, P1-11 코드의 실행 47959311733)에서 닫힌 루프백 포트의 실제 드라이버와 127.0.0.1 의 가짜 TDS 서버(`SqlServerWireTest`). 통합 시험은 없다(사람의 결정 2026-11-23 「Oracle만, MSSQL은 테스트 생략」). 실제 SQL Server, 실제 TLS 핸드셰이크는 미검증이다(아래 「미검증」). P1-12a (커밋 전)이 TLS 순서를 trust < disable < verify-full < strict 로 바꿨고(결정 2, Q3), 풀 연결은 로그인 뒤 읽기 제한을 330 초로 올린다(결정 3, [ADR-027](ADR-027-database-provider.md) 결정 5)
+- 구현: 구현됨 (P1-11 (720bb64 (2026-12-08))). 드라이버는 Microsoft JDBC Driver for SQL Server `mssql-jdbc` 13.4.0.jre11 이다. 실행해 본 곳은 단위 시험뿐이다: macOS arm64 로컬과 CI(Linux, P1-11 코드의 실행 47959311733)에서 닫힌 루프백 포트의 실제 드라이버와 127.0.0.1 의 가짜 TDS 서버(`SqlServerWireTest`). 통합 시험은 없다(사람의 결정 2026-11-23 「Oracle만, MSSQL은 테스트 생략」). 실제 SQL Server, 실제 TLS 핸드셰이크는 미검증이다(아래 「미검증」). P1-12a (c1d7884 (2026-12-08))이 TLS 순서를 trust < disable < verify-full < strict 로 바꿨고(결정 2, Q3), 풀 연결은 로그인 뒤 읽기 제한을 330 초로 올린다(결정 3, [ADR-027](ADR-027-database-provider.md) 결정 5)
 
 ## 맥락
 
@@ -14,7 +14,7 @@
 ## 결정
 
 1. **상수 URL 과 속성으로 주는 연결 대상.** `SqlServerJdbcProvider.jdbcUrl` 은 언제나 상수 `jdbc:sqlserver://` 이다. 호스트, 포트, 데이터베이스는 고정 속성 `serverName`(= 검사한 `host`, IPv6 는 대괄호 없이), `portNumber`, `databaseName` 으로 준다. 드라이버의 `acceptsURL` 과 `connect` 는 맨 접두사를 받고, 속성이 URL 의 값을 이긴다(run A 의 관찰, 키는 대소문자를 가리지 않는다). URL 의 `;키=값` 문법은 만들지 않으므로 사용자 입력이 URL 에 들어가지 않는다. URL 의 `[::1]:1433` 모양은 드라이버가 잘못 읽지만 속성 `serverName=::1` 은 된다. 코드: `runtime/provider-mssql/src/main/java/com/queryhub/adapter/dbprovider/provider/mssql/SqlServerJdbcProvider.java`.
-2. **TLS 모드는 Provider 가 해석하는 옵션 `sslMode` 다 (사람의 결정 (b) 「기본 verify-full (권장)」).** 허용 값은 `disable`, `trust`, `verify-full`, `strict` 이고 순서는 trust < disable < verify-full < strict(P1-12a (커밋 전)부터, P1-12 의 사람의 결정 Q3 「trust < disable로 변경 (권장)」, 2026-12-08, BACKLOG P111-1. P1-11 의 (b) 는 disable < trust < verify-full < strict 였다. trust 는 인증서를 확인하지 않아 disable 보다 약해질 수 있기 때문이다, 결정 4. 저장된 연결은 그대로다), 옵션이 없을 때의 값은 verify-full(드라이버 기본값 `encrypt=true` 와 같다)이다(`TLS_MODE_ORDER`, 허용 값의 유일한 출처). sslMode 는 `interpretedOptions()` 로 알려 드라이버 `Properties` 에 넣지 않고(ADR-030 결정 8 의 훅), `TLS_BY_MODE` 가 두 드라이버 속성으로 바꾼다:
+2. **TLS 모드는 Provider 가 해석하는 옵션 `sslMode` 다 (사람의 결정 (b) 「기본 verify-full (권장)」).** 허용 값은 `disable`, `trust`, `verify-full`, `strict` 이고 순서는 trust < disable < verify-full < strict(P1-12a (c1d7884 (2026-12-08))부터, P1-12 의 사람의 결정 Q3 「trust < disable로 변경 (권장)」, 2026-12-08, BACKLOG P111-1. P1-11 의 (b) 는 disable < trust < verify-full < strict 였다. trust 는 인증서를 확인하지 않아 disable 보다 약해질 수 있기 때문이다, 결정 4. 저장된 연결은 그대로다), 옵션이 없을 때의 값은 verify-full(드라이버 기본값 `encrypt=true` 와 같다)이다(`TLS_MODE_ORDER`, 허용 값의 유일한 출처). sslMode 는 `interpretedOptions()` 로 알려 드라이버 `Properties` 에 넣지 않고(ADR-030 결정 8 의 훅), `TLS_BY_MODE` 가 두 드라이버 속성으로 바꾼다:
 
    | `sslMode` | `encrypt` | `trustServerCertificate` |
    |---|---|---|
@@ -26,7 +26,7 @@
    허용되지 않은 값은 공통 코드가 옵션 이름으로 거부한다. `fixedProperties` 는 옵션 검사보다 먼저 불리므로 모르는 값에는 던지지 않고 기본값(verify-full)의 속성을 둔다. 신뢰 출처는 JDK 기본 신뢰 저장소다. `hostNameInCertificate`, `trustStore*`, `serverCertificate` 같은 드라이버 속성은 옵션으로 받지 않는다.
 3. **고정 속성 (삽입 순서, 옵션보다 이긴다).** 이름은 모두 드라이버의 `SQLServerDriver{String,Int,Boolean,Object}Property` 상수의 `toString()` 이고 단위 시험이 리플렉션으로 확인한다. 값은 모드마다 글자 그대로 고정한다.
    - `serverName`, `portNumber`, `databaseName`(결정 1).
-   - `loginTimeout` = connectTimeout(초, 올림), `socketTimeout` = connectTimeout(밀리초). 응답 없는 서버에서 연결 시험은 `TIMEOUT` 이다(가짜 서버, 1 초 제한에 약 1.0 초). 풀 연결도 이 속성으로 로그인하고, 로그인 뒤에 공통 코드가 `setNetworkTimeout` 으로 읽기 제한을 330 초로 올린다(mssql-jdbc 는 `TDSChannel.setNetworkTimeout` 에서 `Socket.setSoTimeout` 을 바꾼다, javap. P1-12a (커밋 전), BACKLOG P107-5 완료, [ADR-027](ADR-027-database-provider.md) 결정 5). 실제 서버로는 시험하지 않았다.
+   - `loginTimeout` = connectTimeout(초, 올림), `socketTimeout` = connectTimeout(밀리초). 응답 없는 서버에서 연결 시험은 `TIMEOUT` 이다(가짜 서버, 1 초 제한에 약 1.0 초). 풀 연결도 이 속성으로 로그인하고, 로그인 뒤에 공통 코드가 `setNetworkTimeout` 으로 읽기 제한을 330 초로 올린다(mssql-jdbc 는 `TDSChannel.setNetworkTimeout` 에서 `Socket.setSoTimeout` 을 바꾼다, javap. P1-12a (c1d7884 (2026-12-08)), BACKLOG P107-5 완료, [ADR-027](ADR-027-database-provider.md) 결정 5). 실제 서버로는 시험하지 않았다.
    - `encrypt`, `trustServerCertificate`(결정 2).
    - `integratedSecurity=false`, `authenticationScheme=NativeAuthentication`: Windows 통합 인증과 Kerberos 를 쓰지 않는다.
    - `authentication=SqlPassword`(사람의 결정 Q-A1 「SqlPassword 유지」): SQL 로그인만 쓴다. 이 값 때문에 `SQLServerConnection.prelogin` 이 `encrypt` 와 상관없이 PRELOGIN 에서 암호화를 요구한다(ENCRYPT_ON). 그 결과는 결정 4 다.
@@ -84,12 +84,12 @@
   - 풀의 readOnly 는 SQL Server 에서 쓰기를 막지 않는다. P1-12c(늘 롤백하는 트랜잭션, 사람의 결정 Q2) 전에는 SQL Server 의 쓰기 거부가 없다(P111-2).
   - 실제 서버로 확인한 동작이 없다(통합 시험 없음, P111-5).
 - 남는 위험:
-  - **선언한 순서와 실제 보호 (P111-1, P1-12a (커밋 전)에서 닫음).** P1-11 의 순서 disable < trust 는 실제 보호와 달랐다: disable 은 인증서를 확인하는 신뢰 관리자를, trust 는 확인하지 않는 신뢰 관리자를 고른다(관찰. 인증서 거부 자체는 javap 추론, P111-5). 그래서 trust 는 disable 보다 약해질 수 있는데 저장한 연결을 새 비밀번호 없이 disable → trust 로 바꾸면 `PASSWORD_REQUIRED` 없이 다시 암호화됐다. 사람의 결정 Q3 「trust < disable로 변경 (권장)」(2026-12-08)에 따라 P1-12a (커밋 전)부터 순서는 trust < disable < verify-full < strict 이고 disable → trust 는 비밀번호를 다시 받는다(`PasswordRebindPolicyTest`, `ConnectionAdminApiTest`). 저장된 연결은 옮기지 않았다.
+  - **선언한 순서와 실제 보호 (P111-1, P1-12a (c1d7884 (2026-12-08))에서 닫음).** P1-11 의 순서 disable < trust 는 실제 보호와 달랐다: disable 은 인증서를 확인하는 신뢰 관리자를, trust 는 확인하지 않는 신뢰 관리자를 고른다(관찰. 인증서 거부 자체는 javap 추론, P111-5). 그래서 trust 는 disable 보다 약해질 수 있는데 저장한 연결을 새 비밀번호 없이 disable → trust 로 바꾸면 `PASSWORD_REQUIRED` 없이 다시 암호화됐다. 사람의 결정 Q3 「trust < disable로 변경 (권장)」(2026-12-08)에 따라 P1-12a (c1d7884 (2026-12-08))부터 순서는 trust < disable < verify-full < strict 이고 disable → trust 는 비밀번호를 다시 받는다(`PasswordRebindPolicyTest`, `ConnectionAdminApiTest`). 저장된 연결은 옮기지 않았다.
   - **trust 에서는 중간자가 비밀번호를 받을 수 있다.** 서버 인증서를 확인하지 않으므로 서버인 척하는 중간자가 TLS 를 끝내고 LOGIN7 을 받는다. LOGIN7 의 비밀번호는 난독화일 뿐이다.
   - **서버의 경로 바꾸기 (P111-3).** 서버가 보내는 로그인 경로 바꾸기(routing ENVCHANGE)를 끄는 속성은 찾지 못했다. 경로 바꾸기는 LOGIN7 뒤에 오므로 첫 서버는 이미 비밀번호를 (TLS 안에서) 받았고, 드라이버는 그 서버가 고른 호스트에 LOGIN7 을 다시 보낸다. verify-full·strict 에서는 그 호스트도 자기 이름의 유효한 인증서를 내야 한다(javap). 장애 조치 짝 캐시는 연결마다 읽히고, 서버가 알린 짝을 쓰는지는 정하지 못했다.
   - **드라이버 옆의 속성 파일 (P111-4).** `ConfigurableRetryLogic` 이 연결마다 `<JAR 경로>mssql-jdbc.properties` 를 찾고, 있으면 재시도 규칙을 읽는다. 끄는 속성은 없다.
   - **선택 의존성이 없다 (P111-6).** azure·bouncycastle·antlr·gson 은 클래스패스에 없다. LOGIN7·ERROR 까지는 필요하지 않았다.
-- 남은 문제([BACKLOG](../BACKLOG.md)): P111-2–P111-6, P107-4, P107-8. P107-3(MSSQL Provider 없음)은 P1-11 에서, P111-1(TLS 순서)과 P107-5(읽기 제한)는 P1-12a (커밋 전)에서 닫혔다.
+- 남은 문제([BACKLOG](../BACKLOG.md)): P111-2–P111-6, P107-4, P107-8. P107-3(MSSQL Provider 없음)은 P1-11 에서, P111-1(TLS 순서)과 P107-5(읽기 제한)는 P1-12a (c1d7884 (2026-12-08))에서 닫혔다.
 
 ## 미검증
 

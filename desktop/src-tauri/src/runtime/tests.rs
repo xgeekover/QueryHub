@@ -10,6 +10,7 @@
 //! - 데이터 디렉터리는 샌드박스의 work/data 다(운영의 <앱 로컬 데이터 디렉터리>/data 자리). 감독이 시작할 때 0700 으로 만든다.
 //! - 셸 환경에 Metadata 저장소 설정은 없다(P1-06: 런타임이 데이터 디렉터리의 내장 SQLite 를 쓴다).
 //! - 모든 테스트는 끝날 때 자식을 정지하거나(Drop) 자식이 끝났음을 확인한다.
+//! - 실행할 스크립트(가짜 java)는 write_executable 로만 쓴다. 테스트 프로세스가 그 파일을 쓰기용으로 열지 않는다(아래 설명, P1-12a1).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,6 +18,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -46,6 +48,40 @@ const EXIT_WITH_SECRETS: &str =
 const DUMP_ENV_AND_ARGS: &str = "env > child-env.tmp && mv child-env.tmp child-env.txt\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > child-argv.tmp && mv child-argv.tmp child-argv.txt\nwhile :; do sleep 0.1; done";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// 실행할 스크립트를 쓰고 0755 로 바꾼다. 파일은 짧게 사는 자식(sh 의 cat)이 만들고, 테스트 프로세스는 기다린다.
+/// Rust 는 파일을 O_CLOEXEC 로 열지만, fs::write 가 파일을 연 사이에 다른 테스트 스레드가 fork 하면 그 자식은 exec 할 때까지
+/// 쓰기 기술자의 사본을 갖는다. 그 사이에 스크립트를 실행하면 Linux 는 ETXTBSY(Text file busy, os error 26)로 실패한다.
+/// CI 실행 48053561937 의 1회차(ubuntu-24.04)에서 한 번 나왔고 macOS 에서는 보지 못했다. 권한은 경로로 바꾼다(파일을 열지 않는다).
+/// 경로는 셸 문자열에 넣지 않고 위치 인자($1)로 넘긴다.
+fn write_executable(path: &Path, contents: &str) {
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$1\"")
+        .arg("sh")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sh");
+    // 쓰기의 결과는 담아만 둔다. stdin 은 이 문장 끝에서 닫히고(cat 이 끝난다), 쓰기가 실패해도 자식은 아래에서 거둔다.
+    let written = child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(contents.as_bytes());
+    let output = child.wait_with_output().expect("wait sh");
+    assert!(
+        written.is_ok() && output.status.success(),
+        "스크립트를 쓰지 못했다 ({}): 쓰기 {:?}, 종료 {:?}, sh 의 stderr: {}",
+        path.display(),
+        written,
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
 
 /// 테스트마다 쓰는 임시 디렉터리: bin/java(가짜), queryhub-runtime.jar(빈 파일), work/(자식의 작업 디렉터리).
 struct Sandbox {
@@ -109,8 +145,7 @@ impl Sandbox {
         let script = format!(
             "#!/bin/sh\n# {MARKER}\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"{version}\" 2026-04-21 LTS' >&2\n  exit 0\nfi\ntouch spawned\n{body}\n"
         );
-        fs::write(path, script).expect("script");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        write_executable(path, &script);
     }
 
     fn fake_java(&self, version: &str, body: &str) {
@@ -124,8 +159,7 @@ impl Sandbox {
             "#!/bin/sh\n# {MARKER}\nif [ \"$1\" = \"-version\" ]; then\n  touch '{}'\n  sleep {delay_secs}\n  echo 'openjdk version \"21.0.11\" 2026-04-21 LTS' >&2\n  exit 0\nfi\ntouch spawned\n{body}\n",
             started.display()
         );
-        fs::write(&path, script).expect("script");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        write_executable(&path, &script);
     }
 
     /// 셸 환경: 넘겨야 하는 값과 걸러야 하는 값(QUERYHUB_OTHER, SPRING_PROFILES_ACTIVE, JVM 옵션)을 함께 넣는다.
@@ -801,8 +835,7 @@ fn the_java_version_preflight_gets_neither_the_token_nor_the_data_dir() {
         "#!/bin/sh\n# {MARKER}\nif [ \"$1\" = \"-version\" ]; then\n  env > '{}'\n  echo 'openjdk version \"21.0.11\" 2026-04-21 LTS' >&2\n  exit 0\nfi\ntouch spawned\n{SLEEP_LOOP}\n",
         version_env.display()
     );
-    fs::write(sandbox.java(), script).expect("script");
-    fs::set_permissions(sandbox.java(), fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(&sandbox.java(), &script);
     let mut injected = sandbox.env();
     injected.insert(launch::ADMIN_TOKEN_VAR.to_string(), "inherited".to_string());
     injected.insert(launch::MASTER_KEY_VAR.to_string(), "inherited".to_string());
