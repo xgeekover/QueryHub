@@ -7,6 +7,8 @@ import com.queryhub.application.connection.ConnectionCatalog;
 import com.queryhub.application.connection.ConnectionPools;
 import com.queryhub.application.connection.ConnectionRepository;
 import com.queryhub.application.connection.TestConnectionUseCase;
+import com.queryhub.application.query.QueryExecutor;
+import com.queryhub.application.query.RunReadOnlyQueryUseCase;
 import com.queryhub.application.secret.SecretCipher;
 import java.time.Clock;
 import javax.sql.DataSource;
@@ -24,7 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 업무 DB 접속 정보 저장 조립 (P1-08b F4-F11, ADR-028): 저장소 어댑터, Metadata 저장소 풀의 트랜잭션 관리자, 접속 정보 유스케이스, 기동할
- * 때의 저장된 비밀번호 키 보고.
+ * 때의 저장된 비밀번호 키 보고, 저장된 접속 정보로 하는 읽기 전용 조회 유스케이스 (P1-12b F12).
  *
  * <ul>
  *   <li>트랜잭션 관리자는 앱에 하나뿐이다: {@link JdbcConnectionRepository#transactionManager} 가 만드는 관리자다.
@@ -37,6 +39,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>저장소의 TransactionTemplate 은 위 관리자로 만든다. JdbcClient 는 Boot 가 같은 DataSource 로 만든 것이다.
  *   <li>유스케이스는 기존 빈을 쓴다: 암호기(SecretCipherConfiguration), Provider 등록부와 업무 DB
  *       풀(DatabaseProviderConfiguration).
+ *   <li>조회 유스케이스({@link RunReadOnlyQueryUseCase}, P1-12b F12)는 이 구성의 카탈로그와
+ *       DatabaseProviderConfiguration 의 조회 실행기({@link QueryExecutor})로 만든다. 카탈로그가 필요해서 여기에 있다
+ *       (Metadata 저장소가 없으면 빠진다). 내부 전용이다: HTTP 엔드포인트가 없다 (사람의 결정 Q1 「내부 전용 (권장)」).
  *   <li>{@link StoredPasswordKeyReport}: 모든 싱글톤(Metadata 저장소 기동 검사와 마이그레이션 포함)을 만든 뒤, 웹 서버가 포트를 열기
  *       전에 키 보고를 한 줄 남긴다. 보고는 기동을 멈추지 않는다.
  * </ul>
@@ -78,6 +83,13 @@ public class ConnectionCatalogConfiguration {
       ConnectionPools connectionPools) {
     return new ConnectionCatalog(
         connectionRepository, secretCipher, testConnectionUseCase, connectionPools);
+  }
+
+  /** 읽기 전용 조회 유스케이스 (P1-12b F12). 만들 때 복호화하거나 업무 DB 에 접속하지 않는다. */
+  @Bean
+  public RunReadOnlyQueryUseCase runReadOnlyQueryUseCase(
+      ConnectionCatalog connectionCatalog, QueryExecutor queryExecutor) {
+    return new RunReadOnlyQueryUseCase(connectionCatalog, queryExecutor);
   }
 
   @Bean

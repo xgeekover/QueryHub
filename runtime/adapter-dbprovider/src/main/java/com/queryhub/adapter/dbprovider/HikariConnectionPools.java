@@ -40,6 +40,13 @@ import java.util.Objects;
  *   <li>Hikari 의 connectionTimeout(빌리기 대기)과 validationTimeout 은 그대로 설정의 접속 제한 시간을 따른다.
  *   <li>생성자가 Provider 의 모양을 검사한다 (P1-12a, BACKLOG P108A-R6, {@code
  *       ConnectionProperties.checkProvider}).
+ *   <li>조회 경로(P1-12b)는 {@link #ensureOpen} 으로 연다: 풀마다 연 행의 버전을 기억하고, 같은 버전이면 열린 풀을 그대로 쓰며 버전이 다를 때만
+ *       닫고 다시 연다. 판단과 열기는 {@link #open}, {@link #close} 와 같은 잠금 안이라 같은 버전의 조회 둘이 서로의 풀을 닫지 않는다
+ *       ({@link #open} 은 같은 ID 의 풀을 언제나 먼저 닫는다). 카탈로그가 다시 읽은 행이 없거나 꺼졌으면 {@link #closeIfVersion} 이
+ *       그 조회가 연 버전의 풀만 닫는다 (리뷰 B-R2).
+ *   <li>조회 경로는 {@link #lease} 로 빌린다 (P1-12b F13, 사람의 결정 B4 「둘 다 적용 (권장)」, Queen 의 정함 C2-R1): 실패한
+ *       조회(조회가 아닌 문장 포함)의 연결은 그 연결을 준 바로 그 풀에서 내보낸다 ({@link Lease#evict()}). 그 문장이 바꾼 세션 설정이 다음 조회로
+ *       넘어가지 않는다.
  *   <li>Spring 빈이 아니다 (앱의 DataSource 는 Metadata 저장소 하나뿐이다). 앱은 종료할 때 {@link #closeAll()} 을 부른다.
  * </ul>
  */
@@ -50,7 +57,10 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
   /** 연결을 기다리는 시간 = 접속 제한 시간 + 이 여유. */
   static final Duration BORROW_MARGIN = Duration.ofSeconds(2);
 
-  private record Pool(HikariDataSource dataSource, DriverConnectDataSource source) {
+  /** {@link #open} 으로 버전 없이 연 풀의 버전. 저장된 행의 버전은 1 부터라서 어느 행 버전과도 같지 않다. */
+  static final long UNVERSIONED = 0;
+
+  private record Pool(HikariDataSource dataSource, DriverConnectDataSource source, long version) {
     void close() {
       try {
         dataSource.close();
@@ -90,6 +100,28 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
   @Override
   public synchronized void open(
       ConnectionId id, ConnectionSettings settings, ConnectionPassword password) {
+    openAt(id, UNVERSIONED, settings, password);
+  }
+
+  @Override
+  public synchronized boolean ensureOpen(
+      ConnectionId id, long version, ConnectionSettings settings, ConnectionPassword password) {
+    Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(settings, "settings");
+    Objects.requireNonNull(password, "password");
+    if (version < 1) {
+      throw new IllegalArgumentException("접속 정보의 버전은 1 이상이어야 한다.");
+    }
+    Pool current = pools.get(id);
+    if (current != null && current.version() == version && !current.dataSource().isClosed()) {
+      return false;
+    }
+    openAt(id, version, settings, password);
+    return true;
+  }
+
+  private void openAt(
+      ConnectionId id, long version, ConnectionSettings settings, ConnectionPassword password) {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(settings, "settings");
     Objects.requireNonNull(password, "password");
@@ -112,7 +144,7 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
       source.close();
       throw failure;
     }
-    pools.put(id, new Pool(dataSource, source));
+    pools.put(id, new Pool(dataSource, source, version));
   }
 
   private HikariConfig config(
@@ -131,6 +163,50 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
     config.setConnectionTimeout(connectMillis + borrowMargin.toMillis());
     config.setValidationTimeout(connectMillis);
     return config;
+  }
+
+  /** 조회 경로가 빌린 연결과 그 연결을 준 풀 (P1-12b F13). 그사이 같은 ID 의 풀이 다시 열려도(행 버전이 바뀌었다) 내보내기는 연결을 준 풀에 한다. */
+  static final class Lease implements JdbcQueryExecutor.Borrowed {
+    private final HikariDataSource owner;
+    private final Connection connection;
+
+    private Lease(HikariDataSource owner, Connection connection) {
+      this.owner = owner;
+      this.connection = connection;
+    }
+
+    @Override
+    public Connection connection() {
+      return connection;
+    }
+
+    /**
+     * 아직 닫지 않은 연결을 풀에서 내보낸다 (HikariCP 7.0.2 {@code HikariDataSource.evictConnection}, javap 로 확인):
+     * 풀은 그 항목을 바로 빼고 물리 연결을 자기 닫기 스레드에서 닫는다. 다시 빌려주지 않는다. 내보낸 뒤 이 연결의 {@code close()} 는 부르지 않는다:
+     * Hikari 의 close 는 상태 되돌리기(setAutoCommit)와 clearWarnings 를 물리 연결에 보내는데, 그 연결은 닫히는 중이다. 로그는
+     * Hikari 의 DEBUG 줄(풀 이름, 연결의 toString: 인터페이스, DB 종류, 식별 번호, 이유)뿐이고 SQL, 값, 드라이버 글이 없다.
+     *
+     * @return 내보냈으면 true. 풀이 이미 닫혔으면 false (닫힌 풀은 돌려받은 연결을 닫는다)
+     */
+    @Override
+    public boolean evict() {
+      if (owner.isClosed()) {
+        return false;
+      }
+      owner.evictConnection(connection);
+      return true;
+    }
+  }
+
+  /**
+   * 조회 경로용 (P1-12b F13): {@link #getConnection} 처럼 빌리고, 연결을 준 풀에서 그 연결을 내보낼 수 있게 한다.
+   *
+   * @throws IllegalStateException 열린 풀이 없으면
+   * @throws SQLException {@link #getConnection} 과 같다
+   */
+  Lease lease(ConnectionId id) throws SQLException {
+    HikariDataSource owner = dataSource(id);
+    return new Lease(owner, owner.getConnection());
   }
 
   /**
@@ -152,6 +228,17 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
     if (pool != null) {
       pool.close();
     }
+  }
+
+  @Override
+  public synchronized boolean closeIfVersion(ConnectionId id, long version) {
+    Pool pool = pools.get(Objects.requireNonNull(id, "id"));
+    if (pool == null || pool.version() != version) {
+      return false;
+    }
+    pools.remove(id);
+    pool.close();
+    return true;
   }
 
   @Override
@@ -191,6 +278,15 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
       throw new IllegalStateException("열린 접속 풀이 없다: " + id);
     }
     return pool.dataSource();
+  }
+
+  /** 테스트용: 풀을 연 행의 버전 ({@link #open} 으로 열었으면 {@link #UNVERSIONED}). */
+  synchronized long version(ConnectionId id) {
+    Pool pool = pools.get(Objects.requireNonNull(id, "id"));
+    if (pool == null) {
+      throw new IllegalStateException("열린 접속 풀이 없다: " + id);
+    }
+    return pool.version();
   }
 
   /** 테스트용: 풀의 접속 경로. */

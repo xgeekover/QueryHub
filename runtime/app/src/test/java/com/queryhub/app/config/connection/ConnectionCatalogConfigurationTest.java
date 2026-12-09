@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
+import com.queryhub.adapter.dbprovider.JdbcQueryExecutor;
 import com.queryhub.adapter.dbprovider.provider.mariadb.MariaDbJdbcProvider;
 import com.queryhub.adapter.dbprovider.provider.postgresql.PostgreSqlJdbcProvider;
 import com.queryhub.app.QueryHubApplication;
@@ -19,6 +20,9 @@ import com.queryhub.application.connection.ConnectionPools;
 import com.queryhub.application.connection.ConnectionRepository;
 import com.queryhub.application.connection.DatabaseProvider;
 import com.queryhub.application.connection.TestConnectionUseCase;
+import com.queryhub.application.query.QueryExecutor;
+import com.queryhub.application.query.RowConsumer;
+import com.queryhub.application.query.RunReadOnlyQueryUseCase;
 import com.queryhub.application.secret.SecretCipher;
 import com.queryhub.domain.connection.ConnectionCatalogException;
 import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
@@ -32,6 +36,11 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.StoredConnection;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ColumnInfo;
+import com.queryhub.domain.query.QueryFailedException;
+import com.queryhub.domain.query.QueryFailureKind;
+import com.queryhub.domain.query.QueryValue;
+import com.queryhub.domain.query.ReadOnlyQuery;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -159,6 +168,97 @@ class ConnectionCatalogConfigurationTest {
         .as("Boot 의 TransactionTemplate 도 같은 관리자를 쓴다")
         .isSameAs(manager);
     assertThat(context.getBeansOfType(StoredPasswordKeyReport.class)).hasSize(1);
+
+    // P1-12b F12: 조회 유스케이스는 이 카탈로그와 DatabaseProviderConfiguration 의 실행기 하나로 만든다.
+    assertThat(context.getBeanNamesForType(QueryExecutor.class)).hasSize(1);
+    QueryExecutor executor = context.getBean(QueryExecutor.class);
+    assertThat(executor).isInstanceOf(JdbcQueryExecutor.class);
+    assertThat(context.getBeanNamesForType(RunReadOnlyQueryUseCase.class)).hasSize(1);
+    assertThat(context.getBean(RunReadOnlyQueryUseCase.class))
+        .extracting("catalog", "executor")
+        .containsExactly(context.getBean(ConnectionCatalog.class), executor);
+  }
+
+  /**
+   * P1-12b F12: 앱의 조회 유스케이스가 카탈로그, 실제 풀 관리자, 실제 실행기로 이어진다. 업무 DB 는 없다. SQL Server 는 풀을 열지 않고
+   * UNSUPPORTED_DATABASE_TYPE (P1-12c 까지). PostgreSQL 은 카탈로그가 그 행 버전의 풀을 열고(열 때 접속하지 않는다) 실행기가 빌리려다
+   * 닫힌 로컬 포트라서 CONNECTION_FAILED. 어느 경우에도 소비자는 불리지 않는다.
+   */
+  @Test
+  void theAppsQueryUseCaseRunsThroughTheCatalogTheRealPoolsAndTheRealExecutor() throws Exception {
+    RunReadOnlyQueryUseCase queries = context.getBean(RunReadOnlyQueryUseCase.class);
+    HikariConnectionPools pools = context.getBean(HikariConnectionPools.class);
+    int closedPort;
+    try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      closedPort = socket.getLocalPort();
+    }
+    AtomicInteger consumerCalls = new AtomicInteger();
+    RowConsumer consumer =
+        new RowConsumer() {
+          @Override
+          public void columns(List<ColumnInfo> columns) {
+            consumerCalls.incrementAndGet();
+          }
+
+          @Override
+          public Next row(List<QueryValue> values) {
+            consumerCalls.incrementAndGet();
+            return Next.CONTINUE;
+          }
+        };
+    ReadOnlyQuery query = ReadOnlyQuery.of("SELECT 1");
+
+    StoredConnection mssql =
+        context
+            .getBean(ConnectionCatalog.class)
+            .create(
+                new ConnectionInput(
+                    "query-mssql-" + UUID.randomUUID(),
+                    DatabaseType.MSSQL,
+                    "127.0.0.1",
+                    closedPort,
+                    "app",
+                    "qh_user",
+                    Duration.ofSeconds(1),
+                    1,
+                    Map.of(),
+                    true),
+                password());
+    assertThatThrownBy(() -> queries.run(mssql.id(), query, consumer))
+        .isInstanceOfSatisfying(
+            QueryFailedException.class,
+            failure ->
+                assertThat(failure.kind()).isEqualTo(QueryFailureKind.UNSUPPORTED_DATABASE_TYPE))
+        .hasNoCause();
+    assertThat(pools.isOpen(mssql.id())).as("SQL Server 는 풀을 열지 않는다").isFalse();
+
+    StoredConnection postgres =
+        context
+            .getBean(ConnectionCatalog.class)
+            .create(
+                new ConnectionInput(
+                    "query-pg-" + UUID.randomUUID(),
+                    DatabaseType.POSTGRESQL,
+                    "127.0.0.1",
+                    closedPort,
+                    "qh",
+                    "qh_user",
+                    Duration.ofSeconds(1),
+                    1,
+                    Map.of(),
+                    true),
+                password());
+    try {
+      assertThatThrownBy(() -> queries.run(postgres.id(), query, consumer))
+          .isInstanceOfSatisfying(
+              QueryFailedException.class,
+              failure -> assertThat(failure.kind()).isEqualTo(QueryFailureKind.CONNECTION_FAILED))
+          .hasNoCause();
+      assertThat(pools.isOpen(postgres.id())).as("카탈로그가 연 풀").isTrue();
+      assertThat(consumerCalls).as("소비자 호출").hasValue(0);
+    } finally {
+      pools.close(postgres.id());
+    }
   }
 
   /**
@@ -273,6 +373,7 @@ class ConnectionCatalogConfigurationTest {
               assertThat(empty).doesNotHaveBean(ConnectionRepository.class);
               assertThat(empty).doesNotHaveBean(TransactionManager.class);
               assertThat(empty).doesNotHaveBean(StoredPasswordKeyReport.class);
+              assertThat(empty).doesNotHaveBean(RunReadOnlyQueryUseCase.class);
             });
   }
 
@@ -646,7 +747,18 @@ class ConnectionCatalogConfigurationTest {
     public void open(ConnectionId id, ConnectionSettings settings, ConnectionPassword password) {}
 
     @Override
+    public boolean ensureOpen(
+        ConnectionId id, long version, ConnectionSettings settings, ConnectionPassword password) {
+      return false;
+    }
+
+    @Override
     public void close(ConnectionId id) {}
+
+    @Override
+    public boolean closeIfVersion(ConnectionId id, long version) {
+      return false;
+    }
 
     @Override
     public boolean isOpen(ConnectionId id) {

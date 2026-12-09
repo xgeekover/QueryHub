@@ -21,8 +21,10 @@ import java.util.function.Consumer;
  *
  * <p>char[] 경로만 기록한다: 암호화에 받은 배열과 복호화로 돌려준 배열을 참조 그대로 남기므로, 테스트가 호출 뒤 그 배열이 0 으로 덮였는지 볼 수 있다.
  * String 경로(encrypt(String), decrypt, reencrypt)는 수만 센다. 카탈로그는 그 경로를 쓰지 않아야 한다.
+ *
+ * <p>조회 유스케이스 시험(application.query, P1-12b)도 쓰므로 그 시험이 부르는 것만 public 이다.
  */
-final class RecordingSecretCipher implements SecretCipher {
+public final class RecordingSecretCipher implements SecretCipher {
 
   static final String CURRENT_KID = "00000000000000c1";
 
@@ -44,7 +46,7 @@ final class RecordingSecretCipher implements SecretCipher {
   private Reason failEncrypt;
   private Reason failDecrypt;
 
-  RecordingSecretCipher(Consumer<String> events) {
+  public RecordingSecretCipher(Consumer<String> events) {
     this.events = Objects.requireNonNull(events, "events");
   }
 
@@ -137,7 +139,7 @@ final class RecordingSecretCipher implements SecretCipher {
     return List.copyOf(encryptContexts);
   }
 
-  List<SecretContext> decryptContexts() {
+  public List<SecretContext> decryptContexts() {
     return List.copyOf(decryptContexts);
   }
 
@@ -147,7 +149,7 @@ final class RecordingSecretCipher implements SecretCipher {
   }
 
   /** decryptChars 가 돌려준 모든 배열 (참조 그대로, 비우지 않는다). */
-  List<char[]> decryptOutputs() {
+  public List<char[]> decryptOutputs() {
     return List.copyOf(decryptOutputs);
   }
 
@@ -156,7 +158,7 @@ final class RecordingSecretCipher implements SecretCipher {
     return List.copyOf(produced);
   }
 
-  int stringPathCalls() {
+  public int stringPathCalls() {
     return stringPathCalls;
   }
 

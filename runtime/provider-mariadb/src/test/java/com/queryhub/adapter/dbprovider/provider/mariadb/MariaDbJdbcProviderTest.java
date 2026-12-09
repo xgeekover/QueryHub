@@ -8,6 +8,7 @@ import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.QueryTimeouts;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -109,6 +110,7 @@ class MariaDbJdbcProviderTest {
         .containsExactly(
             entry("connectTimeout", "7000"),
             entry("socketTimeout", "7000"),
+            entry("allowMultiQueries", "false"),
             entry("allowLocalInfile", "false"),
             entry("readOnlyPropagatesToServer", "true"),
             entry("permitRedirect", "false"),
@@ -171,6 +173,7 @@ class MariaDbJdbcProviderTest {
   @ValueSource(
       strings = {
         "allowLocalInfile",
+        "allowMultiQueries",
         "credentialType",
         "sessionVariables",
         "socketFactory",
@@ -659,6 +662,11 @@ class MariaDbJdbcProviderTest {
       public String validationQuery() {
         return provider.validationQuery();
       }
+
+      @Override
+      public ReadOnlyMode readOnlyMode() {
+        return provider.readOnlyMode();
+      }
     };
   }
 
@@ -671,5 +679,26 @@ class MariaDbJdbcProviderTest {
     assertThat(result.succeeded()).isFalse();
     assertThat(capturing.captured).as("드라이버의 connect 가 불렸다").isNotNull();
     return capturing.captured;
+  }
+
+  /** P1-12b T5: 조회마다 읽기 전용 트랜잭션, 제한 시간 오류 코드 1969, BIGINT UNSIGNED 와 공간 형식의 훅. */
+  @Test
+  void theQueryPathSpi() {
+    MariaDbJdbcProvider spi = new MariaDbJdbcProvider();
+    assertThat(spi.readOnlyMode())
+        .isEqualTo(com.queryhub.adapter.dbprovider.ReadOnlyMode.READ_ONLY_TRANSACTION);
+    // P1-12b F13 (사람의 결정 B4): 조회마다 세션을 되돌리는 문장.
+    assertThat(spi.sessionResetStatements()).containsExactly("SET SESSION TRANSACTION READ ONLY");
+    // P1-12b F14 (사람의 결정 B5, Queen 결정): 여러 결과는 행 뒤에. 실패한 조회의 내보내기는 실행기의 규칙이다 (C2-R1).
+    assertThat(spi.moreResultsCheck())
+        .isEqualTo(com.queryhub.adapter.dbprovider.MoreResultsCheck.AFTER_ROWS);
+    assertThat(spi.queryTimeoutVendorCodes()).containsExactly(1969);
+    assertThat(spi.readOnlyViolationVendorCodes()).isEmpty();
+    assertThat(spi.valueKind(java.sql.Types.BIGINT, "BIGINT UNSIGNED", 20, 0))
+        .contains(com.queryhub.domain.query.ValueKind.DECIMAL);
+    assertThat(spi.valueKind(java.sql.Types.BINARY, "geometry", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.UNSUPPORTED);
+    assertThat(spi.valueKind(java.sql.Types.BIGINT, "BIGINT", 19, 0)).isEmpty();
+    assertThat(spi.valueKind(java.sql.Types.VARCHAR, "VARCHAR", 10, 0)).isEmpty();
   }
 }

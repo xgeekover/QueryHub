@@ -8,6 +8,7 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,10 +79,20 @@ final class SecretCapture implements AutoCloseable {
     }
   }
 
+  /**
+   * 붙잡은 기록의 사본. Logback 의 {@code AppenderBase.doAppend} 는 appender 에 동기화되어 있으므로 같은 잠금으로 복사한다: 다른
+   * 스레드(예: 내보낸 연결을 닫는 Hikari 의 스레드, P1-12b)가 기록하는 중에 읽어도 목록이 깨지지 않는다.
+   */
+  private List<ILoggingEvent> events() {
+    synchronized (appender) {
+      return new ArrayList<>(appender.list);
+    }
+  }
+
   /** 붙잡은 모든 로그 (메시지, 인자, 예외 스택). */
   String text() {
     StringBuilder text = new StringBuilder();
-    for (ILoggingEvent event : appender.list) {
+    for (ILoggingEvent event : events()) {
       text.append(event.getLevel())
           .append(' ')
           .append(event.getLoggerName())
@@ -99,13 +110,42 @@ final class SecretCapture implements AutoCloseable {
     return text.toString();
   }
 
+  /**
+   * 이름이 {@code loggerPrefixes} 중 하나로 시작하는 로거의 붙잡은 로그만 (메시지, 인자, 예외 스택). JUL 기록은 다리를 거쳐 같은 이름으로 온다
+   * (P1-12b AC15: com.queryhub, com.zaxxer.hikari).
+   */
+  String text(String... loggerPrefixes) {
+    StringBuilder text = new StringBuilder();
+    for (ILoggingEvent event : events()) {
+      String name = event.getLoggerName();
+      boolean selected = false;
+      for (String prefix : loggerPrefixes) {
+        selected |= name.startsWith(prefix);
+      }
+      if (!selected) {
+        continue;
+      }
+      text.append(event.getLevel())
+          .append(' ')
+          .append(name)
+          .append(' ')
+          .append(event.getFormattedMessage())
+          .append('\n');
+      IThrowableProxy thrown = event.getThrowableProxy();
+      if (thrown != null) {
+        text.append(ThrowableProxyUtil.asString(thrown)).append('\n');
+      }
+    }
+    return text.toString();
+  }
+
   int eventCount() {
-    return appender.list.size();
+    return events().size();
   }
 
   /** 이름이 {@code loggerPrefix} 로 시작하는 로거의 붙잡은 기록 수 (JUL 기록은 다리를 거쳐 같은 이름으로 온다). */
   long eventCount(String loggerPrefix) {
-    return appender.list.stream()
+    return events().stream()
         .filter(event -> event.getLoggerName().startsWith(loggerPrefix))
         .count();
   }

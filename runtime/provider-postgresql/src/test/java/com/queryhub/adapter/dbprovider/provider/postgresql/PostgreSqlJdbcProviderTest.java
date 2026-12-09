@@ -8,6 +8,7 @@ import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.QueryTimeouts;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -840,6 +841,11 @@ class PostgreSqlJdbcProviderTest {
       public String validationQuery() {
         return provider.validationQuery();
       }
+
+      @Override
+      public ReadOnlyMode readOnlyMode() {
+        return provider.readOnlyMode();
+      }
     };
   }
 
@@ -852,5 +858,33 @@ class PostgreSqlJdbcProviderTest {
     assertThat(result.succeeded()).isFalse();
     assertThat(capturing.captured).as("드라이버의 connect 가 불렸다").isNotNull();
     return capturing.captured;
+  }
+
+  /** P1-12b T5: 조회마다 읽기 전용 트랜잭션 (SQLState 로 분류하므로 오류 코드 없음), 형식 이름 훅. */
+  @Test
+  void theQueryPathSpi() {
+    PostgreSqlJdbcProvider spi = new PostgreSqlJdbcProvider();
+    assertThat(spi.readOnlyMode())
+        .isEqualTo(com.queryhub.adapter.dbprovider.ReadOnlyMode.READ_ONLY_TRANSACTION);
+    // P1-12b F13 (사람의 결정 B4): 조회마다 세션을 되돌리는 문장.
+    assertThat(spi.sessionResetStatements()).isEmpty();
+    // P1-12b F14 (사람의 결정 B5): 여러 결과는 행 전에 (SPI 기본). 실패한 조회의 내보내기는 실행기의 규칙이다 (C2-R1).
+    assertThat(spi.moreResultsCheck())
+        .isEqualTo(com.queryhub.adapter.dbprovider.MoreResultsCheck.BEFORE_ROWS);
+    assertThat(spi.queryTimeoutVendorCodes()).isEmpty();
+    assertThat(spi.readOnlyViolationVendorCodes()).isEmpty();
+    for (String name : new String[] {"uuid", "json", "jsonb", "interval", "inet", "cidr"}) {
+      assertThat(spi.valueKind(java.sql.Types.OTHER, name, 0, 0))
+          .as(name)
+          .contains(com.queryhub.domain.query.ValueKind.TEXT);
+    }
+    assertThat(spi.valueKind(java.sql.Types.TIME, "timetz", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TIME_TZ);
+    assertThat(spi.valueKind(java.sql.Types.TIMESTAMP, "timestamptz", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TIMESTAMP_TZ);
+    assertThat(spi.valueKind(java.sql.Types.BIT, "bool", 1, 0))
+        .contains(com.queryhub.domain.query.ValueKind.BOOL);
+    assertThat(spi.valueKind(java.sql.Types.ARRAY, "_int4", 0, 0)).isEmpty();
+    assertThat(spi.valueKind(java.sql.Types.OTHER, "UUID", 0, 0)).as("대소문자 구분").isEmpty();
   }
 }

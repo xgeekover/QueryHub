@@ -6,9 +6,13 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Driver;
 import java.sql.DriverPropertyInfo;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -54,6 +58,21 @@ final class FakeDriver implements Driver {
    * 돌려주면 평소대로 답한다. toString, hashCode, equals 에는 묻지 않는다.
    */
   volatile BiFunction<Class<?>, String, Throwable> callFailure;
+
+  /**
+   * 조회 경로 시험용 (P1-12b): prepareStatement 가 돌려준 문장의 결과 집합 행 수. 열은 BIGINT 하나(N)이고 값은 1 부터다. 문장과 결과
+   * 집합도 {@link #callFailure} 에 (PreparedStatement, ResultSet, ResultSetMetaData 인터페이스로) 묻는다.
+   */
+  volatile int resultRows = 1;
+
+  /** P1-12b F13: prepareStatement 가 돌려준 문장의 execute() 가 결과 집합을 돌려주는가 (false 면 조회가 아닌 문장). */
+  volatile boolean preparedReturnsResultSet = true;
+
+  /**
+   * P1-12b F14: prepareStatement 가 돌려준 문장의 첫 결과 집합 다음 갱신 수 (getUpdateCount 의 답, getMoreResults 는 늘
+   * false). -1 은 결과가 더 없다는 뜻이고 0 이상이면 한 호출에 문장이 더 있었다는 뜻이다.
+   */
+  volatile int preparedNextUpdateCount = -1;
 
   final List<String> seenUrls = new CopyOnWriteArrayList<>();
   final List<FakeConnection> connections = new CopyOnWriteArrayList<>();
@@ -152,6 +171,11 @@ final class FakeDriver implements Driver {
      */
     final List<String> calls = new CopyOnWriteArrayList<>();
 
+    /**
+     * prepareStatement 가 돌려준 문장과 그 결과 집합에 불린 메서드 ({@code "PreparedStatement.execute"} 처럼, P1-12b).
+     */
+    final List<String> statementCalls = new CopyOnWriteArrayList<>();
+
     /** setNetworkTimeout 이 받은 실행기 (P1-12a). */
     final List<Executor> networkTimeoutExecutors = new CopyOnWriteArrayList<>();
 
@@ -226,6 +250,9 @@ final class FakeDriver implements Driver {
         case "createStatement" -> {
           return statement();
         }
+        case "prepareStatement" -> {
+          return preparedStatement();
+        }
         case "getMetaData" -> {
           return metaData();
         }
@@ -263,6 +290,72 @@ final class FakeDriver implements Driver {
                   return "FakeStatement";
                 }
                 return defaultValue(method.getReturnType());
+              });
+    }
+
+    private PreparedStatement preparedStatement() {
+      return (PreparedStatement)
+          Proxy.newProxyInstance(
+              FakeDriver.class.getClassLoader(),
+              new Class<?>[] {PreparedStatement.class},
+              (self, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                  return FakeJdbc.objectMethod(self, "PreparedStatement", method, args);
+                }
+                statementCalls.add("PreparedStatement." + method.getName());
+                driver.failIfAsked(PreparedStatement.class, method);
+                return switch (method.getName()) {
+                  case "execute" -> driver.preparedReturnsResultSet;
+                  case "getResultSet" -> driver.preparedReturnsResultSet ? resultSet() : null;
+                  case "getUpdateCount" -> driver.preparedNextUpdateCount;
+                  default -> defaultValue(method.getReturnType());
+                };
+              });
+    }
+
+    private ResultSet resultSet() {
+      int rows = driver.resultRows;
+      int[] cursor = {0};
+      return (ResultSet)
+          Proxy.newProxyInstance(
+              FakeDriver.class.getClassLoader(),
+              new Class<?>[] {ResultSet.class},
+              (self, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                  return FakeJdbc.objectMethod(self, "ResultSet", method, args);
+                }
+                statementCalls.add("ResultSet." + method.getName());
+                if (method.getName().equals("getObject") && args.length == 1) {
+                  throw new AssertionError("ResultSet.getObject(int|String) 는 부르지 않아야 한다");
+                }
+                driver.failIfAsked(ResultSet.class, method);
+                return switch (method.getName()) {
+                  case "next" -> ++cursor[0] <= rows;
+                  case "getLong" -> (long) cursor[0];
+                  case "getMetaData" -> resultSetMetaData();
+                  default -> defaultValue(method.getReturnType());
+                };
+              });
+    }
+
+    private ResultSetMetaData resultSetMetaData() {
+      return (ResultSetMetaData)
+          Proxy.newProxyInstance(
+              FakeDriver.class.getClassLoader(),
+              new Class<?>[] {ResultSetMetaData.class},
+              (self, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                  return FakeJdbc.objectMethod(self, "ResultSetMetaData", method, args);
+                }
+                driver.failIfAsked(ResultSetMetaData.class, method);
+                return switch (method.getName()) {
+                  case "getColumnCount" -> 1;
+                  case "getColumnLabel" -> "N";
+                  case "getColumnType" -> Types.BIGINT;
+                  case "getColumnTypeName" -> "BIGINT";
+                  case "getPrecision" -> 19;
+                  default -> defaultValue(method.getReturnType());
+                };
               });
     }
 

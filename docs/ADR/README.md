@@ -25,8 +25,8 @@ QueryHub 의 기술 결정을 결정 하나에 파일 하나로 남긴다. 다�
 | [ADR-001](ADR-001-jvm-child-process.md) | JVM 런타임을 자식 프로세스로 실행하고 JRE 를 번들한다 | 승인됨 | 일부 구현 (P0-C) | 2026-11-15 |
 | [ADR-002](ADR-002-single-http-port.md) | HTTP 포트는 하나, 관리·데이터 API 는 경로로 구분 | 승인됨 | 일부 구현 (P0-A) | 2026-11-15 |
 | [ADR-003](ADR-003-single-dispatcher-route-registry.md) | 단일 디스패처와 메모리 라우트 레지스트리 | 승인됨 | 계획 (Phase 3, 4) | 2026-11-15 |
-| [ADR-004](ADR-004-select-only-defense.md) | SELECT 전용 3중 방어, 파싱 실패는 거부 | 승인됨 | 계획 (Phase 2) | 2026-11-15 |
-| [ADR-005](ADR-005-streaming-single-path.md) | 스트리밍 단일 경로, 행 제한은 setMaxRows | 승인됨 | 계획 (Phase 1, 4, 5) | 2026-11-15 |
+| [ADR-004](ADR-004-select-only-defense.md) | SELECT 전용 3중 방어, 파싱 실패는 거부 | 승인됨 | 일부 구현 (P1-12b (커밋 전)) — 결정 2(실행 때의 읽기 전용 트랜잭션)는 MariaDB·PostgreSQL·Oracle 의 내부 조회 경로(ADR-032), SQL Server 는 P1-12c. 결정 1(파서)은 계획 (Phase 2). 단일 DML 은 거부되지만 한 호출이 쓰기를 커밋하는 길(Oracle DDL·PL/SQL COMMIT, PostgreSQL 여러 문장, MariaDB 겹친 SET STATEMENT DDL)이 남는다(BACKLOG P112B-1, P112B-10–P112B-12) | 2026-11-15 |
+| [ADR-005](ADR-005-streaming-single-path.md) | 스트리밍 단일 경로, 행 제한은 setMaxRows | 승인됨 | 일부 구현 (P1-12b (커밋 전)) — `QueryExecutor`·`RowConsumer`, `setMaxRows(maxRows + 1)`, fetchSize(ADR-032). `ResultWriter` 와 HTTP 응답은 계획 (Phase 4, 5) | 2026-11-15 |
 | [ADR-006](ADR-006-password-aes-gcm-api-key-hmac.md) | DB 비밀번호는 AES-256-GCM, API Key 는 HMAC-SHA-256 해시 | 승인됨 | 계획 (Phase 1, 4) | 2026-11-15 |
 | [ADR-007](ADR-007-spring-jdbc-metadata.md) | 메타데이터 접근은 Spring JDBC (JPA 미사용) | 승인됨 | 구현됨 (P0-B, f913239) | 2026-11-15 |
 | [ADR-008](ADR-008-openapi-ts-client.md) | 관리 API 의 OpenAPI 에서 TS 클라이언트 생성 | 승인됨 | 계획 (Phase 1, 6) | 2026-11-15 |
@@ -48,13 +48,14 @@ QueryHub 의 기술 결정을 결정 하나에 파일 하나로 남긴다. 다�
 | [ADR-024](ADR-024-secret-cipher-format-and-rotation.md) | 비밀 값 암호 형식 v1(AES-256-GCM, AAD, 키 id)과 키 교체 | 제안 | 일부 구현 (P1-04, 037385b) — 이전 키 입력과 일괄 재암호화는 계획 | 2026-11-23 |
 | [ADR-025](ADR-025-java-17-baseline.md) | Java 기준선은 17 이다 (Spring Boot 4.1 은 그대로, ADR-010 의 Java 버전 결정을 대체) | 승인됨 | 구현됨 (P1-05, 6ceef51) — Linux·macOS 는 CI 통과(2026-11-23), Windows 미검증 | 2026-11-23 |
 | [ADR-026](ADR-026-sqlite-embedded-metadata-store.md) | Metadata 저장소는 두 모드 모두 내장 SQLite 다 (ADR-009 를 대체) | 승인됨 | 구현됨 (P1-06, 39c90e1 (2026-11-23)), P1-07 보강 bb0cd8c (2026-11-23) — macOS arm64 와 Linux x86_64(CI) 실행, 다른 네이티브와 Windows 미검증 | 2026-11-23 |
-| [ADR-027](ADR-027-database-provider.md) | 업무 DB Provider: 필드로 만든 URL, 옵션 허용 목록, 고정 속성, `Driver.connect`, 연결마다 읽기 전용 Hikari 풀(Spring 빈 아님), 고정 메시지 | 제안 | 구현됨 (P1-07, bb0cd8c (2026-11-23)) — MariaDB·PostgreSQL. Oracle 은 P1-10 (a2b6c39 (2026-12-07), ADR-030), MSSQL 은 P1-11 (720bb64 (2026-12-08), ADR-031). 풀 연결의 읽기 제한(결정 5)과 드라이버 메시지 정리(결정 9)는 P1-12a (c1d7884 (2026-12-08)) | 2026-11-23 |
+| [ADR-027](ADR-027-database-provider.md) | 업무 DB Provider: 필드로 만든 URL, 옵션 허용 목록, 고정 속성, `Driver.connect`, 연결마다 읽기 전용 Hikari 풀(Spring 빈 아님), 고정 메시지 | 제안 | 구현됨 (P1-07, bb0cd8c (2026-11-23)) — MariaDB·PostgreSQL. Oracle 은 P1-10 (a2b6c39 (2026-12-07), ADR-030), MSSQL 은 P1-11 (720bb64 (2026-12-08), ADR-031). 풀 연결의 읽기 제한(결정 5)과 드라이버 메시지 정리(결정 9)는 P1-12a (c1d7884 (2026-12-08)). 조회 경로의 세션 되돌리기와 연결 내보내기(결정 8), 로그 수준(결정 9)은 P1-12b (커밋 전, ADR-032) | 2026-11-23 |
 | [ADR-028](ADR-028-connection-storage.md) | 연결 정보 저장: V2 테이블, 접속 대상에 묶은 비밀번호(AAD b1), 새 비밀번호 없는 수정의 정책(TLS 약화는 재입력), 짧은 쓰기 트랜잭션과 BEGIN 을 지키는 트랜잭션 관리자, 기동 때의 키 보고 | 제안 | 구현됨 (P1-08b, 1b04434 (2026-12-06)) — 로컬은 macOS arm64, CI 실행 47635943964(Linux) 통과. HTTP API 는 P1-09 (ADR-029) | 2026-11-28 |
 | [ADR-029](ADR-029-connection-admin-api.md) | 관리 API 의 연결 리소스: 계약, 오류 코드 22개, PUT 본문의 version, char[] 비밀번호 입력, CORS 쓰기 메서드, Provider 인증 제한 | 제안 (Q1–Q5 는 사람의 결정 2026-12-06) | 구현됨 (P1-09, caf7a72 (2026-12-07)) — 로컬은 macOS arm64, CI 실행 47720014539(Linux) | 2026-12-06 |
-| [ADR-030](ADR-030-oracle-provider.md) | Oracle Provider: 서비스 이름 URL, 해석하는 TLS 옵션 sslMode, 드라이버 파일을 막는 고정 속성, 따옴표 없는 사용자 이름, 읽기 전용은 P1-12 의 트랜잭션 | 제안 (Q1–Q4 는 사람의 결정 2026-12-07) | 구현됨 (P1-10 (a2b6c39 (2026-12-07))) — 로컬 macOS arm64 와 로컬 이미지 gvenzl/oracle-free:23-slim. CI 는 P1-10a 코드의 실행 47817723214(Linux, 통합 86 건 통과). 실제 TCPS 서버 미검증 | 2026-12-07 |
+| [ADR-030](ADR-030-oracle-provider.md) | Oracle Provider: 서비스 이름 URL, 해석하는 TLS 옵션 sslMode, 드라이버 파일을 막는 고정 속성, 따옴표 없는 사용자 이름, 읽기 전용은 P1-12 의 트랜잭션 | 제안 (Q1–Q4 는 사람의 결정 2026-12-07) | 구현됨 (P1-10 (a2b6c39 (2026-12-07))) — 로컬 macOS arm64 와 로컬 이미지 gvenzl/oracle-free:23-slim. CI 는 P1-10a 코드의 실행 47817723214(Linux, 통합 86 건 통과). 실제 TCPS 서버 미검증. 결정 6 의 쓰기 거부는 P1-12b (커밋 전, ADR-032) | 2026-12-07 |
 | [ADR-031](ADR-031-mssql-provider.md) | SQL Server Provider: 상수 URL 과 고정 속성, 해석하는 TLS 옵션 sslMode(기본 verify-full), SqlPassword 고정, 역슬래시 사용자 이름 거부, 통합 시험 없음 | 제안 ((a)–(e) 는 사람의 결정 2026-12-07, Q-A1·Q-A2 는 2026-12-08, TLS 순서의 변경은 P1-12 의 Q3 2026-12-08) | 구현됨 (P1-11 (720bb64 (2026-12-08))) — 로컬 macOS arm64 의 단위 시험(닫힌 루프백 포트, 가짜 TDS 서버). CI 는 P1-11 코드의 실행 47959311733(Linux, 단위 2310 건 통과). 실제 SQL Server 미검증. TLS 순서 trust < disable 은 P1-12a (c1d7884 (2026-12-08)) | 2026-12-08 |
+| [ADR-032](ADR-032-read-only-query-path.md) | 읽기 전용 조회 경로: 콜백 포트, 조회마다 읽기 전용 트랜잭션과 늘 롤백, 실패한 조회 연결의 내보내기, JDK 형식의 값, 잘림 한도 | 제안 (B1–B6 은 사람의 결정 2026-12-09) | 구현됨 (P1-12b (커밋 전)) — MariaDB·PostgreSQL·Oracle 의 내부 경로(HTTP 없음), 로컬 macOS arm64 와 로컬 이미지 세 개. SQL Server 는 P1-12c 까지 거부 | 2026-12-09 |
 
-제안 상태인 ADR-015, ADR-018, ADR-020, ADR-022, ADR-023, ADR-024, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031 은 사용자가 받아들이면 승인됨으로 바꾼다. ADR-009, ADR-011, ADR-017 은 2026-11-23 에 ADR-026 이 대체했다.
+제안 상태인 ADR-015, ADR-018, ADR-020, ADR-022, ADR-023, ADR-024, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031, ADR-032 는 사용자가 받아들이면 승인됨으로 바꾼다. ADR-009, ADR-011, ADR-017 은 2026-11-23 에 ADR-026 이 대체했다.
 
 ## 템플릿
 

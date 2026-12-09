@@ -20,11 +20,13 @@ import java.util.function.Consumer;
  *
  * <p>호출은 모두 {@link #calls()} 와 함께 쓰는 사건 기록({@code events})에 남는다. {@link #failNext} 로 다음 호출 하나를 정한
  * 분류로 실패시킨다. 실패한 쓰기는 아무것도 바꾸지 않는다.
+ *
+ * <p>조회 유스케이스 시험(application.query, P1-12b)도 쓰므로 그 시험이 부르는 것만 public 이다.
  */
-final class InMemoryConnectionRepository implements ConnectionRepository {
+public final class InMemoryConnectionRepository implements ConnectionRepository {
 
   /** 실패시킬 수 있는 메서드. */
-  enum Method {
+  public enum Method {
     INSERT,
     FIND,
     FIND_ALL,
@@ -38,7 +40,7 @@ final class InMemoryConnectionRepository implements ConnectionRepository {
   private final Consumer<String> events;
   private Instant now = Instant.parse("2026-11-28T00:00:00Z");
 
-  InMemoryConnectionRepository(Consumer<String> events) {
+  public InMemoryConnectionRepository(Consumer<String> events) {
     this.events = Objects.requireNonNull(events, "events");
   }
 
@@ -111,7 +113,7 @@ final class InMemoryConnectionRepository implements ConnectionRepository {
   }
 
   /** 저장소 밖에서 한 행의 값만 바꾼다. 버전과 시각은 그대로다. */
-  void replaceValues(ConnectionId id, StoredConnectionRow.Values values) {
+  public void replaceValues(ConnectionId id, StoredConnectionRow.Values values) {
     StoredConnectionRow current = Objects.requireNonNull(rows.get(id), "row");
     putRaw(
         new StoredConnectionRow(
@@ -119,7 +121,7 @@ final class InMemoryConnectionRepository implements ConnectionRepository {
   }
 
   /** 지금 저장된 행 (호출 기록에 남지 않는다). */
-  Optional<StoredConnectionRow> row(ConnectionId id) {
+  public Optional<StoredConnectionRow> row(ConnectionId id) {
     return Optional.ofNullable(rows.get(id));
   }
 
@@ -133,7 +135,7 @@ final class InMemoryConnectionRepository implements ConnectionRepository {
   }
 
   /** 지금까지의 호출 (실패한 호출 포함). */
-  List<Method> calls() {
+  public List<Method> calls() {
     return List.copyOf(calls);
   }
 

@@ -1,0 +1,367 @@
+package com.queryhub.adapter.dbprovider;
+
+import com.queryhub.application.query.QueryExecutor;
+import com.queryhub.application.query.RowConsumer;
+import com.queryhub.domain.connection.ConnectionId;
+import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.query.QueryFailedException;
+import com.queryhub.domain.query.QueryFailureKind;
+import com.queryhub.domain.query.QueryResultSummary;
+import com.queryhub.domain.query.QueryValue;
+import com.queryhub.domain.query.ReadOnlyQuery;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.Collection;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 읽기 전용 조회 실행기 (P1-12b F4, F5, F8, F9; {@link QueryExecutor} 의 구현). {@link HikariConnectionPools} 의
+ * 풀에서 연결을 빌린다: 그 연결과 그 연결이 돌려준 JDBC 객체는 {@link SanitizingJdbcProxy} 로 감싸여 있어서 여기에 오는 드라이버 실패는 모두
+ * 정리된 예외다.
+ *
+ * <p>실행 틀 ({@link ReadOnlyMode#READ_ONLY_TRANSACTION}, ADR-004 결정 2, BACKLOG P110-1), 이 순서로:
+ *
+ * <ol>
+ *   <li>풀에서 빌리기.
+ *   <li>{@code setAutoCommit(false)}, {@code rollback()} (앞에 남은 트랜잭션이 없게), Provider 의 세션 되돌리기
+ *       문장({@link JdbcProviderSpi#sessionResetStatements()}, MariaDB 는 {@code SET SESSION
+ *       TRANSACTION READ ONLY}, 사람의 결정 B4), {@code SET TRANSACTION READ ONLY}.
+ *   <li>{@code prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)}, {@code
+ *       setQueryTimeout(제한 시간 초)}, {@code setMaxRows(최대 행 수 + 1)}, {@code setFetchSize(fetchSize)},
+ *       {@code execute()}. 결과 집합이 없으면 NOT_A_QUERY.
+ *   <li>여러 결과 확인 (P1-12b F14, 사람의 결정 B5 「사후 감지+기록 (권장)」, Provider 의 {@link
+ *       JdbcProviderSpi#moreResultsCheck()}): 기본({@link MoreResultsCheck#BEFORE_ROWS}, PostgreSQL,
+ *       Oracle)은 소비자에게 열이나 행을 주기 전에 첫 결과 집합을 연 채로({@link Statement#KEEP_CURRENT_RESULT}) {@code
+ *       getMoreResults} 와 {@code getUpdateCount} 로 다음 결과를 본다. pgjdbc 42.7.14 는 {@code execute()} 가
+ *       돌아올 때 모든 문장의 결과를 이미 받아 두었고 이 확인은 다음 결과로 넘어갈 뿐이다. MariaDB({@link
+ *       MoreResultsCheck#AFTER_ROWS})는 행을 다 준 뒤 {@link Statement#CLOSE_CURRENT_RESULT} 로 본다:
+ *       Connector/J 3.5.11 은 행 전의 확인에서 스트리밍 중인 첫 결과의 남은 행을 드라이버 안에 다 읽어 두기 때문이다 ({@code
+ *       Result.fetchRemaining}, javap, ADR-005). MariaDB 는 한 호출에 여러 문장을 보내지
+ *       않으므로(allowMultiQueries=false) 남는 경우는 결과 집합을 돌려주는 CALL 이다. 결과 집합이나 갱신 수가 더 있으면
+ *       MULTIPLE_STATEMENTS 이고 요약을 돌려주지 않는다. 실행 전에 SQL 을 검사하지 않는다 (Phase 2 의 SQL 검사기). 뒤의 문장들은 이미
+ *       실행되었으므로 그 안의 COMMIT 이 확정한 쓰기는 남는다 (남는 위험, 통합 시험이 DB 마다 고정한다).
+ *   <li>행을 하나씩 읽어 소비자에게 준다 (목록에 모으지 않는다, ADR-005). 행마다 읽기 전에 전체 기한(조회의 제한 시간, 실행을 시작한 때부터)을 보고 지났으면
+ *       TIMEOUT. 최대 행 수 다음 행이 있으면 주지 않고 잘렸다고 표시한다 (오류가 아니다, 사람의 결정 B2 「1천/10만 행, 넘으면 잘림 (권장)」).
+ *       소비자가 STOP 을 돌려주면 거기서 멈춘다.
+ *   <li>끝 (모든 DB 에 한 규칙, Queen 의 정함 C2-R1, 사람의 결정 B5 「사후 감지+기록 (권장)」 의 목표 「세션 변경이 남는 일을 막는다」를 이룬다):
+ *       성공한 조회(요약을 돌려준다)만 {@code rollback()} 다음 {@code close()} 로 연결을 풀에 돌려준다 (소비자의 멈춤과 잘림도 성공이다).
+ *       빌린 연결에서 틀이 시작된 뒤의 실패는 모두 {@code rollback()} 다음 연결을 풀에서 내보낸다 ({@link Borrowed#evict()}): 세션
+ *       되돌리기와 {@code SET TRANSACTION READ ONLY} 의 실패, {@code execute()} 의 실패, 조회가 아닌
+ *       문장(NOT_A_QUERY, F13, 사람의 결정 B4 「둘 다 적용 (권장)」), 여러 결과(MULTIPLE_STATEMENTS, F14), 여러 결과 확인의
+ *       실패, 값 읽기의 실패, 기한의 TIMEOUT, 소비자의 예외, 성공한 조회의 마지막 rollback 의 실패. 그 문장이 실패 전에 바꾼 세션 설정(SET
+ *       SESSION, USE, ALTER SESSION, SET search_path, PL/SQL 블록이나 CALL 안의 바꿈 등)이 다음 조회로 넘어가지 않는다.
+ *       내보내지 못하면(풀이 이미 닫혔다) 보통처럼 닫는다. 빌리기의 실패는 내보낼 연결이 없다. {@code commit()} 은 부르지 않는다. 성공한 조회의 마지막
+ *       rollback 이 실패하면 조회 실패다 (분류는 아래). 실패 뒤의 rollback, 내보내기, close 의 실패는 버린다 (먼저 난 실패를 던진다).
+ *       내보내기는 실행기의 줄을 따로 남기지 않는다.
+ * </ol>
+ *
+ * <p>MariaDB 와 PostgreSQL 은 풀의 세션 읽기 전용(readOnly, readOnlyPropagatesToServer, ADR-027 결정 8)이 한 겹 더
+ * 있다. PostgreSQL 은 자동 커밋을 끈 앞으로만 읽는 결과라서 fetchSize 만큼씩 가져온다. 드라이버 안에서 멈춘 fetch 는 풀의 읽기 제한({@link
+ * QueryTimeouts#POOL_READ_TIMEOUT} 330 초)만 끊는다 (남는 위험).
+ *
+ * <p>실패는 {@link QueryFailedException} 이다 (분류, SQLState, 오류 코드만, 원인 없음, {@link
+ * QueryFailureClassifier}). Provider 의 {@link JdbcProviderSpi#readOnlyMode()} 가 {@link
+ * ReadOnlyMode#NOT_AVAILABLE} 이거나 Provider 가 없으면 연결을 빌리지 않고 UNSUPPORTED_DATABASE_TYPE 이다. 소비자의 예외는
+ * 되돌리고 내보낸 뒤 그대로 던진다.
+ *
+ * <p>로그 (사람의 결정 B3 「조회당 INFO 한 줄 (권장)」, BACKLOG P112A-3): 실패한 조회마다 INFO 한 줄 (DB 종류, 분류, SQLState,
+ * 오류 코드, 걸린 시간). SQL, 값, 드라이버 메시지는 어떤 수준에도 남기지 않는다. Statement 계열과 ResultSet 의 호출 실패 줄은 {@link
+ * DriverConnectDataSource} 가 DEBUG 로, Connection 과 풀의 실패 줄은 WARN 으로 남긴다.
+ *
+ * <p>Spring 빈으로 만드는 것은 app 이다. 여러 스레드에서 함께 써도 된다 (조회마다 연결과 읽는 쪽을 따로 쓴다).
+ */
+public final class JdbcQueryExecutor implements QueryExecutor {
+
+  private static final Logger LOG = LoggerFactory.getLogger(JdbcQueryExecutor.class);
+
+  /** 조회마다 실행하는 읽기 전용 트랜잭션 문장 (MariaDB, PostgreSQL, Oracle 모두 이 글이다). */
+  static final String SET_TRANSACTION_READ_ONLY = "SET TRANSACTION READ ONLY";
+
+  static final String QUERY_FAILURE = "업무 DB 조회 실패";
+
+  /** 풀에서 연결을 빌린다 (시험이 가짜 연결을 줄 수 있게). */
+  @FunctionalInterface
+  interface Borrower {
+    /**
+     * @throws SQLException 빌리지 못하면
+     * @throws IllegalStateException 열린 풀이 없으면
+     */
+    Borrowed borrow(ConnectionId id) throws SQLException;
+  }
+
+  /** 빌린 연결과 그 연결을 풀에서 내보내는 방법 (P1-12b F13, 실패한 조회마다 쓴다: C2-R1). */
+  interface Borrowed {
+
+    /** 빌린 연결. */
+    Connection connection();
+
+    /**
+     * 연결을 그 연결을 준 풀에서 내보낸다: 물리 연결은 풀이 닫고 다시 빌려주지 않는다. 내보냈으면 실행기는 이 연결을 닫지 않는다.
+     *
+     * @return 내보냈으면 true, 내보낼 수 없으면(풀이 이미 닫혔다) false
+     */
+    boolean evict();
+  }
+
+  /**
+   * 실행 틀 안에서 조회를 거부하는 표시. 자원을 닫을 때 덧붙는 예외가 도메인 예외에 붙지 않도록 밖에서 {@link QueryFailedException} 으로 바꾼다.
+   */
+  private static final class Refusal extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    private final QueryFailureKind kind;
+
+    private Refusal(QueryFailureKind kind) {
+      super(null, null, false, false);
+      this.kind = kind;
+    }
+  }
+
+  private final Map<DatabaseType, JdbcProviderSpi> providers;
+  private final Borrower borrower;
+  private final LongSupplier nanoTime;
+
+  /**
+   * @throws IllegalArgumentException 같은 DB 종류의 Provider 가 둘 이상이면
+   */
+  public JdbcQueryExecutor(
+      HikariConnectionPools pools, Collection<? extends JdbcProviderSpi> providers) {
+    this(Objects.requireNonNull(pools, "pools")::lease, providers, System::nanoTime);
+  }
+
+  /** 시험용: 빌리는 쪽과 시계를 바꾼다. */
+  JdbcQueryExecutor(
+      Borrower borrower, Collection<? extends JdbcProviderSpi> providers, LongSupplier nanoTime) {
+    Objects.requireNonNull(providers, "providers");
+    EnumMap<DatabaseType, JdbcProviderSpi> byType = new EnumMap<>(DatabaseType.class);
+    for (JdbcProviderSpi provider : providers) {
+      DatabaseType type = Objects.requireNonNull(provider.type(), "provider.type()");
+      if (byType.putIfAbsent(type, provider) != null) {
+        throw new IllegalArgumentException("DB 종류 " + type + " 의 Provider 가 둘 이상이다.");
+      }
+    }
+    this.providers = byType;
+    this.borrower = Objects.requireNonNull(borrower, "borrower");
+    this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
+  }
+
+  @Override
+  public QueryResultSummary execute(
+      ConnectionId id, DatabaseType type, ReadOnlyQuery query, RowConsumer consumer) {
+    Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(type, "type");
+    Objects.requireNonNull(query, "query");
+    Objects.requireNonNull(consumer, "consumer");
+    long start = nanoTime.getAsLong();
+    JdbcProviderSpi spi = providers.get(type);
+    if (spi == null || spi.readOnlyMode() != ReadOnlyMode.READ_ONLY_TRANSACTION) {
+      throw logged(
+          type, QueryFailedException.of(QueryFailureKind.UNSUPPORTED_DATABASE_TYPE), start);
+    }
+    // Provider 의 고정 문장이다. 잘못 만든 Provider(null)는 빌리기 전에 드러난다.
+    List<String> sessionResets = List.copyOf(spi.sessionResetStatements());
+    Borrowed borrowed;
+    try {
+      borrowed = Objects.requireNonNull(borrower.borrow(id), "borrower.borrow()");
+    } catch (SQLException | IllegalStateException failure) {
+      throw logged(type, QueryFailureClassifier.borrowFailure(failure), start);
+    }
+    Connection connection = Objects.requireNonNull(borrowed.connection(), "connection()");
+    // 여기서부터 틀이 시작된다: 실패는 모두 되돌린 다음 내보낸다 (C2-R1). 성공만 풀로 돌려준다.
+    QueryResultSummary summary;
+    try {
+      summary = run(connection, spi, sessionResets, query, consumer, start);
+    } catch (Refusal refusal) {
+      endAfterFailure(borrowed);
+      throw logged(type, QueryFailedException.of(refusal.kind), start);
+    } catch (SQLException failure) {
+      endAfterFailure(borrowed);
+      throw logged(type, QueryFailureClassifier.classify(failure, spi), start);
+    } catch (RuntimeException | Error failure) {
+      // 소비자의 예외 (또는 프로그램 오류): 되돌리고 내보낸 뒤 그대로 던진다.
+      endAfterFailure(borrowed);
+      throw failure;
+    }
+    try {
+      endAfterSuccess(borrowed);
+    } catch (SQLException failure) {
+      throw logged(type, QueryFailureClassifier.classify(failure, spi), start);
+    }
+    return summary;
+  }
+
+  private QueryResultSummary run(
+      Connection connection,
+      JdbcProviderSpi spi,
+      List<String> sessionResets,
+      ReadOnlyQuery query,
+      RowConsumer consumer,
+      long start)
+      throws SQLException {
+    connection.setAutoCommit(false);
+    connection.rollback();
+    try (Statement transaction = connection.createStatement()) {
+      for (String reset : sessionResets) {
+        transaction.execute(reset);
+      }
+      transaction.execute(SET_TRANSACTION_READ_ONLY);
+    }
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            query.sql(), ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
+      statement.setQueryTimeout(query.timeoutSeconds());
+      statement.setMaxRows(query.maxRows() + 1);
+      statement.setFetchSize(query.fetchSize());
+      if (!statement.execute()) {
+        throw new Refusal(QueryFailureKind.NOT_A_QUERY);
+      }
+      MoreResultsCheck check = spi.moreResultsCheck();
+      try (ResultSet results = statement.getResultSet()) {
+        if (results == null) {
+          throw new Refusal(QueryFailureKind.NOT_A_QUERY);
+        }
+        if (check != MoreResultsCheck.AFTER_ROWS && hasMoreResults(statement)) {
+          throw new Refusal(QueryFailureKind.MULTIPLE_STATEMENTS);
+        }
+        QueryResultSummary summary = stream(results, spi, query, consumer, start);
+        if (check == MoreResultsCheck.AFTER_ROWS && hasMoreResultsAfterRows(statement)) {
+          throw new Refusal(QueryFailureKind.MULTIPLE_STATEMENTS);
+        }
+        return summary;
+      }
+    }
+  }
+
+  /**
+   * 한 번의 호출이 결과를 더 돌려주었는가 (P1-12b F14, 사람의 결정 B5 「사후 감지+기록 (권장)」). 첫 결과 집합은 닫지 않고({@link
+   * Statement#KEEP_CURRENT_RESULT}) 다음 결과로 넘어간다: 결과 집합이면 {@code getMoreResults} 가 true, 갱신
+   * 수(COMMIT, SET, INSERT 등)이면 {@code getUpdateCount} 가 -1 이 아니다. 소비자에게 열이나 행을 주기 전에 부른다.
+   */
+  private static boolean hasMoreResults(Statement statement) throws SQLException {
+    return statement.getMoreResults(Statement.KEEP_CURRENT_RESULT)
+        || statement.getUpdateCount() != -1;
+  }
+
+  /**
+   * {@link MoreResultsCheck#AFTER_ROWS} 의 확인: 행을 다 준 뒤 첫 결과 집합을 닫고({@link
+   * Statement#CLOSE_CURRENT_RESULT}, 남은 행은 모으지 않고 버린다) 다음 결과가 있는지 본다.
+   */
+  private static boolean hasMoreResultsAfterRows(Statement statement) throws SQLException {
+    return statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT)
+        || statement.getUpdateCount() != -1;
+  }
+
+  private QueryResultSummary stream(
+      ResultSet results, JdbcProviderSpi spi, ReadOnlyQuery query, RowConsumer consumer, long start)
+      throws SQLException {
+    JdbcValueReader reader = new JdbcValueReader(spi);
+    JdbcValueReader.Columns columns = reader.columns(results.getMetaData());
+    consumer.columns(columns.infos());
+    long deadline = start + query.timeout().toNanos();
+    long delivered = 0;
+    boolean truncated = false;
+    while (true) {
+      if (nanoTime.getAsLong() - deadline > 0) {
+        throw new Refusal(QueryFailureKind.TIMEOUT);
+      }
+      if (!results.next()) {
+        break;
+      }
+      if (delivered == query.maxRows()) {
+        truncated = true;
+        break;
+      }
+      List<QueryValue> row = reader.read(results, columns);
+      delivered++;
+      RowConsumer.Next next = Objects.requireNonNull(consumer.row(row), "consumer.row()");
+      if (next == RowConsumer.Next.STOP) {
+        break;
+      }
+    }
+    return new QueryResultSummary(delivered, truncated, elapsed(start));
+  }
+
+  /**
+   * 성공 뒤: 되돌린 다음 닫아 풀에 돌려준다. 닫기의 실패는 버린다 (감싸개가 WARN 줄을 남겼다). 되돌리기가 실패하면 조회 실패다: 그 연결은 돌려주지 않고 내보낸다
+   * (C2-R1, 다시 되돌리지 않는다).
+   */
+  private static void endAfterSuccess(Borrowed borrowed) throws SQLException {
+    Connection connection = borrowed.connection();
+    boolean rolledBack = false;
+    try {
+      connection.rollback();
+      rolledBack = true;
+    } finally {
+      if (rolledBack) {
+        closeQuietly(connection);
+      } else {
+        evictOrClose(borrowed);
+      }
+    }
+  }
+
+  /**
+   * 틀이 시작된 뒤의 실패 (P1-12b F13, F14, 사람의 결정 B4, B5, Queen 의 정함 C2-R1): 되돌린 다음 연결을 풀에서 내보낸다. 그 실패들은
+   * 버린다 (먼저 난 실패가 이긴다. 감싸개가 줄을 남겼다). 실행기의 로그를 따로 남기지 않는다.
+   */
+  private static void endAfterFailure(Borrowed borrowed) {
+    try {
+      borrowed.connection().rollback();
+    } catch (SQLException | RuntimeException ignored) {
+      // 먼저 난 실패를 던진다. 연결은 아래에서 내보내거나 닫는다.
+    }
+    evictOrClose(borrowed);
+  }
+
+  /**
+   * 연결을 풀에서 내보낸다. 내보냈으면 닫지 않는다 (물리 연결은 풀이 닫는다, {@link Borrowed#evict()}). 내보내지 못하면(풀이 이미 닫혔거나 내보내기가
+   * 실패했다) 보통처럼 닫는다. 실패는 버린다.
+   */
+  private static void evictOrClose(Borrowed borrowed) {
+    boolean evicted;
+    try {
+      evicted = borrowed.evict();
+    } catch (RuntimeException failure) {
+      evicted = false;
+    }
+    if (!evicted) {
+      closeQuietly(borrowed.connection());
+    }
+  }
+
+  private static void closeQuietly(Connection connection) {
+    try {
+      connection.close();
+    } catch (SQLException | RuntimeException ignored) {
+      // 되돌리기는 이미 끝났다. 닫기 실패는 풀이 연결을 버리는 것으로 끝난다.
+    }
+  }
+
+  private Duration elapsed(long start) {
+    return Duration.ofNanos(Math.max(0, nanoTime.getAsLong() - start));
+  }
+
+  /** 실패한 조회의 INFO 한 줄 (B3): DB 종류, 분류, SQLState, 오류 코드, 걸린 시간. SQL 과 값과 드라이버 메시지는 없다. */
+  private QueryFailedException logged(DatabaseType type, QueryFailedException failure, long start) {
+    LOG.info(
+        "{}: type={}, kind={}, sqlState={}, vendorCode={}, elapsedMs={}",
+        QUERY_FAILURE,
+        type,
+        failure.kind(),
+        failure.sqlState(),
+        failure.vendorCode(),
+        TimeUnit.NANOSECONDS.toMillis(elapsed(start).toNanos()));
+    return failure;
+  }
+}

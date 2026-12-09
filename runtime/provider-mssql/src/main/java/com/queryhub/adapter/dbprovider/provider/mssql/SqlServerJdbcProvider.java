@@ -1,6 +1,7 @@
 package com.queryhub.adapter.dbprovider.provider.mssql;
 
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.adapter.dbprovider.StandardFailureClassifier;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
@@ -266,6 +267,15 @@ public final class SqlServerJdbcProvider implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1";
+  }
+
+  /**
+   * 조회 경로 (P1-12b): SQL Server 는 늘 되돌리는 트랜잭션(AR-8 Q2)이 들어오는 P1-12c 까지 조회하지 않는다. 조회 유스케이스가 복호화 전에
+   * 거부하고, 실행기도 연결을 빌리지 않고 거부한다.
+   */
+  @Override
+  public ReadOnlyMode readOnlyMode() {
+    return ReadOnlyMode.NOT_AVAILABLE;
   }
 
   /**

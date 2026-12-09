@@ -8,6 +8,7 @@ import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.QueryTimeouts;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -1067,6 +1068,11 @@ class SqlServerJdbcProviderTest {
       public String validationQuery() {
         return provider.validationQuery();
       }
+
+      @Override
+      public ReadOnlyMode readOnlyMode() {
+        return provider.readOnlyMode();
+      }
     };
   }
 
@@ -1080,5 +1086,20 @@ class SqlServerJdbcProviderTest {
     assertThat(capturing.captured).as("드라이버의 connect 가 불렸다").isNotNull();
     assertThat(capturing.captured.properties().getProperty("password")).isEqualTo(PASSWORD);
     return capturing.captured;
+  }
+
+  /** P1-12b T5: SQL Server 는 P1-12c 까지 읽기 전용 실행을 하지 않는다 (조회 경로가 빌리지 않고 거부한다). */
+  @Test
+  void theQueryPathIsNotAvailableUntilP112c() {
+    SqlServerJdbcProvider spi = new SqlServerJdbcProvider();
+    assertThat(spi.readOnlyMode())
+        .isEqualTo(com.queryhub.adapter.dbprovider.ReadOnlyMode.NOT_AVAILABLE);
+    assertThat(spi.sessionResetStatements()).isEmpty();
+    // P1-12b F14: SPI 의 기본 (여러 결과는 행 전에).
+    assertThat(spi.moreResultsCheck())
+        .isEqualTo(com.queryhub.adapter.dbprovider.MoreResultsCheck.BEFORE_ROWS);
+    assertThat(spi.queryTimeoutVendorCodes()).isEmpty();
+    assertThat(spi.readOnlyViolationVendorCodes()).isEmpty();
+    assertThat(spi.valueKind(java.sql.Types.INTEGER, "int", 10, 0)).isEmpty();
   }
 }

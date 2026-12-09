@@ -59,12 +59,14 @@ import java.util.Set;
  * <p>감싸지 않는 것: 스트림(InputStream, Reader 등)과 문자열 같은 값. 스트림을 읽다 난 IOException 은 정리되지 않는다 (Phase 1 의 조회
  * 경로는 LOB 을 스트림으로 읽지 않는다). 드라이버 고유 인터페이스나 클래스는 감싸개로 얻을 수 없다.
  *
- * <p>남는 빈 곳 (리뷰 A-R1, BACKLOG P112A-7, 목표 P1-12b): 실행 시 형식이 {@link #WRAPPED_TYPES} 의 어느 것도 구현하지 않는
- * 값은 그대로 나간다. 예: ojdbc17 의 getObject 가 BFILE 열에서 돌려주는 oracle.sql.BFILE 은 DatumWithConnection 을 상속하고
- * public getJavaSqlConnection()·getPhysicalConnection() 으로 감싸지 않은 드라이버 연결에 닿는다 (javap).
- * Array.getArray() 와 Struct.getAttributes() 가 돌려주는 Java 배열 안의 Blob·Clob·Struct 원소도 감싸지 않은 드라이버 객체다.
- * 그런 값의 메서드를 부르면 드라이버의 예외 글이나 드라이버 연결이 이 감싸개 밖으로 나간다. 지금은 운영 코드가 조회 결과를 읽지 않는다. 조회 경로(P1-12b)는 형식
- * 있는 getter 나 JDK 형식만 쓰는 getObject(i, Class) 를 쓰고 getObject 의 원시 값을 넘기지 않는다.
+ * <p>남는 빈 곳 (리뷰 A-R1, BACKLOG P112A-7, P1-12b 에서 조회 경로가 닿지 않게 했다): 실행 시 형식이 {@link #WRAPPED_TYPES}
+ * 의 어느 것도 구현하지 않는 값은 그대로 나간다. 예: ojdbc17 의 getObject 가 BFILE 열에서 돌려주는 oracle.sql.BFILE 은
+ * DatumWithConnection 을 상속하고 public getJavaSqlConnection()·getPhysicalConnection() 으로 감싸지 않은 드라이버
+ * 연결에 닿는다 (javap). Array.getArray() 와 Struct.getAttributes() 가 돌려주는 Java 배열 안의 Blob·Clob·Struct 원소도
+ * 감싸지 않은 드라이버 객체다. 그런 값의 메서드를 부르면 드라이버의 예외 글이나 드라이버 연결이 이 감싸개 밖으로 나간다. 운영 코드에서 조회 결과를 읽는 곳은 조회 경로의
+ * {@link JdbcValueReader} 하나이고, 형식 있는 getter, JDK 형식만 쓰는 getObject(i, Class), 길이를 정한
+ * Clob.getSubString·Blob.getBytes 만 쓴다: getObject(int), getObject(String) 과 Array, Struct, Ref,
+ * SQLXML 은 부르지 않는다 (그 형식의 열은 값을 읽지 않는 자리 표시다).
  */
 final class SanitizingJdbcProxy implements InvocationHandler {
 

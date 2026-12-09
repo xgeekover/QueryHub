@@ -443,7 +443,18 @@ class ConnectionAdminControllerTest {
     public void open(ConnectionId id, ConnectionSettings settings, ConnectionPassword password) {}
 
     @Override
+    public boolean ensureOpen(
+        ConnectionId id, long version, ConnectionSettings settings, ConnectionPassword password) {
+      return false;
+    }
+
+    @Override
     public void close(ConnectionId id) {}
+
+    @Override
+    public boolean closeIfVersion(ConnectionId id, long version) {
+      return false;
+    }
 
     @Override
     public boolean isOpen(ConnectionId id) {

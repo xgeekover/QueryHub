@@ -15,6 +15,7 @@ import com.microsoft.sqlserver.jdbc.SQLServerDriver;
 import com.microsoft.sqlserver.jdbc.SQLServerException;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.adapter.dbprovider.provider.mssql.FakeTdsServer.Packet;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -626,6 +627,11 @@ class SqlServerWireTest {
     @Override
     public String validationQuery() {
       return delegate.validationQuery();
+    }
+
+    @Override
+    public ReadOnlyMode readOnlyMode() {
+      return delegate.readOnlyMode();
     }
 
     @Override

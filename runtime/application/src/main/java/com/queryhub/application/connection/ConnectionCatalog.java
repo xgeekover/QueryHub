@@ -14,6 +14,8 @@ import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.StoredConnection;
+import com.queryhub.domain.query.QueryFailedException;
+import com.queryhub.domain.query.QueryFailureKind;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -23,6 +25,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -32,17 +36,18 @@ import java.util.regex.Pattern;
  * 유스케이스: 업무 DB 접속 정보를 저장, 조회, 수정, 삭제, 시험한다 (P1-08b F4, F6, F8, F9, F10, F11).
  *
  * <p>비밀번호는 {@link SecretCipher} 로 암호화해 저장한다. 문맥(AAD)은 접속 ID 와 접속 대상 필드에 묶인다 ({@link
- * ConnectionSecretContexts}). 평문은 char[] 경로로만 다루고 쓴 배열은 0 으로 덮는다. 복호화는 {@link #testStored} 와 {@link
- * #update} 의 다시 암호화 갈래에서만 한다.
+ * ConnectionSecretContexts}). 평문은 char[] 경로로만 다루고 쓴 배열은 0 으로 덮는다. 복호화는 세 곳에서만 한다: {@link
+ * #testStored}, {@link #update} 의 다시 암호화 갈래, 조회 경로의 풀 열기({@link #openPoolForQuery}, P1-12b).
  *
  * <p>트랜잭션은 저장소 어댑터가 맡는다 (F8). 이 클래스는 트랜잭션을 열지 않고, 저장소 호출 사이에 암호화와 업무 DB 접속을 한다. 그래서 저장소 쓰기 안에서 암호화,
  * 업무 DB 입출력, 풀 닫기가 일어나지 않는다. 고친 뒤와 지운 뒤에는 쓰기가 성공한 다음에만 그 접속 정보의 풀을 닫는다 (F9). 풀을 닫지 못해도 저장은 그대로이고
  * 로그에는 접속 ID 와 예외 클래스 이름만 남는다.
  *
- * <p>던지는 실패는 {@link ConnectionCatalogException} 하나다. 메시지는 분류마다 고정이고 입력 값, 비밀번호, 암호문, 드라이버 문장을 담지
- * 않으며 원인 예외도 없다. 저장소 실패({@link ConnectionStoreException.Kind})와 암호기 실패({@link
- * SecretCipherException.Reason})는 모두 정해진 분류로 바뀐다. 그 밖에는 호출한 쪽의 프로그램 오류(null 인자, 지운 비밀번호)와 실행 환경의
- * 문제(JDK 에 AES-GCM 이 없다, Provider 를 잘못 만들었다)만 그대로 나간다.
+ * <p>던지는 실패는 {@link ConnectionCatalogException} 하나다 ({@link #openPoolForQuery} 만 조회 거부 두 가지를 {@link
+ * QueryFailedException} 으로 던진다). 메시지는 분류마다 고정이고 입력 값, 비밀번호, 암호문, 드라이버 문장을 담지 않으며 원인 예외도 없다. 저장소
+ * 실패({@link ConnectionStoreException.Kind})와 암호기 실패({@link SecretCipherException.Reason})는 모두 정해진
+ * 분류로 바뀐다. 그 밖에는 호출한 쪽의 프로그램 오류(null 인자, 지운 비밀번호)와 실행 환경의 문제(JDK 에 AES-GCM 이 없다, Provider 를 잘못
+ * 만들었다)만 그대로 나간다.
  *
  * <p>호출한 쪽이 넘긴 {@link ConnectionPassword} 는 호출한 쪽이 소유한다. 카탈로그는 그것을 지우지 않고 사본을 써서 지운다.
  *
@@ -68,7 +73,8 @@ public final class ConnectionCatalog {
    * @param repository 접속 정보 저장소
    * @param cipher 비밀번호 암호기
    * @param providers Provider 등록부 (설정 검사, TLS 모드 순서, 접속 시험)
-   * @param pools 업무 DB 풀. 고치거나 지운 뒤 닫기만 한다 (여는 것은 P1-12b 의 질의 경로다. SQL Server 는 P1-12c)
+   * @param pools 업무 DB 풀. 고치거나 지운 뒤 닫고, 조회 경로를 위해 연다 ({@link #openPoolForQuery}, P1-12b. SQL Server
+   *     는 P1-12c)
    */
   public ConnectionCatalog(
       ConnectionRepository repository,
@@ -250,6 +256,130 @@ public final class ConnectionCatalog {
         password.destroy();
       }
     }
+  }
+
+  /**
+   * 조회 경로(P1-12b F3)를 위해 그 접속 정보의 풀이 지금 행 버전으로 열려 있게 한다. 복호화의 세 번째 자리다.
+   *
+   * <p>순서: 행 읽기(자동 커밋의 문장 하나)와 다시 검사(NOT_FOUND, STORED_CONNECTION_INVALID) → 꺼진 접속 정보 거부
+   * (CONNECTION_DISABLED) → 조회할 수 없는 DB 종류 거부 (UNSUPPORTED_DATABASE_TYPE, SQL Server 는 P1-12c 까지) →
+   * 복호화 → {@link ConnectionPools#ensureOpen}(행 버전) → 지우기 → 행 다시 읽기. 거부는 모두 복호화 전이고 풀을 부르지 않는다. 복호화한
+   * 배열과 카탈로그가 만든 {@link ConnectionPassword} 는 어느 경우에도 지운다 (풀은 새로 열 때 자기 사본을 둔다). 복호화는 풀이 이미 열려 있어도
+   * 조회마다 한다: 키를 잃었거나 손상된 저장 값은 열린 풀이 있어도 조회를 막는다.
+   *
+   * <p>다시 읽기 (리뷰 B-R2): 처음 읽은 뒤 관리자가 접속 정보를 지우거나 끄고({@link #delete}, {@link #update}) 풀을 닫았으면,
+   * ensureOpen 이 지운 행의 비밀번호로 풀을 다시 연다. 그래서 ensureOpen 다음에 행을 다시 읽는다. 행이 없으면 NOT_FOUND, 꺼졌으면
+   * CONNECTION_DISABLED 로 거부하고, 그 전에 처음 읽은 버전으로 열린 풀만 닫는다 ({@link ConnectionPools#closeIfVersion}:
+   * 살아 있는 새 행으로 다른 조회가 연 풀은 닫지 않는다). 빈틈이 없는 까닭: 관리자 쪽은 「쓰기 확정 → 풀 닫기」, 이 쪽은 「ensureOpen → 다시 읽기」
+   * 순서다. 다시 읽기가 지우기나 끄기를 보면 이 쪽이 닫는다. 보지 못하면 그 쓰기는 다시 읽기보다 뒤에 확정되었으므로 관리자의 풀 닫기가 이 ensureOpen 보다 뒤에
+   * 와서 이 풀을 닫는다. 다시 읽기가 저장소 실패(STORE_BUSY, STORE_FAILED)로 끝나면 풀을 닫지 않고 그 실패를 던진다 (살아 있는 행의 조회를 끊지
+   * 않는다).
+   *
+   * <p>버전이 바뀐 살아 있는 행 (리뷰 C2-R3, Queen 의 정함): 다시 읽은 행의 버전이 처음 읽은 버전과 다르면 처음 버전으로 열린 풀을 닫고 ({@link
+   * ConnectionPools#closeIfVersion}) 다시 읽은 행으로 한 번 더 한다 (다시 검사, 다시 복호화, 그 버전으로 ensureOpen, 지우기, 다시
+   * 읽기). 그 다시 읽기에서도 버전이 또 바뀌었으면 그 버전의 풀을 닫고 STORE_BUSY (다시 해 볼 수 있다) 로 거부한다. 그래서 돌려주는 접속 정보(DB 종류와
+   * 설정)는 언제나 ensureOpen 에 준 버전의 행이다: 조회 실행기의 Provider 틀과 풀의 설정이 같은 버전이다.
+   *
+   * @param queryableTypes 조회할 수 있는 DB 종류 (조회 유스케이스가 정한다)
+   * @return 다시 검사한 접속 정보 (DB 종류와 버전). 그 버전은 마지막으로 ensureOpen 에 준 버전이다
+   * @throws ConnectionCatalogException NOT_FOUND (처음 읽기, 또는 다시 읽기에서 그사이 지워졌으면),
+   *     STORED_CONNECTION_INVALID, PASSWORD_KEY_UNKNOWN, PASSWORD_DAMAGED, STORE_BUSY (저장소, 또는 버전이
+   *     두 번 바뀌었으면), STORE_FAILED
+   * @throws QueryFailedException CONNECTION_DISABLED (복호화 전, 풀 호출 없음. 또는 다시 읽기에서 그사이 꺼졌으면),
+   *     UNSUPPORTED_DATABASE_TYPE (복호화 전, 풀 호출 없음. 다시 하는 갈래에서는 처음 버전의 풀을 닫은 뒤)
+   */
+  public StoredConnection openPoolForQuery(ConnectionId id, Set<DatabaseType> queryableTypes) {
+    Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(queryableTypes, "queryableTypes");
+    StoredConnectionRow row = find(id);
+    StoredConnection connection = queryableConnection(row, queryableTypes);
+    ensurePoolAt(id, row, connection.settings());
+    StoredConnectionRow current = rereadAfterEnsureOpen(id, row.version());
+    if (current.version() == row.version()) {
+      return connection;
+    }
+    // C2-R3: 그사이 고친 살아 있는 행. 처음 버전의 풀을 닫고 다시 읽은 행으로 한 번만 더 한다.
+    closePoolAt(id, row.version());
+    StoredConnection retried = queryableConnection(current, queryableTypes);
+    ensurePoolAt(id, current, retried.settings());
+    StoredConnectionRow again = rereadAfterEnsureOpen(id, current.version());
+    if (again.version() != current.version()) {
+      closePoolAt(id, current.version());
+      throw ConnectionCatalogException.of(Kind.STORE_BUSY);
+    }
+    return retried;
+  }
+
+  /**
+   * {@link #openPoolForQuery} 의 검사 (복호화 전, 풀 호출 없음): 다시 검사(STORED_CONNECTION_INVALID), 꺼진 접속 정보
+   * (CONNECTION_DISABLED), 조회할 수 없는 DB 종류 (UNSUPPORTED_DATABASE_TYPE).
+   */
+  private StoredConnection queryableConnection(
+      StoredConnectionRow row, Set<DatabaseType> queryableTypes) {
+    StoredConnection connection = readBack(row);
+    if (!connection.enabled()) {
+      throw QueryFailedException.of(QueryFailureKind.CONNECTION_DISABLED);
+    }
+    if (!queryableTypes.contains(connection.settings().type())) {
+      throw QueryFailedException.of(QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
+    }
+    return connection;
+  }
+
+  /**
+   * {@link #openPoolForQuery} 의 복호화와 ensureOpen (그 행의 버전으로). 복호화한 배열과 카탈로그가 만든 {@link
+   * ConnectionPassword} 는 어느 경우에도 지운다 (풀은 새로 열 때 자기 사본을 둔다).
+   */
+  private void ensurePoolAt(ConnectionId id, StoredConnectionRow row, ConnectionSettings settings) {
+    char[] chars = null;
+    ConnectionPassword password = null;
+    try {
+      try {
+        chars =
+            cipher.decryptChars(
+                row.values().encryptedPassword(), ConnectionSecretContexts.password(id, settings));
+      } catch (SecretCipherException failure) {
+        throw cipherFailure(failure.reason());
+      }
+      try {
+        password = ConnectionPassword.of(chars);
+      } catch (IllegalArgumentException notAPassword) {
+        throw ConnectionCatalogException.of(Kind.PASSWORD_DAMAGED);
+      }
+      try {
+        pools.ensureOpen(id, row.version(), settings, password);
+      } catch (InvalidConnectionSettingsException refused) {
+        // 다시 검사를 통과한 행이라 일어나지 않아야 한다. 일어나면 저장된 행의 문제로 본다 (필드나 옵션 이름만).
+        throw ConnectionCatalogException.storedConnectionInvalid(
+            refused.rejectedOption() != null ? "options" : refused.field());
+      }
+    } finally {
+      if (chars != null) {
+        Arrays.fill(chars, '\0');
+      }
+      if (password != null) {
+        password.destroy();
+      }
+    }
+  }
+
+  /**
+   * {@link #openPoolForQuery} 의 다시 읽기 (리뷰 B-R2): 행이 그사이 지워졌거나 꺼졌으면 version 의 풀만 닫고 거부한다. 저장소 실패는 풀을
+   * 닫지 않고 그대로 던진다.
+   *
+   * @return 다시 읽은 행 (켜져 있다. 버전은 다를 수 있다)
+   */
+  private StoredConnectionRow rereadAfterEnsureOpen(ConnectionId id, long version) {
+    Optional<StoredConnectionRow> current = inStore(() -> repository.find(id));
+    if (current.isEmpty()) {
+      closePoolAt(id, version);
+      throw ConnectionCatalogException.of(Kind.NOT_FOUND);
+    }
+    if (!current.get().values().enabled()) {
+      closePoolAt(id, version);
+      throw QueryFailedException.of(QueryFailureKind.CONNECTION_DISABLED);
+    }
+    return current.get();
   }
 
   /**
@@ -469,6 +599,20 @@ public final class ConnectionCatalog {
       LOG.log(
           Level.WARNING,
           "업무 DB 풀을 닫지 못했다. 저장은 그대로다: id="
+              + id.value()
+              + ", exception="
+              + failure.getClass().getName());
+    }
+  }
+
+  /** 조회 경로의 다시 읽기가 거부할 때: 그 버전으로 열린 풀만 닫는다. 닫지 못해도 거부는 그대로이고, 로그에는 접속 ID 와 예외 클래스 이름만 남긴다. */
+  private void closePoolAt(ConnectionId id, long version) {
+    try {
+      pools.closeIfVersion(id, version);
+    } catch (RuntimeException failure) {
+      LOG.log(
+          Level.WARNING,
+          "지워지거나 꺼진 접속 정보의 업무 DB 풀을 닫지 못했다: id="
               + id.value()
               + ", exception="
               + failure.getClass().getName());

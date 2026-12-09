@@ -12,6 +12,11 @@ import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.query.QueryFailedException;
+import com.queryhub.domain.query.QueryValue;
+import com.queryhub.domain.query.ReadOnlyQuery;
+import com.queryhub.domain.query.ValueKind;
+import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -21,10 +26,16 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -118,17 +129,354 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
 
   @Override
   List<String> readerSetupSql(String readerPassword) {
-    return List.of(
+    List<String> sql = new ArrayList<>();
+    sql.add(
         "CREATE PROFILE "
             + PROFILE
-            + " LIMIT FAILED_LOGIN_ATTEMPTS UNLIMITED PASSWORD_LOCK_TIME UNLIMITED",
-        "CREATE USER " + READER + " IDENTIFIED BY \"" + readerPassword + "\" PROFILE " + PROFILE,
-        "GRANT CREATE SESSION TO " + READER,
-        "CREATE TABLE " + TABLE + " (id NUMBER(10))",
-        "CREATE PUBLIC SYNONYM " + TABLE + " FOR " + ADMIN + "." + TABLE,
-        "GRANT SELECT, INSERT ON " + TABLE + " TO " + READER,
-        "CREATE USER " + LOCKED + " IDENTIFIED BY \"" + LOCKED_PASSWORD + "\" ACCOUNT LOCK",
-        "GRANT CREATE SESSION TO " + LOCKED);
+            + " LIMIT FAILED_LOGIN_ATTEMPTS UNLIMITED PASSWORD_LOCK_TIME UNLIMITED");
+    sql.add(
+        "CREATE USER " + READER + " IDENTIFIED BY \"" + readerPassword + "\" PROFILE " + PROFILE);
+    sql.add("GRANT CREATE SESSION TO " + READER);
+    sql.add("CREATE TABLE " + TABLE + " (id NUMBER(10))");
+    sql.add("CREATE PUBLIC SYNONYM " + TABLE + " FOR " + ADMIN + "." + TABLE);
+    sql.add("GRANT SELECT, INSERT, UPDATE, DELETE ON " + TABLE + " TO " + READER);
+    // P1-12b AC9: JSON 열은 ASSM 표 공간(USERS)이 필요하다 (SYSTEM 표 공간은 아니다).
+    sql.addAll(typesTableSql(TYPES_TABLE, "NUMBER(10)", " TABLESPACE USERS", typeCases()));
+    sql.add("CREATE PUBLIC SYNONYM " + TYPES_TABLE + " FOR " + ADMIN + "." + TYPES_TABLE);
+    sql.add("GRANT SELECT ON " + TYPES_TABLE + " TO " + READER);
+    // AC14: 자기 스키마에 표를 만들 권한.
+    sql.add("GRANT CREATE TABLE TO " + READER);
+    sql.add("CREATE USER " + LOCKED + " IDENTIFIED BY \"" + LOCKED_PASSWORD + "\" ACCOUNT LOCK");
+    sql.add("GRANT CREATE SESSION TO " + LOCKED);
+    return sql;
+  }
+
+  /** TIMESTAMP WITH LOCAL TIME ZONE 의 값: 세션 시간대(ojdbc 는 JVM 기본 시간대로 연다)의 시각. */
+  private static final LocalDateTime LOCAL_TIME_ZONE_VALUE =
+      LocalDateTime.ofInstant(Instant.parse("2026-12-09T10:11:12.123456Z"), ZoneId.systemDefault());
+
+  /**
+   * P1-12b AC9: ojdbc17 23.26.3.0.0 이 gvenzl/oracle-free:23-slim 에서 알린 형식 (관찰, DATABASE_SUPPORT 의
+   * 표). NUMBER, INTEGER, FLOAT(p) 는 모두 NUMERIC "NUMBER" (FLOAT(p) 는 소수 자리 수 -127), DATE 는 TIMESTAMP
+   * "DATE", INTERVAL 두 가지는 -103 "INTERVALYM" 과 -104 "INTERVALDS", UROWID 는 ROWID "ROWID" 로 알린다.
+   * TIMESTAMP WITH LOCAL TIME ZONE 은 세션 시간대(JVM 기본 시간대)의 시각이다.
+   */
+  @Override
+  List<TypeCase> typeCases() {
+    return List.of(
+        new TypeCase(
+            "c_number",
+            "NUMBER(10,2)",
+            "12345678.91",
+            Types.NUMERIC,
+            "NUMBER",
+            ValueKind.DECIMAL,
+            new QueryValue.Decimal(new BigDecimal("12345678.91"))),
+        new TypeCase(
+            "c_number_plain",
+            "NUMBER",
+            "42",
+            Types.NUMERIC,
+            "NUMBER",
+            ValueKind.DECIMAL,
+            new QueryValue.Decimal(new BigDecimal("42"))),
+        new TypeCase(
+            "c_integer",
+            "INTEGER",
+            "7",
+            Types.NUMERIC,
+            "NUMBER",
+            ValueKind.DECIMAL,
+            new QueryValue.Decimal(new BigDecimal("7"))),
+        new TypeCase(
+            "c_float",
+            "FLOAT(10)",
+            "1.5",
+            Types.NUMERIC,
+            "NUMBER",
+            ValueKind.DECIMAL,
+            new QueryValue.Decimal(new BigDecimal("1.5"))),
+        new TypeCase(
+            "c_bfloat",
+            "BINARY_FLOAT",
+            "1.5",
+            100,
+            "BINARY_FLOAT",
+            ValueKind.DOUBLE,
+            new QueryValue.Double(1.5)),
+        new TypeCase(
+            "c_bdouble",
+            "BINARY_DOUBLE",
+            "2.25",
+            101,
+            "BINARY_DOUBLE",
+            ValueKind.DOUBLE,
+            new QueryValue.Double(2.25)),
+        new TypeCase(
+            "c_bool",
+            "BOOLEAN",
+            "TRUE",
+            Types.BOOLEAN,
+            "BOOLEAN",
+            ValueKind.BOOL,
+            new QueryValue.Bool(true)),
+        new TypeCase(
+            "c_char",
+            "CHAR(3)",
+            "'abc'",
+            Types.CHAR,
+            "CHAR",
+            ValueKind.TEXT,
+            new QueryValue.Text("abc", false)),
+        new TypeCase(
+            "c_varchar",
+            "VARCHAR2(20)",
+            "'가나다'",
+            Types.VARCHAR,
+            "VARCHAR2",
+            ValueKind.TEXT,
+            new QueryValue.Text("가나다", false)),
+        new TypeCase(
+            "c_nchar",
+            "NCHAR(3)",
+            "N'abc'",
+            Types.NCHAR,
+            "NCHAR",
+            ValueKind.TEXT,
+            new QueryValue.Text("abc", false)),
+        new TypeCase(
+            "c_nvarchar",
+            "NVARCHAR2(20)",
+            "N'가나다'",
+            Types.NVARCHAR,
+            "NVARCHAR2",
+            ValueKind.TEXT,
+            new QueryValue.Text("가나다", false)),
+        new TypeCase(
+            "c_clob",
+            "CLOB",
+            "'clob 가나다'",
+            Types.CLOB,
+            "CLOB",
+            ValueKind.TEXT,
+            new QueryValue.Text("clob 가나다", false)),
+        new TypeCase(
+            "c_nclob",
+            "NCLOB",
+            "N'nclob 가나다'",
+            Types.NCLOB,
+            "NCLOB",
+            ValueKind.TEXT,
+            new QueryValue.Text("nclob 가나다", false)),
+        new TypeCase(
+            "c_raw",
+            "RAW(10)",
+            "HEXTORAW('0A0B0C')",
+            Types.VARBINARY,
+            "RAW",
+            ValueKind.BINARY,
+            new QueryValue.Binary(new byte[] {10, 11, 12}, false)),
+        new TypeCase(
+            "c_blob",
+            "BLOB",
+            "HEXTORAW('DEADBEEF')",
+            Types.BLOB,
+            "BLOB",
+            ValueKind.BINARY,
+            new QueryValue.Binary(
+                new byte[] {(byte) 0xDE, (byte) 0xAD, (byte) 0xBE, (byte) 0xEF}, false)),
+        new TypeCase(
+            "c_date",
+            "DATE",
+            "TO_DATE('2026-12-09 10:11:12', 'YYYY-MM-DD HH24:MI:SS')",
+            Types.TIMESTAMP,
+            "DATE",
+            ValueKind.TIMESTAMP,
+            new QueryValue.Timestamp(LocalDateTime.of(2026, 12, 9, 10, 11, 12))),
+        new TypeCase(
+            "c_timestamp",
+            "TIMESTAMP",
+            "TIMESTAMP '2026-12-09 10:11:12.123456'",
+            Types.TIMESTAMP,
+            "TIMESTAMP",
+            ValueKind.TIMESTAMP,
+            new QueryValue.Timestamp(LocalDateTime.of(2026, 12, 9, 10, 11, 12, 123_456_000))),
+        new TypeCase(
+            "c_tstz",
+            "TIMESTAMP WITH TIME ZONE",
+            "TIMESTAMP '2026-12-09 10:11:12.123456 +09:00'",
+            -101,
+            "TIMESTAMP WITH TIME ZONE",
+            ValueKind.TIMESTAMP_TZ,
+            new QueryValue.TimestampTz(OffsetDateTime.parse("2026-12-09T10:11:12.123456+09:00"))),
+        new TypeCase(
+            "c_tsltz",
+            "TIMESTAMP WITH LOCAL TIME ZONE",
+            "TIMESTAMP '2026-12-09 10:11:12.123456 +00:00'",
+            -102,
+            "TIMESTAMP WITH LOCAL TIME ZONE",
+            ValueKind.TIMESTAMP,
+            new QueryValue.Timestamp(LOCAL_TIME_ZONE_VALUE)),
+        new TypeCase(
+            "c_iym",
+            "INTERVAL YEAR TO MONTH",
+            "INTERVAL '1-2' YEAR TO MONTH",
+            -103,
+            "INTERVALYM",
+            ValueKind.TEXT,
+            new QueryValue.Text("1-2", false)),
+        new TypeCase(
+            "c_ids",
+            "INTERVAL DAY TO SECOND",
+            "INTERVAL '3 04:05:06.7' DAY TO SECOND",
+            -104,
+            "INTERVALDS",
+            ValueKind.TEXT,
+            new QueryValue.Text("3 4:5:6.7", false)),
+        new TypeCase(
+            "c_rowid",
+            "ROWID",
+            "CHARTOROWID('AAAR3sAAEAAAACXAAA')",
+            Types.ROWID,
+            "ROWID",
+            ValueKind.TEXT,
+            new QueryValue.Text("AAAR3sAAEAAAACXAAA", false)),
+        new TypeCase(
+            "c_urowid",
+            "UROWID",
+            "CHARTOROWID('AAAR3sAAEAAAACXAAB')",
+            Types.ROWID,
+            "ROWID",
+            ValueKind.TEXT,
+            new QueryValue.Text("AAAR3sAAEAAAACXAAB", false)),
+        new TypeCase(
+            "c_json",
+            "JSON",
+            "'{\"k\":1}'",
+            2016,
+            "JSON",
+            ValueKind.UNSUPPORTED,
+            new QueryValue.Unsupported("JSON")),
+        new TypeCase(
+            "c_bfile",
+            "BFILE",
+            "BFILENAME('QH_NO_DIR', 'qh.txt')",
+            -13,
+            "BFILE",
+            ValueKind.UNSUPPORTED,
+            new QueryValue.Unsupported("BFILE")));
+  }
+
+  /** AC10: MERGE 도 거부된다. */
+  @Override
+  List<String> writeStatements() {
+    List<String> writes = new ArrayList<>(super.writeStatements());
+    writes.add(
+        "MERGE INTO "
+            + TABLE
+            + " t USING (SELECT 9 AS id FROM DUAL) s ON (t.id = s.id)"
+            + " WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)");
+    return writes;
+  }
+
+  @Override
+  Codes readOnlyViolationCodes() {
+    return new Codes("72000", 1456);
+  }
+
+  /** 세션 읽기 전용이 없다 (풀의 readOnly 는 드라이버 안의 표시다, Q3 A). */
+  @Override
+  Optional<String> sessionReadWriteSql() {
+    return Optional.empty();
+  }
+
+  /**
+   * AC12: CPU 를 쓰는 SELECT (최대 3 억 행을 센다). ojdbc 의 제한 시간 취소가 이 문장을 ORA-01013 으로 끊는다. 서버가 잠자는
+   * DBMS_SESSION.SLEEP 은 그 취소로 끊기지 않는다 ({@link #aPlsqlSleepOutcomeUnderTheQueryTimeoutIsObserved}).
+   */
+  @Override
+  String queryTimeoutSql() {
+    return CPU_BOUND_SELECT;
+  }
+
+  /** AC12: 1 초 안에 끝나지 않는 CPU 를 쓰는 SELECT (읽기 사용자에게 보이는 all_objects 의 곱, 최대 3 억 행). */
+  static final String CPU_BOUND_SELECT =
+      "SELECT COUNT(*) FROM (SELECT 1 FROM all_objects a, all_objects b WHERE ROWNUM <= 300000000)";
+
+  @Override
+  Codes queryTimeoutCodes() {
+    return new Codes("72000", 1013);
+  }
+
+  @Override
+  String rowSourceSql(int rows) {
+    return "SELECT LEVEL AS n FROM DUAL CONNECT BY LEVEL <= " + rows;
+  }
+
+  @Override
+  String createTableSql() {
+    return "CREATE TABLE " + DDL_TABLE + " (id NUMBER(10))";
+  }
+
+  @Override
+  String ddlTableCountSql() {
+    return "SELECT COUNT(*) FROM all_tables WHERE owner = '"
+        + READER.toUpperCase()
+        + "' AND table_name = '"
+        + DDL_TABLE.toUpperCase()
+        + "'";
+  }
+
+  @Override
+  String dropDdlTableSql() {
+    return "DROP TABLE " + READER + "." + DDL_TABLE;
+  }
+
+  /** AC19: 이름을 찾는 기본 스키마를 바꾼다 (권한이 필요 없다). */
+  @Override
+  String sessionChangeSql() {
+    return "ALTER SESSION SET CURRENT_SCHEMA = " + ADMIN;
+  }
+
+  /** 물리 연결의 식별 값: SID 와 AUDSID(SESSIONID). SID 는 다시 쓰일 수 있어서 둘을 묶는다. */
+  @Override
+  String sessionProbeSql() {
+    return "SELECT SYS_CONTEXT('USERENV', 'SID') || ',' || SYS_CONTEXT('USERENV', 'SESSIONID'),"
+        + " SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL";
+  }
+
+  @Override
+  String sessionValueBefore() {
+    return READER.toUpperCase();
+  }
+
+  @Override
+  String sessionValueChanged() {
+    return ADMIN.toUpperCase();
+  }
+
+  /**
+   * AC20 (리뷰 B-R1): PL/SQL 블록 안의 COMMIT 이 조회의 읽기 전용 트랜잭션(Oracle 의 유일한 쓰기 거부)을 끝내고, 뒤의 INSERT 는 새
+   * 읽기·쓰기 트랜잭션에서 실행되어 확정된다.
+   */
+  @Override
+  String multiStatementWriteSql() {
+    return "BEGIN COMMIT; INSERT INTO "
+        + TABLE
+        + " VALUES ("
+        + MULTI_STATEMENT_ID
+        + "); COMMIT; END;";
+  }
+
+  /** AC20 (관찰): 블록은 결과 집합이 없으므로 NOT_A_QUERY 이고 연결은 풀에서 나가지만 쓰기는 이미 확정되었다 (남는 위험). */
+  @Override
+  MultiStatementOutcome expectedMultiStatementOutcome() {
+    return new MultiStatementOutcome("NOT_A_QUERY null/0", true, true);
+  }
+
+  @Override
+  List<DdlOutcome> expectedCreateTableOutcomes() {
+    return List.of(new DdlOutcome(DDL_IN_POOL_SESSION, "NOT_A_QUERY null/0", true));
   }
 
   @Override
@@ -490,6 +838,71 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
       assertThat(logs).doesNotContain(secret);
       assertThat(rejected.toString() + rejected.message() + accepted).doesNotContain(secret);
     }
+  }
+
+  /**
+   * P1-12b AC12 (관찰): 조회 경로의 제한 시간 1 초로 {@code BEGIN DBMS_SESSION.SLEEP(5); END;} 를 실행하면, 이 시험
+   * 환경(Docker Desktop, 로컬 이미지)에서는 ojdbc 의 제한 시간 취소가 잠을 끊지 않는다. 블록은 5 초를 다 자고 결과 집합이 없으므로
+   * NOT_A_QUERY 다 (실행기의 기한은 행 사이에서만 본다). 같은 풀의 연결은 그 뒤에도 쓸 수 있다. 같은 취소가 CPU 를 쓰는 SELECT 는 1.2–1.9
+   * 초에 ORA-01013 으로 끊는다 (상속한 queryPathTimesOutAServerSleepAndThePoolStaysUsable, DATABASE_SUPPORT).
+   * 취소가 잠자는 서버에 닿는 환경이면 TIMEOUT (72000/1013)이 1 초 + 5 초 안에 온다: 시험은 두 결과 중 하나만 받고 어느 쪽인지 출력한다 (리뷰
+   * B-R4: 이름은 관찰한 결과를 고정한다는 뜻이다).
+   */
+  @Test
+  void aPlsqlSleepOutcomeUnderTheQueryTimeoutIsObserved(@TempDir Path storeDir) throws Exception {
+    String sleep = serverSleepSql(5);
+    QueryFailedException failure;
+    Duration elapsed;
+    int afterRows;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      long start = System.nanoTime();
+      failure = runtime.failure(ReadOnlyQuery.of(sleep).withTimeout(QUERY_TIMEOUT));
+      elapsed = Duration.ofNanos(System.nanoTime() - start);
+      afterRows = runtime.run(spi().validationQuery()).rows.size();
+    }
+    System.out.printf(
+        "[P1-12b] ORACLE %s with timeout %d s: %s after %d ms%n",
+        sleep, QUERY_TIMEOUT.toSeconds(), describe(failure), elapsed.toMillis());
+    assertThat(afterRows).as("같은 풀의 다음 조회").isEqualTo(1);
+    if (describe(failure).equals("NOT_A_QUERY null/0")) {
+      assertThat(elapsed).as("끊기지 않은 잠").isGreaterThanOrEqualTo(Duration.ofSeconds(5));
+      assertThat(elapsed).isLessThan(Duration.ofSeconds(5).plus(TIMEOUT_ALLOWANCE));
+    } else {
+      assertThat(describe(failure)).as("취소가 닿은 잠").isEqualTo("TIMEOUT 72000/1013");
+      assertThat(elapsed).isLessThan(QUERY_TIMEOUT.plus(TIMEOUT_ALLOWANCE));
+    }
+    assertThat(awaitSessions(0, Duration.ofSeconds(15))).as("런타임을 닫은 뒤 세션").isZero();
+  }
+
+  /**
+   * P1-12b C2-R1 (Queen 의 정함, 사람의 결정 B5 의 목표): maxPoolSize 1 의 풀에서 조회 경로의 PL/SQL 블록이 {@code EXECUTE
+   * IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA=SYSTEM'} 다음 {@code RAISE_APPLICATION_ERROR} 로 실패한다.
+   * 실패한 조회의 연결은 풀에서 나가므로 다음 조회는 새 세션(SID, AUDSID 가 다르다)이고 CURRENT_SCHEMA 는 읽기 사용자다. 대조: 같은 풀의 날것의
+   * 연결에서 같은 블록이 실패한 뒤 그 연결의 CURRENT_SCHEMA 는 SYSTEM 이다 (ALTER SESSION 은 예외와 rollback 으로 되돌려지지 않는다:
+   * 내보내지 않으면 남는다).
+   */
+  @Test
+  void aPlsqlBlockThatChangesTheSchemaAndRaisesIsEvictedAndTheChangeIsGone(@TempDir Path storeDir)
+      throws Exception {
+    String block =
+        "BEGIN EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA="
+            + ADMIN.toUpperCase()
+            + "'; RAISE_APPLICATION_ERROR(-20001,'x'); END;";
+
+    FailedSessionChange observed = failedSessionChange(storeDir, block, sessionProbeSql());
+
+    assertThat(describe(observed.failure())).isEqualTo("QUERY_FAILED 72000/20001");
+    assertThat(observed.before().get(1)).as("새 세션의 스키마").isEqualTo(READER.toUpperCase());
+    assertThat(observed.after().get(0)).as("실패 뒤 새 세션").isNotEqualTo(observed.before().get(0));
+    assertThat(observed.after().get(1)).as("실패 뒤 스키마").isEqualTo(READER.toUpperCase());
+    assertThat(observed.rawFailure()).as("대조: 날것의 연결의 같은 실패").isEqualTo("72000/20001");
+    assertThat(observed.rawControl().get(0))
+        .as("대조는 실패 뒤의 그 세션")
+        .isEqualTo(observed.after().get(0));
+    assertThat(observed.rawControl().get(1))
+        .as("대조: 내보내지 않은 연결에는 바꿈이 남는다")
+        .isEqualTo(ADMIN.toUpperCase());
+    assertThat(awaitSessions(0, Duration.ofSeconds(15))).as("런타임을 닫은 뒤 세션").isZero();
   }
 
   /** 세션에서 본 것: program(v$session), 네트워크 암호화나 무결성 검사 어댑터가 붙었는가(v$session_connect_info), 사용자. */

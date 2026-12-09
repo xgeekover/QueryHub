@@ -44,8 +44,11 @@ import org.slf4j.LoggerFactory;
  *   <li>풀용이면 연결을 {@link SanitizingJdbcProxy} 로 감싸 돌려준다 (P1-12a, BACKLOG P107-R3): connect 뒤에
  *       풀(HikariCP 7.0.2)과 업무 코드가 그 연결과 그것이 돌려준 JDBC 객체(Statement, ResultSet, 메타데이터 등)에 부르는 모든 호출의
  *       드라이버 예외가 {@link DriverCallFailedException}(고정 메시지, 원인 없음, 분류와 SQLState 와 오류 코드만)로 바뀌고, 로그는
- *       위와 같이 남는다. 그래서 Hikari 의 로그(어느 수준이든)와 Hikari 가 던지는 예외의 원인에 드라이버 메시지가 없다. 접속 테스트용은 감싸지 않는다:
- *       접속 테스트({@link JdbcDatabaseProvider})는 Hikari 를 거치지 않고 실패를 고정 결과로 바꾸므로 결과와 로그가 P1-12a 전과 같다.
+ *       위와 같이 남는다. 그래서 Hikari 의 로그(어느 수준이든)와 Hikari 가 던지는 예외의 원인에 드라이버 메시지가 없다. 로그 수준 (P1-12b, 사람의
+ *       결정 B3 「조회당 INFO 한 줄 (권장)」, BACKLOG P112A-3): Statement 계열, ResultSet, 메타데이터, LOB 객체의 호출
+ *       실패({@link #PER_CALL_DEBUG_OWNERS})는 DEBUG 다 (실패한 조회는 조회 경로가 INFO 한 줄을 따로 남긴다). Connection 의
+ *       호출 실패와 그 밖의 호출, 접속 실패는 WARN 그대로다. 접속 테스트용은 감싸지 않는다: 접속 테스트({@link JdbcDatabaseProvider})는
+ *       Hikari 를 거치지 않고 실패를 고정 결과로 바꾸므로 결과와 로그가 P1-12a 전과 같다.
  * </ul>
  */
 final class DriverConnectDataSource implements DataSource, AutoCloseable {
@@ -58,6 +61,24 @@ final class DriverConnectDataSource implements DataSource, AutoCloseable {
   private static final String CALL_FAILURE = "업무 DB 드라이버 호출 실패";
 
   private static final String SET_NETWORK_TIMEOUT = "Connection.setNetworkTimeout";
+
+  /**
+   * 호출 실패 줄을 DEBUG 로 남기는 객체 (P1-12b, 사람의 결정 B3 「조회당 INFO 한 줄 (권장)」): Statement 계열, ResultSet,
+   * 메타데이터, LOB. 업무 SQL 의 실패는 이 객체들에서 나고 조회 경로가 조회마다 INFO 한 줄로 남긴다. 여기 없는 객체(Connection, Savepoint
+   * 등)의 호출 실패는 WARN 이다.
+   */
+  static final Set<String> PER_CALL_DEBUG_OWNERS =
+      Set.of(
+          "Statement",
+          "PreparedStatement",
+          "CallableStatement",
+          "ResultSet",
+          "DatabaseMetaData",
+          "ResultSetMetaData",
+          "ParameterMetaData",
+          "Blob",
+          "Clob",
+          "NClob");
 
   /** {@code setNetworkTimeout} 실행기의 스레드 이름. */
   static final String NETWORK_TIMEOUT_THREAD = "queryhub-pool-network-timeout";
@@ -296,15 +317,27 @@ final class DriverConnectDataSource implements DataSource, AutoCloseable {
   private void logCall(
       String call, ConnectionFailureKind kind, String sqlState, int vendorCode, Throwable failure) {
     // 예외 객체를 로그 인자로 넘기지 않는다: 스택 트레이스에 드라이버 메시지가 찍힌다.
-    LOG.warn(
-        "{}: type={}, call={}, kind={}, sqlState={}, vendorCode={}, exception={}",
-        CALL_FAILURE,
-        spi.type(),
-        call,
-        kind,
-        ConnectionFailedException.safeSqlState(sqlState),
-        vendorCode,
-        failure.getClass().getName());
+    String format = "{}: type={}, call={}, kind={}, sqlState={}, vendorCode={}, exception={}";
+    Object[] arguments = {
+      CALL_FAILURE,
+      spi.type(),
+      call,
+      kind,
+      ConnectionFailedException.safeSqlState(sqlState),
+      vendorCode,
+      failure.getClass().getName()
+    };
+    if (isPerCallDebug(call)) {
+      LOG.debug(format, arguments);
+    } else {
+      LOG.warn(format, arguments);
+    }
+  }
+
+  /** 호출 실패 줄이 DEBUG 인가: 부른 메서드({@code 객체.메서드})의 객체가 {@link #PER_CALL_DEBUG_OWNERS} 에 있다. */
+  static boolean isPerCallDebug(String call) {
+    int dot = call == null ? -1 : call.indexOf('.');
+    return dot > 0 && PER_CALL_DEBUG_OWNERS.contains(call.substring(0, dot));
   }
 
   private void log(

@@ -5,8 +5,10 @@ import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ValueKind;
 import java.sql.Driver;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -20,6 +22,13 @@ import java.util.Set;
  * 정리 (풀 연결은 Connection 과 그것이 돌려주는 JDBC 객체 전체, P1-12a). 그래서 구현은 아래 값만 돌려주면 되고 비밀번호를 보지 않는다. Provider
  * 가 스스로 해석하는 옵션({@link #interpretedOptions()})과 Provider 의 필드 규칙({@link #checkFields})은 기본 구현이 있다
  * (P1-10).
+ *
+ * <p>조회 경로 (P1-12b, {@link JdbcQueryExecutor}): 읽기 전용 실행 방법({@link #readOnlyMode()}, 기본 구현이 없다), 조회
+ * 실패를 분류할 DB 오류 코드({@link #queryTimeoutVendorCodes()}, {@link #readOnlyViolationVendorCodes()}), 공통
+ * 형식 표가 모르는 DB 고유 형식의 값 종류({@link #valueKind}), 조회마다 세션을 되돌리는 문장({@link #sessionResetStatements()},
+ * 사람의 결정 B4), 여러 결과를 보는 때({@link #moreResultsCheck()})를 준다. 뒤의 다섯은 기본 구현이 있다. 실패한 조회의 연결은 Provider
+ * 와 상관없이 실행기가 언제나 풀에서 내보낸다 (Queen 의 정함 C2-R1: cycle 2 의 PostgreSQL 전용 훅 {@code
+ * evictsAfterExecuteFailure} 를 이 규칙이 대신하므로 지웠다).
  */
 public interface JdbcProviderSpi {
 
@@ -110,5 +119,60 @@ public interface JdbcProviderSpi {
    */
   default ConnectionFailureKind classify(SQLException failure) {
     return StandardFailureClassifier.classify(failure);
+  }
+
+  /**
+   * 조회 경로의 읽기 전용 실행 방법 (P1-12b F4, BACKLOG P110-1). 기본 구현이 없다: 모든 Provider 가 정해야 한다. {@link
+   * ReadOnlyMode#NOT_AVAILABLE} 이면 조회 경로가 연결을 빌리지 않고 거부한다.
+   */
+  ReadOnlyMode readOnlyMode();
+
+  /**
+   * 조회마다 세션 설정을 되돌리는 문장 (P1-12b F13, 사람의 결정 B4 「둘 다 적용 (권장)」). 조회 경로({@link JdbcQueryExecutor})는
+   * 처음의 rollback 바로 뒤, {@code SET TRANSACTION READ ONLY} 앞에 이 문장들을 차례로 실행한다. 앞의 조회나 다른 코드가 풀 연결의
+   * 세션을 바꿔 두었어도(예: MariaDB {@code SET SESSION TRANSACTION READ WRITE}) 조회마다 세션 읽기 전용이 다시 걸린다. 기본은 빈
+   * 목록이다. 문장은 Provider 가 정한 고정 글이다 (사용자 입력을 넣지 않는다). 하나라도 실패하면 조회 실패다.
+   */
+  default List<String> sessionResetStatements() {
+    return List.of();
+  }
+
+  /**
+   * 한 호출의 여러 결과를 언제 보는가 (P1-12b F14, 사람의 결정 B5 「사후 감지+기록 (권장)」). 기본은 {@link
+   * MoreResultsCheck#BEFORE_ROWS} (소비자에게 열이나 행을 주기 전). 행 전의 확인이 스트리밍을 깨는 드라이버(MariaDB)는 {@link
+   * MoreResultsCheck#AFTER_ROWS} 를 돌려준다.
+   */
+  default MoreResultsCheck moreResultsCheck() {
+    return MoreResultsCheck.BEFORE_ROWS;
+  }
+
+  /**
+   * 조회 제한 시간에 걸려 서버가 문장을 끊었을 때의 DB 오류 코드 (P1-12b F6, BACKLOG P112A-8). SQLState 57014, 70100 과 정리된
+   * 실패의 분류 TIMEOUT 은 공통 분류기가 본다. 기본은 빈 집합이다. 0 은 넣지 않는다 (오류 코드가 없다는 뜻이다).
+   */
+  default Set<Integer> queryTimeoutVendorCodes() {
+    return Set.of();
+  }
+
+  /**
+   * 읽기 전용 트랜잭션에서 쓰기를 거부했을 때의 DB 오류 코드 (P1-12b F6). SQLState 25006 은 공통 분류기가 본다. 기본은 빈 집합이다. 0 은 넣지
+   * 않는다.
+   */
+  default Set<Integer> readOnlyViolationVendorCodes() {
+    return Set.of();
+  }
+
+  /**
+   * DB 고유 형식의 값 종류 (P1-12b F7). 조회 경로({@link JdbcValueReader})는 이 값이 있으면 공통 형식 표 대신 이 값을 쓴다. 예:
+   * Oracle 의 DATE 는 시각을 담으므로 TIMESTAMP, MariaDB 의 BIGINT UNSIGNED 는 DECIMAL, PostgreSQL 의 uuid 는
+   * TEXT. {@link ValueKind#UNSUPPORTED} 를 돌려주면 그 열을 읽지 않는다. 기본은 빈 값(공통 표)이다. 드라이버를 부르지 않는다.
+   *
+   * @param jdbcType 드라이버가 알린 JDBC 형식 번호 ({@code ResultSetMetaData.getColumnType})
+   * @param typeName 드라이버가 알린 DB 형식 이름 (null 이 아니다. 없으면 빈 문자열)
+   * @param precision 드라이버가 알린 정밀도
+   * @param scale 드라이버가 알린 소수 자리 수
+   */
+  default Optional<ValueKind> valueKind(int jdbcType, String typeName, int precision, int scale) {
+    return Optional.empty();
   }
 }

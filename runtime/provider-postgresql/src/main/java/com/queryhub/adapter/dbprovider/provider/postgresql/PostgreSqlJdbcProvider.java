@@ -3,9 +3,11 @@ package com.queryhub.adapter.dbprovider.provider.postgresql;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.JdbcUrls;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ValueKind;
 import java.sql.Driver;
 import java.time.Duration;
 import java.util.Collections;
@@ -60,6 +62,10 @@ import java.util.Set;
  * 속성이 없으면 PREFER, {@code ssl} 은 허용 옵션도 고정 속성도 아니다). 허용 값 {@link #SSL_MODES} 는 이 목록에서 만든다.
  */
 public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
+
+  /** 조회 경로가 문자열로 읽는 PostgreSQL 형식 (P1-12b F7): uuid, json, jsonb, interval, inet, cidr. */
+  static final Set<String> TEXT_TYPE_NAMES =
+      Set.of("uuid", "json", "jsonb", "interval", "inet", "cidr");
 
   static final String URL_PREFIX = "jdbc:postgresql:";
 
@@ -148,6 +154,37 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1";
+  }
+
+  /**
+   * 조회 경로 (P1-12b): 조회마다 읽기 전용 트랜잭션 (ADR-004 결정 2). 풀의 세션 읽기 전용(readOnlyMode=always)이 한 겹 더 있다. 조회
+   * 제한 시간(57014)과 읽기 전용 위반(25006)은 SQLState 로 공통 분류기가 본다.
+   */
+  @Override
+  public ReadOnlyMode readOnlyMode() {
+    return ReadOnlyMode.READ_ONLY_TRANSACTION;
+  }
+
+  /**
+   * 형식 훅 (P1-12b F7): {@link #TEXT_TYPE_NAMES} 는 TEXT ({@code getString}), timetz 는 TIME_TZ,
+   * timestamptz 는 TIMESTAMP_TZ, bool 은 BOOL. 나머지(배열, 복합, 범위, 기하, xml, tsvector 등)는 공통 표가 정한다 (대부분
+   * UNSUPPORTED). 통합 시험(P1-12b AC9, postgres:16-alpine)이 실제 서버로 확인했다: boolean 은 BIT "bool", timetz
+   * 는 TIME "timetz", timestamptz 는 TIMESTAMP "timestamptz", uuid·json·jsonb·interval·inet·cidr 는
+   * OTHER 와 그 이름으로 알리고, pgjdbc 는 {@code getObject(i, OffsetTime.class)} 와 {@code getObject(i,
+   * OffsetDateTime.class)} 를 읽는다 (UTC 오프셋). 조회 제한 시간은 SQLState 57014, 읽기 전용 트랜잭션의 쓰기와 DDL 은 25006
+   * 이다.
+   */
+  @Override
+  public Optional<ValueKind> valueKind(int jdbcType, String typeName, int precision, int scale) {
+    if (TEXT_TYPE_NAMES.contains(typeName)) {
+      return Optional.of(ValueKind.TEXT);
+    }
+    return switch (typeName) {
+      case "timetz" -> Optional.of(ValueKind.TIME_TZ);
+      case "timestamptz" -> Optional.of(ValueKind.TIMESTAMP_TZ);
+      case "bool" -> Optional.of(ValueKind.BOOL);
+      default -> Optional.empty();
+    };
   }
 
   private static long ceilSeconds(Duration duration) {

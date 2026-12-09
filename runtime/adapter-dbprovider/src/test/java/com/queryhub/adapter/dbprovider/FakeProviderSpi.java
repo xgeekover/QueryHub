@@ -3,6 +3,7 @@ package com.queryhub.adapter.dbprovider;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ValueKind;
 import java.sql.Driver;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,7 +20,9 @@ import java.util.function.Supplier;
  * {@link #TLS_MODE_ORDER}. 고정 속성은 {@link #fixedOverride} 로 바꿀 수 있다 (null 이면 기본, P1-12a). 다른 허용 목록은
  * 세 인자 생성자로 준다 (옵션 이름 → 허용 값, TLS 모드 순서 없음). TLS 모드 순서를 바꾸려면 네 인자 생성자에 순서를 만드는 함수를 준다 (부를 때마다 만든다:
  * 잘못된 순서는 그때 예외가 난다). 스스로 해석하는 옵션과 필드 규칙(P1-10)은 {@link #interpreted}, {@link #fieldCheck} 로 준다
- * (null 이면 SPI 의 기본 구현).
+ * (null 이면 SPI 의 기본 구현). 조회 경로(P1-12b)의 읽기 전용 방법은 {@link #readOnlyMode} (기본 READ_ONLY_TRANSACTION),
+ * 오류 코드와 형식 훅은 {@link #timeoutCodes}, {@link #readOnlyCodes}, {@link #valueKinds} 로 준다 (null 이면 SPI
+ * 의 기본 구현).
  */
 final class FakeProviderSpi implements JdbcProviderSpi {
 
@@ -48,6 +51,21 @@ final class FakeProviderSpi implements JdbcProviderSpi {
 
   /** 고정 속성 (P1-12a). null 이면 기본 (connectTimeout, allowLocalInfile). */
   volatile Function<ConnectionSettings, Map<String, String>> fixedOverride;
+
+  /** 조회 경로의 읽기 전용 방법 (P1-12b). */
+  volatile ReadOnlyMode readOnlyMode = ReadOnlyMode.READ_ONLY_TRANSACTION;
+
+  /** 조회 제한 시간 오류 코드 (P1-12b). null 이면 SPI 의 기본 구현. */
+  volatile Set<Integer> timeoutCodes;
+
+  /** 읽기 전용 위반 오류 코드 (P1-12b). null 이면 SPI 의 기본 구현. */
+  volatile Set<Integer> readOnlyCodes;
+
+  /** DB 형식 이름별 값 종류 훅 (P1-12b). null 이면 SPI 의 기본 구현. */
+  volatile Map<String, ValueKind> valueKinds;
+
+  /** 형식 훅이 던질 예외 (P1-12b). null 이면 던지지 않는다. */
+  volatile RuntimeException valueKindFailure;
 
   FakeProviderSpi(FakeDriver driver) {
     this(
@@ -131,5 +149,52 @@ final class FakeProviderSpi implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1";
+  }
+
+  @Override
+  public ReadOnlyMode readOnlyMode() {
+    return readOnlyMode;
+  }
+
+  /** P1-12b F13: 조회마다 세션을 되돌리는 문장 (null 이면 SPI 의 기본, 빈 목록). */
+  volatile List<String> sessionResets;
+
+  /** P1-12b F14: 여러 결과를 보는 때 (null 이면 SPI 의 기본, BEFORE_ROWS). */
+  volatile MoreResultsCheck moreResults;
+
+  @Override
+  public MoreResultsCheck moreResultsCheck() {
+    MoreResultsCheck given = moreResults;
+    return given == null ? JdbcProviderSpi.super.moreResultsCheck() : given;
+  }
+
+  @Override
+  public List<String> sessionResetStatements() {
+    List<String> given = sessionResets;
+    return given == null ? JdbcProviderSpi.super.sessionResetStatements() : given;
+  }
+
+  @Override
+  public Set<Integer> queryTimeoutVendorCodes() {
+    Set<Integer> given = timeoutCodes;
+    return given == null ? JdbcProviderSpi.super.queryTimeoutVendorCodes() : given;
+  }
+
+  @Override
+  public Set<Integer> readOnlyViolationVendorCodes() {
+    Set<Integer> given = readOnlyCodes;
+    return given == null ? JdbcProviderSpi.super.readOnlyViolationVendorCodes() : given;
+  }
+
+  @Override
+  public Optional<ValueKind> valueKind(int jdbcType, String typeName, int precision, int scale) {
+    RuntimeException failure = valueKindFailure;
+    if (failure != null) {
+      throw failure;
+    }
+    Map<String, ValueKind> given = valueKinds;
+    return given == null
+        ? JdbcProviderSpi.super.valueKind(jdbcType, typeName, precision, scale)
+        : Optional.ofNullable(given.get(typeName));
   }
 }

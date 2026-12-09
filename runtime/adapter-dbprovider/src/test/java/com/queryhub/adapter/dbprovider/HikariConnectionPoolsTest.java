@@ -18,6 +18,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import javax.management.ObjectName;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -122,6 +127,106 @@ class HikariConnectionPoolsTest {
     assertThat(current.isClosed()).isFalse();
     assertThat(current.getMaximumPoolSize()).isEqualTo(4);
     assertThat(current.getPoolName()).isEqualTo("queryhub-conn-a1");
+  }
+
+  // ---- P1-12b AC3 (F3): 조회 경로의 풀 열기는 행 버전으로 ----
+
+  @Test
+  void ensureOpenReusesAPoolAtTheSameVersionAndReopensOnlyOnADifferentOne() {
+    ConnectionPassword first = password();
+    assertThat(pools.ensureOpen(A, 1, settings(2, Map.of()), first)).isTrue();
+    HikariDataSource opened = pools.dataSource(A);
+    assertThat(pools.version(A)).isEqualTo(1);
+    assertThat(first.isDestroyed()).as("호출한 쪽의 비밀번호는 지우지 않는다").isFalse();
+
+    assertThat(pools.ensureOpen(A, 1, settings(2, Map.of()), password())).isFalse();
+    assertThat(pools.dataSource(A)).isSameAs(opened);
+    assertThat(opened.isClosed()).isFalse();
+
+    assertThat(pools.ensureOpen(A, 2, settings(3, Map.of()), password())).isTrue();
+    assertThat(opened.isClosed()).isTrue();
+    assertThat(pools.dataSource(A).getMaximumPoolSize()).isEqualTo(3);
+    assertThat(pools.version(A)).isEqualTo(2);
+
+    // 더 낮은 버전도 "다른 버전" 이다 (남는 경쟁: 다음 조회가 새 버전으로 다시 연다).
+    assertThat(pools.ensureOpen(A, 1, settings(2, Map.of()), password())).isTrue();
+    assertThat(pools.version(A)).isEqualTo(1);
+  }
+
+  @Test
+  void ensureOpenReopensAPoolOpenedWithoutAVersionOrClosed() {
+    pools.open(A, settings(2, Map.of()), password());
+    assertThat(pools.version(A)).isEqualTo(HikariConnectionPools.UNVERSIONED);
+    assertThat(pools.ensureOpen(A, 1, settings(2, Map.of()), password())).isTrue();
+
+    pools.close(A);
+    assertThat(pools.ensureOpen(A, 1, settings(2, Map.of()), password())).isTrue();
+    assertThat(pools.isOpen(A)).isTrue();
+    assertThatThrownBy(() -> pools.ensureOpen(A, 0, settings(2, Map.of()), password()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () -> pools.ensureOpen(A, 2, settings(2, Map.of("loggerFile", "/tmp/x")), password()))
+        .isInstanceOf(InvalidConnectionSettingsException.class);
+    assertThat(pools.version(A)).as("거부되면 열린 풀은 그대로다").isEqualTo(1);
+  }
+
+  /**
+   * 리뷰 B-R2: closeIfVersion 은 그 버전으로 열린 풀만 닫는다. 다른 버전(살아 있는 새 행의 풀), 버전 없이 연 풀, 없는 풀은 그대로 두고 false
+   * 다. 닫은 풀의 비밀번호 사본은 지워진다.
+   */
+  @Test
+  void closeIfVersionClosesOnlyThePoolOpenedAtThatVersion() {
+    assertThat(pools.closeIfVersion(A, 1)).as("풀 없음").isFalse();
+
+    pools.ensureOpen(A, 2, settings(2, Map.of()), password());
+    HikariDataSource newer = pools.dataSource(A);
+    assertThat(pools.closeIfVersion(A, 1)).as("다른 버전").isFalse();
+    assertThat(newer.isClosed()).isFalse();
+    assertThat(pools.version(A)).isEqualTo(2);
+
+    DriverConnectDataSource source = pools.source(A);
+    assertThat(pools.closeIfVersion(A, 2)).isTrue();
+    assertThat(newer.isClosed()).isTrue();
+    assertThat(source.isClosed()).as("비밀번호 사본을 지웠다").isTrue();
+    assertThat(pools.isOpen(A)).isFalse();
+    assertThat(pools.closeIfVersion(A, 2)).as("이미 닫았다").isFalse();
+
+    pools.open(A, settings(2, Map.of()), password());
+    assertThat(pools.closeIfVersion(A, 1)).as("버전 없이 연 풀").isFalse();
+    assertThat(pools.isOpen(A)).isTrue();
+    assertThatThrownBy(() -> pools.closeIfVersion(null, 1))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  /** 같은 버전의 조회 여럿이 동시에 와도 풀은 한 번만 열리고, 빌린 연결이 있는 풀을 닫지 않는다. */
+  @Test
+  void concurrentQueriesAtTheSameVersionNeverCloseEachOthersPool() throws Exception {
+    pools.ensureOpen(A, 1, settings(4, Map.of()), password());
+    HikariDataSource opened = pools.dataSource(A);
+    try (Connection borrowed = pools.getConnection(A)) {
+      int threads = 8;
+      ExecutorService workers = Executors.newFixedThreadPool(threads);
+      try {
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Boolean>> results = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+          results.add(
+              workers.submit(
+                  () -> {
+                    start.await();
+                    return pools.ensureOpen(A, 1, settings(4, Map.of()), password());
+                  }));
+        }
+        start.countDown();
+        for (Future<Boolean> result : results) {
+          assertThat(result.get(10, TimeUnit.SECONDS)).isFalse();
+        }
+      } finally {
+        workers.shutdownNow();
+      }
+      assertThat(pools.dataSource(A)).isSameAs(opened);
+      assertThat(borrowed.isValid(1)).as("빌린 연결은 그대로 쓸 수 있다").isTrue();
+    }
   }
 
   @Test

@@ -2,7 +2,7 @@
 
 - 상태: 제안 (Q1–Q4 는 사람의 결정, 2026-12-07)
 - 날짜: 2026-12-07
-- 구현: 구현됨 (P1-10 (a2b6c39 (2026-12-07))). 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다. 실행해 본 곳은 macOS arm64 로컬뿐이다: 단위 시험(닫힌 루프백 포트에 실제 드라이버)과 로컬 이미지 `gvenzl/oracle-free:23-slim`(서버 Oracle AI Database 26ai Free Release 23.26.4.0.0)의 통합 시험. 실제 TCPS 서버, 19c·21c 서버는 미검증이다(아래 「미검증」). P1-10 코드의 CI 실행 47789847400 에서 Oracle 통합 시험은 CI 러너에 이미지가 없어 돌지 않았다(`initializationError`, `No such image`). P1-10a (1b30d29 (2026-12-07))부터 Oracle 이미지는 CI 에서만 받고(결정 10), 그 코드의 CI 실행 47817723214 에서 통합 시험 86 건이 모두 통과했다(클래스별 목록은 요약에 없다). P1-11 (720bb64 (2026-12-08))부터는 `CI` 와 `GITHUB_ACTIONS` 가 둘 다 `true` 일 때만 받는다([ADR-031](ADR-031-mssql-provider.md) 결정 10)
+- 구현: 구현됨 (P1-10 (a2b6c39 (2026-12-07))). 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다. 실행해 본 곳은 macOS arm64 로컬뿐이다: 단위 시험(닫힌 루프백 포트에 실제 드라이버)과 로컬 이미지 `gvenzl/oracle-free:23-slim`(서버 Oracle AI Database 26ai Free Release 23.26.4.0.0)의 통합 시험. 실제 TCPS 서버, 19c·21c 서버는 미검증이다(아래 「미검증」). P1-10 코드의 CI 실행 47789847400 에서 Oracle 통합 시험은 CI 러너에 이미지가 없어 돌지 않았다(`initializationError`, `No such image`). P1-10a (1b30d29 (2026-12-07))부터 Oracle 이미지는 CI 에서만 받고(결정 10), 그 코드의 CI 실행 47817723214 에서 통합 시험 86 건이 모두 통과했다(클래스별 목록은 요약에 없다). P1-11 (720bb64 (2026-12-08))부터는 `CI` 와 `GITHUB_ACTIONS` 가 둘 다 `true` 일 때만 받는다([ADR-031](ADR-031-mssql-provider.md) 결정 10). 결정 6 의 쓰기 거부는 P1-12b (커밋 전)의 조회 경로가 구현했다([ADR-032](ADR-032-read-only-query-path.md), BACKLOG P110-1 완료)
 
 ## 맥락
 
@@ -30,6 +30,7 @@
    - `PhysicalConnection.setReadOnly` 는 클라이언트의 표시만 바꾸고 서버에 아무것도 보내지 않는다(바이트코드에 `READ ONLY` 글자가 없다). 통합 시험: Hikari 풀(readOnly=true)의 연결은 `isReadOnly()` 가 true 인데 **INSERT 를 받아들인다**(1 행). 상속한 `poolServesSelectAndRefusesWrites` 가 `poolRefusesWrites()` 훅으로 이 사실을 고정한다.
    - autoCommit 을 끄고 `SET TRANSACTION READ ONLY` 를 한 연결에서는 SELECT 가 되고 INSERT 가 **ORA-01456**(오류 코드 1456)으로 거부된다(`aReadOnlyTransactionRefusesInsertWithOra01456`).
    - autoCommit 이 켜진 채 `SET TRANSACTION READ ONLY` 뒤에 INSERT 하면 **받아들여진다**(문장의 자동 커밋이 읽기 전용 트랜잭션을 끝낸다). 그래서 P1-12b 는 모든 Oracle 조회에서 autoCommit 을 먼저 끄고 `SET TRANSACTION READ ONLY` 안에서 실행해야 한다(BACKLOG P110-1). 읽기 전용 계정을 쓰라는 권장은 그대로다([ADR-004](ADR-004-select-only-defense.md)).
+   - 구현됨 (P1-12b (커밋 전), [ADR-032](ADR-032-read-only-query-path.md), P110-1 완료): 조회 경로가 모든 Oracle 조회를 `setAutoCommit(false)` → `rollback()` → `SET TRANSACTION READ ONLY` 안에서 돌리고 끝에 늘 rollback 한다(commit 없음). 통합 시험에서 INSERT·UPDATE·DELETE·MERGE 가 `READ_ONLY_VIOLATION`(SQLState 72000, 오류 코드 1456)이고 관리자의 행이 그대로였다. 성공·실패 뒤 다음 빌림은 autoCommit true, readOnly true 였고 ORA-01453 이 없었다. 조회 제한 시간은 CPU 를 쓰는 SELECT 를 72000/1013 으로 끊었지만 `DBMS_SESSION.SLEEP` 은 끊지 못했다(P112B-2). DDL(CREATE TABLE)은 `NOT_A_QUERY` 이지만 암묵 커밋으로 표가 생긴다(P112B-1). PL/SQL 블록 `BEGIN COMMIT; INSERT …; COMMIT; END;` 도 `NOT_A_QUERY` 이고 연결을 내보내지만 행이 커밋됐다(P112B-10, P1-12b 2회차의 통합 시험). 연결 초기화 훅은 여전히 없다(`ALTER SESSION SET READ_ONLY` 는 쓰지 않는다).
 7. **실패 분류.** `classify` 는 원인 사슬(최대 16 단계, 같은 객체를 두 번 보지 않는다)의 SQLException 을 바깥부터 보고, 오류 코드가 표에 있는 첫 예외가 정한다. 표에 없으면 공통 `StandardFailureClassifier` 다(원인 사슬의 SSLException 은 `TLS_FAILED`, SocketTimeoutException 은 `TIMEOUT` 등).
 
    | 오류 코드 | 종류 | 실제 서버에서 본 것 (23.26.4) |
@@ -68,9 +69,9 @@
 
 ## 결과
 
-- 좋아지는 점: Oracle 연결을 저장·시험하고 읽기 전용 풀을 열 수 있다(쓰기 거부는 아직 아니다, 결정 6). TNS 관리 디렉터리의 ojdbc.properties 가 Provider 연결을 바꾸지 못하고, sqlnet.ora 는 읽히지 않으며 tnsnames.ora 는 QueryHub 가 만들지 않는 별칭 URL 에만 쓰인다(통합 시험의 함정 디렉터리). 관리자 로그온(`AS SYSDBA` 등)과 프록시 로그온은 사용자 이름으로 만들 수 없다. 첫 실패 진단이 꺼져 있고, 드라이버 로그를 가장 낮은 수준까지 켜도 비밀번호가 나오지 않았다(`switchingOnTheDriverLogStillLeaksNoPassword`: `-Doracle.jdbc.diagnostic.enableLogging=true` 에서 `oracle.jdbc` 기록 202 개, 틀린·맞는 비밀번호 모두 없음).
+- 좋아지는 점: Oracle 연결을 저장·시험하고 읽기 전용 풀을 열 수 있다(쓰기 거부는 P1-12b (커밋 전)의 조회 경로, 결정 6). TNS 관리 디렉터리의 ojdbc.properties 가 Provider 연결을 바꾸지 못하고, sqlnet.ora 는 읽히지 않으며 tnsnames.ora 는 QueryHub 가 만들지 않는 별칭 URL 에만 쓰인다(통합 시험의 함정 디렉터리). 관리자 로그온(`AS SYSDBA` 등)과 프록시 로그온은 사용자 이름으로 만들 수 없다. 첫 실패 진단이 꺼져 있고, 드라이버 로그를 가장 낮은 수준까지 켜도 비밀번호가 나오지 않았다(`switchingOnTheDriverLogStillLeaksNoPassword`: `-Doracle.jdbc.diagnostic.enableLogging=true` 에서 `oracle.jdbc` 기록 202 개, 틀린·맞는 비밀번호 모두 없음).
 - 치르는 값:
-  - 풀의 readOnly 는 Oracle 에서 쓰기를 막지 않는다. P1-12b 전에는 Oracle 의 쓰기 거부가 없다(결정 6, P110-1). 읽기 전용 계정이 유일한 서버 쪽 방어다.
+  - 풀의 readOnly 는 Oracle 에서 쓰기를 막지 않는다. P1-12b (커밋 전)부터 조회 경로의 읽기 전용 트랜잭션이 단일 DML 을 거부하지만(결정 6) DDL 은 암묵 커밋으로 실행되고(P112B-1), PL/SQL 안의 COMMIT 뒤의 DML 도 커밋되며(P112B-10), 조회 경로 밖에서 풀 연결을 쓰는 코드에는 그 트랜잭션이 없다. 읽기 전용 계정 권장은 그대로다.
   - 큰따옴표로 감싼 대소문자 사용자 이름은 쓸 수 없고(P110-4), SID 로만 열리는 DB 에는 접속할 수 없다(서비스 이름만, 결정 1).
   - 잠긴 계정, 만료된 비밀번호, 권한 없음이 모두 `CONNECTION_FAILED` 의 한 메시지다(P110-5).
   - 운영자의 `-Doracle.*` 시스템 속성은 고정하지 않은 이름이면 모든 연결에 걸린다(결정 3).
@@ -82,7 +83,7 @@
   - **`23-slim` 태그가 움직인다.** 로컬 증거는 이미지 ID `sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844`(2026-11-17 생성, 서버 23.26.4.0.0)이다. CI 실행기는 그때 태그가 가리키는 이미지를 받으므로 다른 서버 버전으로 돌 수 있다(P110-6).
   - **orai18n 이 없다.** `orai18n.jar` 는 받지 않았고 클래스패스에 없다. Oracle 문서에 따르면 thin 드라이버는 그것 없이 일부 문자 집합(유니코드 AL32UTF8·UTF8 과 몇 서유럽 집합)만 다룬다. 비유니코드 문자 집합의 DB(예: KO16MSWIN949)에서의 문자 데이터는 확인하지 않았다(P110-2).
   - 운영자 계정이 DEFAULT 프로필이면 반복한 연결 시험의 틀린 비밀번호가 계정을 잠글 수 있다(Oracle 문서. 여기서 보지는 않았다).
-- 남은 문제([BACKLOG](../BACKLOG.md)): P110-1–P110-7, P109-2(Oracle 메모), P107-5, P107-6, P107-8. P107-2(Oracle Provider 없음)는 P1-10 에서 닫혔다.
+- 남은 문제([BACKLOG](../BACKLOG.md)): P110-2–P110-7, P109-2(Oracle 메모), P107-6, P107-8, P112B-1, P112B-2, P112B-8, P112B-10. P107-2(Oracle Provider 없음)는 P1-10 에서, P107-5 는 P1-12a 에서, P110-1 은 P1-12b (커밋 전)에서 닫혔다.
 
 ## 미검증
 

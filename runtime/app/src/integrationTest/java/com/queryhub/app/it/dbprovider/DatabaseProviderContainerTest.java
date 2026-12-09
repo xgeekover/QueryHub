@@ -12,6 +12,8 @@ import com.queryhub.app.it.support.IntegrationHttp;
 import com.queryhub.app.it.support.IntegrationRuntime;
 import com.queryhub.application.connection.ConnectionCatalog;
 import com.queryhub.application.connection.ConnectionCatalog.ConnectionInput;
+import com.queryhub.application.query.RowConsumer;
+import com.queryhub.application.query.RunReadOnlyQueryUseCase;
 import com.queryhub.domain.connection.ConnectionCatalogException;
 import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
 import com.queryhub.domain.connection.ConnectionFailureKind;
@@ -22,6 +24,13 @@ import com.queryhub.domain.connection.ConnectionTestResult;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.StoredConnection;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ColumnInfo;
+import com.queryhub.domain.query.QueryFailedException;
+import com.queryhub.domain.query.QueryFailureKind;
+import com.queryhub.domain.query.QueryResultSummary;
+import com.queryhub.domain.query.QueryValue;
+import com.queryhub.domain.query.ReadOnlyQuery;
+import com.queryhub.domain.query.ValueKind;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -38,12 +47,15 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -59,8 +71,12 @@ import tools.jackson.databind.JsonNode;
  * P1-07 AC18, AC19: 한 Provider 를 실제 서버(로컬 이미지 컨테이너)로 시험한다. 하위 클래스가 컨테이너 하나를 클래스 동안 띄운다 (한 번에 한 컨테이너
  * 클래스).
  *
- * <p>풀과 접속 테스트는 읽기 사용자({@value #READER}, 시험 표 {@value #TABLE} 에 SELECT 와 INSERT 권한)로 접속한다. 세션 수와 표
- * 내용은 관리자 연결로 본다. 비밀번호는 실행마다 새로 만드는 버리는 값이다.
+ * <p>풀과 접속 테스트는 읽기 사용자({@value #READER}, 시험 표 {@value #TABLE} 에 SELECT, INSERT, UPDATE, DELETE 권한)로
+ * 접속한다. 세션 수와 표 내용은 관리자 연결로 본다. 비밀번호는 실행마다 새로 만드는 버리는 값이다.
+ *
+ * <p>P1-12b (AC9-AC15): 조회 경로 시험은 실제 런타임(임시 SQLite 저장소, 실제 AES-GCM 암호기, 실제 Provider, 실제 풀)의 {@link
+ * RunReadOnlyQueryUseCase} 로 이 서버에 조회한다. 읽기 사용자는 형식 표 {@value #TYPES_TABLE} 에 SELECT 권한이 있고, AC14 를
+ * 위해 표를 만들 권한도 있다. 관찰한 값(형식 번호와 이름, SQLState, 오류 코드, DDL 의 결과)은 하위 클래스가 정하고 시험이 출력한다.
  */
 abstract class DatabaseProviderContainerTest {
 
@@ -90,7 +106,11 @@ abstract class DatabaseProviderContainerTest {
   /** 컨테이너 관리자(슈퍼유저)의 연결. 세션 수와 표 내용을 본다. */
   abstract Connection adminConnection() throws SQLException;
 
-  /** 읽기 사용자와 시험 표를 만드는 SQL (관리자로 한 번 실행). */
+  /**
+   * 읽기 사용자와 시험 표를 만드는 SQL (관리자로 한 번 실행). P1-12b: 시험 표 {@value #TABLE} 에 SELECT, INSERT, UPDATE,
+   * DELETE (AC10), 형식 표 {@value #TYPES_TABLE} 에 SELECT (AC9, {@link #typesTableSql}), 표를 만들 권한
+   * (AC14).
+   */
   abstract List<String> readerSetupSql(String readerPassword);
 
   /** 사용자의 서버 세션 수 (매개변수 1 개: 사용자 이름). */
@@ -785,7 +805,7 @@ abstract class DatabaseProviderContainerTest {
     }
   }
 
-  private int awaitSessions(int expected, Duration limit) throws Exception {
+  int awaitSessions(int expected, Duration limit) throws Exception {
     long deadline = System.nanoTime() + limit.toNanos();
     int current = sessions();
     while (current != expected && System.nanoTime() < deadline) {
@@ -793,6 +813,823 @@ abstract class DatabaseProviderContainerTest {
       current = sessions();
     }
     return current;
+  }
+
+  // ---- P1-12b 조회 경로 (AC9-AC15): 실제 런타임의 RunReadOnlyQueryUseCase ----
+
+  /** AC9: 형식 표. 관리자가 만들고 읽기 사용자에게 SELECT 만 준다. 첫 행(id 1)은 값, 둘째 행(id 2)은 모두 NULL 이다. */
+  static final String TYPES_TABLE = "qh_types";
+
+  /** AC14: 읽기 사용자가 조회 경로로 만들어 보는 표. */
+  static final String DDL_TABLE = "qh_ddl_probe";
+
+  /** AC12: 조회 제한 시간 1 초. */
+  static final Duration QUERY_TIMEOUT = Duration.ofSeconds(1);
+
+  /**
+   * AC9: 형식 표의 열 하나와 관찰한 결과.
+   *
+   * @param column 열 이름 (소문자)
+   * @param ddl 열의 DB 형식
+   * @param literal 첫 행에 넣는 값의 SQL 글
+   * @param jdbcType 드라이버가 알린 JDBC 형식 번호 (관찰)
+   * @param typeName 드라이버가 알린 형식 이름 (관찰)
+   * @param kind 조회 경로의 값 종류
+   * @param value 첫 행에서 읽은 값 (UNSUPPORTED 는 자리표시)
+   */
+  record TypeCase(
+      String column,
+      String ddl,
+      String literal,
+      int jdbcType,
+      String typeName,
+      ValueKind kind,
+      QueryValue value) {
+
+    /** 둘째 행(모두 NULL)에서 읽은 값: UNSUPPORTED 는 자리표시, 나머지는 NULL. */
+    QueryValue nullValue() {
+      return kind == ValueKind.UNSUPPORTED ? new QueryValue.Unsupported(typeName) : QueryValue.NULL;
+    }
+  }
+
+  /** 조회 경로의 실패 코드 (관찰): SQLState (없으면 null) 와 오류 코드 (없으면 0). */
+  record Codes(String sqlState, int vendorCode) {
+
+    static Codes of(QueryFailedException failure) {
+      return new Codes(failure.sqlState(), failure.vendorCode());
+    }
+  }
+
+  /** AC9: 이 서버의 형식 표 (관찰한 형식 번호, 이름, 값 종류, 값). */
+  abstract List<TypeCase> typeCases();
+
+  /** AC10: 조회 경로가 거부해야 하는 쓰기 문장. 기본은 INSERT, UPDATE, DELETE 다. */
+  List<String> writeStatements() {
+    return List.of(
+        "INSERT INTO " + TABLE + " VALUES (9)",
+        "UPDATE " + TABLE + " SET id = id + 1",
+        "DELETE FROM " + TABLE);
+  }
+
+  /** AC10, AC11: 읽기 전용 트랜잭션의 쓰기 거부 (관찰). */
+  abstract Codes readOnlyViolationCodes();
+
+  /** AC11: 풀 연결의 세션을 읽기·쓰기로 되돌리는 문장. 없는 서버(Oracle: 세션 읽기 전용이 없다)는 빈 값. */
+  abstract Optional<String> sessionReadWriteSql();
+
+  /**
+   * AC12: 1 초 제한 시간 안에 끝나지 않는 문장. MariaDB 와 PostgreSQL 은 서버가 5 초 잔다. Oracle 은 CPU 를 쓰는 SELECT 다
+   * (DBMS_SESSION.SLEEP 은 제한 시간의 취소로 끊기지 않았다, 관찰).
+   */
+  abstract String queryTimeoutSql();
+
+  /** AC12: 제한 시간 실패의 코드 (관찰). */
+  abstract Codes queryTimeoutCodes();
+
+  /** AC13: 1 부터 rows 까지의 정수를 차례로 돌려주는 조회. */
+  abstract String rowSourceSql(int rows);
+
+  /** AC14: 읽기 사용자가 조회 경로로 실행하는 CREATE TABLE. */
+  String createTableSql() {
+    return "CREATE TABLE " + DDL_TABLE + " (id INT)";
+  }
+
+  /** AC14: 관리자가 본 읽기 사용자의 표 {@value #DDL_TABLE} 의 수 (매개변수 없음). */
+  abstract String ddlTableCountSql();
+
+  /** AC14: 관리자가 읽기 사용자의 표 {@value #DDL_TABLE} 를 지우는 문장. */
+  abstract String dropDdlTableSql();
+
+  /** AC14 단계: 조회 경로의 CREATE TABLE (풀이 준 세션 그대로). */
+  static final String DDL_IN_POOL_SESSION = "CREATE TABLE in the pool session";
+
+  /** AC14 단계: 조회 경로로 세션을 읽기·쓰기로 되돌리는 문장 ({@link #sessionReadWriteSql()}). */
+  static final String SET_READ_WRITE_THROUGH_QUERY_PATH =
+      "session read-write through the query path";
+
+  /** AC14 단계: 그 뒤의 조회 경로 CREATE TABLE. */
+  static final String DDL_AFTER_QUERY_PATH_SET = "CREATE TABLE after that";
+
+  /** AC14 단계: 날것의 풀 연결로 세션을 읽기·쓰기로 되돌린 뒤의 조회 경로 CREATE TABLE. */
+  static final String DDL_AFTER_RAW_SET = "CREATE TABLE after a raw read-write session";
+
+  /**
+   * AC14 (관찰): 한 단계의 결과.
+   *
+   * @param step 단계 ({@link #DDL_IN_POOL_SESSION} 등)
+   * @param outcome 예외의 분류와 코드 ("READ_ONLY_VIOLATION 25006/1792" 꼴)
+   * @param tableCreated 관리자가 본 표가 생겼는지 (본 뒤 지운다)
+   */
+  record DdlOutcome(String step, String outcome, boolean tableCreated) {}
+
+  /** AC14 (관찰): 단계마다의 결과. 세션 읽기 전용이 없는 서버(Oracle)는 첫 단계만, 있는 서버(MariaDB, PostgreSQL)는 네 단계 모두. */
+  abstract List<DdlOutcome> expectedCreateTableOutcomes();
+
+  /**
+   * AC19 (F13): 세션을 바꾸는, 결과 집합이 없는 문장 (조회 경로에서 NOT_A_QUERY). 되돌리기로 사라지지 않는 바꿈이다: MariaDB {@code
+   * USE}, PostgreSQL {@code PREPARE}, Oracle {@code ALTER SESSION SET CURRENT_SCHEMA}.
+   */
+  abstract String sessionChangeSql();
+
+  /** AC19: 행 하나, 열 둘(물리 연결의 식별 값, 세션 값)을 돌려주는 조회. 둘 다 글로 읽힌다. */
+  abstract String sessionProbeSql();
+
+  /** AC19: 새 세션의 세션 값 (바꾸기 전). */
+  abstract String sessionValueBefore();
+
+  /** AC19: {@link #sessionChangeSql()} 를 실행한 세션의 세션 값 (대조). */
+  abstract String sessionValueChanged();
+
+  /** AC20: 여러 문장의 쓰기가 시험 표에 넣으려는 값. */
+  static final int MULTI_STATEMENT_ID = 21;
+
+  /**
+   * AC20 (F14, 사람의 결정 B5 「사후 감지+기록 (권장)」): 조회 경로로 보내는 한 호출의 여러 문장. 읽기 전용 트랜잭션을 COMMIT 으로 끝내고 시험 표에
+   * {@value #MULTI_STATEMENT_ID} 를 넣으려 한다: PostgreSQL 은 pgjdbc 가 나누어 모두 실행하는 문자열, Oracle 은 PL/SQL
+   * 블록, MariaDB 는 드라이버가 여러 문장을 허용하지 않는 문자열이다.
+   */
+  abstract String multiStatementWriteSql();
+
+  /**
+   * AC20 (관찰): 한 호출의 여러 문장의 결과.
+   *
+   * @param outcome 예외의 분류와 코드 ("MULTIPLE_STATEMENTS null/0" 꼴)
+   * @param evicted 그 연결을 풀에서 내보냈는가 (다음 조회의 물리 연결이 다르다)
+   * @param committed 관리자가 본 시험 표에 그 쓰기가 남았는가 (되돌릴 수 없는 쓰기, 남는 위험)
+   */
+  record MultiStatementOutcome(String outcome, boolean evicted, boolean committed) {}
+
+  /** AC20: 이 서버에서 관찰한 결과. */
+  abstract MultiStatementOutcome expectedMultiStatementOutcome();
+
+  /** 형식 표를 만드는 관리자 문장: CREATE TABLE (id 열과 case 의 열), 값의 행(id 1), NULL 의 행(id 2). */
+  static List<String> typesTableSql(
+      String table, String idType, String createSuffix, List<TypeCase> cases) {
+    String definitions =
+        cases.stream().map(c -> c.column() + " " + c.ddl()).collect(Collectors.joining(", "));
+    String columns = cases.stream().map(TypeCase::column).collect(Collectors.joining(", "));
+    String literals = cases.stream().map(TypeCase::literal).collect(Collectors.joining(", "));
+    return List.of(
+        "CREATE TABLE " + table + " (id " + idType + ", " + definitions + ")" + createSuffix,
+        "INSERT INTO " + table + " (id, " + columns + ") VALUES (1, " + literals + ")",
+        "INSERT INTO " + table + " (id) VALUES (2)");
+  }
+
+  /** 조회 경로의 결과를 모으는 소비자 (시험 전용: 실행기는 목록에 모으지 않는다). */
+  static final class Collected implements RowConsumer {
+    List<ColumnInfo> columns;
+    final List<List<QueryValue>> rows = new ArrayList<>();
+    QueryResultSummary summary;
+
+    @Override
+    public void columns(List<ColumnInfo> value) {
+      assertThat(columns).as("열 목록은 한 번만 온다").isNull();
+      columns = value;
+    }
+
+    @Override
+    public Next row(List<QueryValue> values) {
+      rows.add(values);
+      return Next.CONTINUE;
+    }
+  }
+
+  /** 실제 런타임과 그 저장소에 만든 이 서버의 접속 정보 (읽기 사용자, 접속 제한 5 초, maxPoolSize 1). 닫으면 런타임과 그 풀이 닫힌다. */
+  final class QueryRuntime implements AutoCloseable {
+    final Path dataDir;
+    final ConfigurableApplicationContext context;
+    final RunReadOnlyQueryUseCase queries;
+    final ConnectionId id;
+
+    QueryRuntime(Path storeDir) {
+      dataDir = storeDir.resolve("data");
+      context = IntegrationRuntime.start(dataDir);
+      queries = context.getBean(RunReadOnlyQueryUseCase.class);
+      id =
+          context
+              .getBean(ConnectionCatalog.class)
+              .create(catalogInput(Map.of()), password(readerPassword()))
+              .id();
+    }
+
+    Collected run(ReadOnlyQuery query) {
+      Collected collected = new Collected();
+      collected.summary = queries.run(id, query, collected);
+      return collected;
+    }
+
+    Collected run(String sql) {
+      return run(ReadOnlyQuery.of(sql));
+    }
+
+    QueryFailedException failure(ReadOnlyQuery query) {
+      return failure(query, new Collected());
+    }
+
+    /** 실패해야 하는 조회. 소비자가 받은 것은 collected 에 남는다. */
+    QueryFailedException failure(ReadOnlyQuery query, Collected collected) {
+      try {
+        QueryResultSummary unexpected = queries.run(id, query, collected);
+        fail("조회가 성공했다: %s, 행 %d", unexpected, collected.rows.size());
+        return null;
+      } catch (QueryFailedException expected) {
+        assertThat(expected).hasNoCause();
+        return expected;
+      }
+    }
+
+    /** 런타임의 풀에서 연결 하나를 빌린다 (조회 경로가 쓰는 바로 그 풀). */
+    Connection borrow() throws SQLException {
+      return context.getBean(HikariConnectionPools.class).getConnection(id);
+    }
+
+    @Override
+    public void close() {
+      context.close();
+    }
+  }
+
+  /** 관찰한 열과 값 (시험 출력 전용: 값은 시험 표의 값이다). */
+  static String show(QueryValue value) {
+    if (value instanceof QueryValue.Bool v) {
+      return "Bool(" + v.value() + ")";
+    } else if (value instanceof QueryValue.Integer v) {
+      return "Integer(" + v.value() + ")";
+    } else if (value instanceof QueryValue.Decimal v) {
+      return "Decimal(" + v.value().toPlainString() + ")";
+    } else if (value instanceof QueryValue.Double v) {
+      return "Double(" + v.value() + ")";
+    } else if (value instanceof QueryValue.Text v) {
+      return "Text(" + v.value() + (v.truncated() ? ", truncated" : "") + ")";
+    } else if (value instanceof QueryValue.Binary v) {
+      StringBuilder hex = new StringBuilder();
+      for (byte b : v.value()) {
+        hex.append(String.format(Locale.ROOT, "%02x", b));
+      }
+      return "Binary(" + hex + (v.truncated() ? ", truncated" : "") + ")";
+    } else if (value instanceof QueryValue.Date v) {
+      return "Date(" + v.value() + ")";
+    } else if (value instanceof QueryValue.Time v) {
+      return "Time(" + v.value() + ")";
+    } else if (value instanceof QueryValue.TimeTz v) {
+      return "TimeTz(" + v.value() + ")";
+    } else if (value instanceof QueryValue.Timestamp v) {
+      return "Timestamp(" + v.value() + ")";
+    } else if (value instanceof QueryValue.TimestampTz v) {
+      return "TimestampTz(" + v.value() + ")";
+    } else if (value instanceof QueryValue.Unsupported v) {
+      return "Unsupported(" + v.typeName() + ")";
+    }
+    return String.valueOf(value);
+  }
+
+  static String describe(QueryFailedException failure) {
+    return failure.kind() + " " + failure.sqlState() + "/" + failure.vendorCode();
+  }
+
+  /**
+   * P1-12b AC9 (F3, F7): 형식 표를 실제 RunReadOnlyQueryUseCase 로 읽는다. 열 정보(JDBC 형식 번호, 형식 이름, 값 종류)와 값의
+   * 행, NULL 의 행이 하위 클래스의 관찰 표({@link #typeCases()})와 같다. 읽지 않는 형식(사람의 결정 B1 「자리표시, LOB은 읽음 (권장)」)은
+   * 두 행 모두 자리표시다. 관찰 표를 출력한다 (DATABASE_SUPPORT 의 표).
+   */
+  @Test
+  void queryPathReadsEveryMappedTypeAndNullsThroughTheRealUseCase(@TempDir Path storeDir) {
+    List<TypeCase> cases = typeCases();
+    String select =
+        "SELECT "
+            + cases.stream().map(TypeCase::column).collect(Collectors.joining(", "))
+            + " FROM "
+            + TYPES_TABLE
+            + " ORDER BY id";
+    Collected result;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      result = runtime.run(select);
+    }
+
+    assertThat(result.columns).hasSize(cases.size());
+    assertThat(result.rows).hasSize(2);
+    for (int i = 0; i < cases.size(); i++) {
+      ColumnInfo column = result.columns.get(i);
+      System.out.printf(
+          "[P1-12b] %s %-16s %-36s jdbcType=%d typeName=%s precision=%d scale=%d kind=%s"
+              + " value=%s null=%s%n",
+          spi().type(),
+          column.label(),
+          cases.get(i).ddl(),
+          column.jdbcType(),
+          column.typeName(),
+          column.precision(),
+          column.scale(),
+          column.kind(),
+          show(result.rows.get(0).get(i)),
+          show(result.rows.get(1).get(i)));
+    }
+    for (int i = 0; i < cases.size(); i++) {
+      TypeCase expected = cases.get(i);
+      ColumnInfo column = result.columns.get(i);
+      assertThat(column.label()).as("열 %d 의 이름", i + 1).isEqualToIgnoringCase(expected.column());
+      assertThat(column.jdbcType())
+          .as("%s 의 JDBC 형식 번호", expected.column())
+          .isEqualTo(expected.jdbcType());
+      assertThat(column.typeName())
+          .as("%s 의 형식 이름", expected.column())
+          .isEqualTo(expected.typeName());
+      assertThat(column.kind()).as("%s 의 값 종류", expected.column()).isEqualTo(expected.kind());
+      assertThat(result.rows.get(0).get(i))
+          .as("%s 의 값: %s", expected.column(), show(result.rows.get(0).get(i)))
+          .isEqualTo(expected.value());
+      assertThat(result.rows.get(1).get(i))
+          .as("%s 의 NULL", expected.column())
+          .isEqualTo(expected.nullValue());
+    }
+    assertThat(result.summary.rowCount()).isEqualTo(2);
+    assertThat(result.summary.truncated()).isFalse();
+  }
+
+  /**
+   * P1-12b AC10 (F4): 조회 경로의 INSERT, UPDATE, DELETE (Oracle 은 MERGE 도) 는 읽기 전용 트랜잭션이 거부한다
+   * (READ_ONLY_VIOLATION, 관찰한 SQLState 와 오류 코드). 관리자가 본 표의 행 수와 내용은 그대로다. 대조: 같은 읽기 사용자가 풀 밖의 일반
+   * 연결로는 쓸 수 있다 (권한이 아니라 조회 경로가 막는다).
+   */
+  @Test
+  void queryPathRefusesEveryWriteWithReadOnlyViolation(@TempDir Path storeDir) throws Exception {
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement()) {
+      statement.executeUpdate("INSERT INTO " + TABLE + " VALUES (7)");
+    }
+    try {
+      Map<String, QueryFailedException> refused = new LinkedHashMap<>();
+      try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+        for (String write : writeStatements()) {
+          refused.put(write, runtime.failure(ReadOnlyQuery.of(write)));
+        }
+      }
+      refused.forEach(
+          (write, failure) ->
+              System.out.printf(
+                  "[P1-12b] %s query path %s: %s%n", spi().type(), write, describe(failure)));
+      refused.forEach(
+          (write, failure) -> {
+            assertThat(failure.kind()).as(write).isEqualTo(QueryFailureKind.READ_ONLY_VIOLATION);
+            assertThat(Codes.of(failure)).as(write).isEqualTo(readOnlyViolationCodes());
+            assertThat(failure).hasMessage(QueryFailureKind.READ_ONLY_VIOLATION.message());
+          });
+      assertThat(probeIds()).as("조회 경로의 쓰기 뒤 표").containsExactly(7);
+
+      try (Connection plain = readerPlainConnection();
+          Statement statement = plain.createStatement()) {
+        assertThat(statement.executeUpdate("UPDATE " + TABLE + " SET id = 8 WHERE id = 7"))
+            .as("대조: 같은 사용자의 일반 연결")
+            .isEqualTo(1);
+      }
+      assertThat(probeIds()).containsExactly(8);
+    } finally {
+      deleteProbeRows();
+    }
+  }
+
+  /**
+   * P1-12b AC11 (F4): maxPoolSize 1 의 풀(연결 하나)에서 조회 경로가 연결을 되돌려 놓는다. 성공한 조회 뒤와 실패한 조회 뒤(C2-R1 부터는
+   * 내보낸 뒤의 새 연결) 모두 다음에 빌린 연결은 getAutoCommit() true, isReadOnly() true 이고, 그다음 조회가 된다 (Oracle 에서
+   * ORA-01453 이 없다). 풀 연결을 날것으로 빌려 세션을 읽기·쓰기로 되돌리고({@link #sessionReadWriteSql()}) INSERT 가 들어가는 것을
+   * 본 뒤에도, 조회 경로의 INSERT 는 조회마다의 읽기 전용 트랜잭션이 거부한다.
+   */
+  @Test
+  void queryPathLeavesThePooledConnectionResetAndRefusesWritesAfterTheSessionWasMadeReadWrite(
+      @TempDir Path storeDir) throws Exception {
+    String selectOne = spi().validationQuery();
+    List<String> states = new ArrayList<>();
+    QueryFailedException refused;
+    List<Integer> idsAfter;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      assertThat(runtime.run(selectOne).rows).as("첫 조회").hasSize(1);
+      states.add("after success: " + borrowedState(runtime));
+
+      try (Connection raw = runtime.borrow();
+          Statement statement = raw.createStatement()) {
+        Optional<String> readWrite = sessionReadWriteSql();
+        if (readWrite.isPresent()) {
+          statement.execute(readWrite.get());
+        }
+        assertThat(statement.executeUpdate("INSERT INTO " + TABLE + " VALUES (11)"))
+            .as("대조: 날것의 풀 연결 (%s) 의 INSERT", readWrite.orElse("세션 읽기 전용 없음"))
+            .isEqualTo(1);
+      }
+      assertThat(probeIds()).containsExactly(11);
+
+      refused = runtime.failure(ReadOnlyQuery.of("INSERT INTO " + TABLE + " VALUES (12)"));
+      states.add("after failure: " + borrowedState(runtime));
+
+      assertThat(runtime.run(selectOne).rows).as("실패 뒤의 조회").hasSize(1);
+      states.add("after the next success: " + borrowedState(runtime));
+    } finally {
+      // 실패해도 다음 시험의 표가 비어 있게 지운다.
+      idsAfter = probeIds();
+      deleteProbeRows();
+    }
+    assertThat(idsAfter).as("조회 경로의 INSERT 뒤 표").containsExactly(11);
+    System.out.printf(
+        "[P1-12b] %s session read-write then query-path INSERT: %s; borrowed: %s%n",
+        spi().type(), describe(refused), states);
+    assertThat(refused.kind()).isEqualTo(QueryFailureKind.READ_ONLY_VIOLATION);
+    assertThat(Codes.of(refused)).isEqualTo(readOnlyViolationCodes());
+    assertThat(states)
+        .containsExactly(
+            "after success: autoCommit=true readOnly=true",
+            "after failure: autoCommit=true readOnly=true",
+            "after the next success: autoCommit=true readOnly=true");
+  }
+
+  /**
+   * P1-12b AC19 (F13, 사람의 결정 B4 「둘 다 적용 (권장)」): maxPoolSize 1 의 풀에서 조회 경로가 세션을 바꾸는 문장({@link
+   * #sessionChangeSql()})을 실행하면 NOT_A_QUERY 이고 그 연결은 풀에서 나간다. 다음 조회는 새 물리 연결에서 돌고(물리 연결의 식별 값이 다르다)
+   * 그 문장의 세션 바꿈이 보이지 않는다. 대조: 날것의 풀 연결에서 같은 문장을 실행하면 같은 연결의 조회에 바꿈이 보인다 (조사 조회가 바꿈을 볼 수 있다). 끝에 읽기
+   * 사용자의 세션이 남지 않는다.
+   */
+  @Test
+  void aNotAQueryStatementsConnectionIsEvictedAndItsSessionChangeIsGone(@TempDir Path storeDir)
+      throws Exception {
+    List<String> before;
+    QueryFailedException changed;
+    List<String> after;
+    List<String> rawControl;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      before = probe(runtime.run(sessionProbeSql()));
+      changed = runtime.failure(ReadOnlyQuery.of(sessionChangeSql()));
+      after = probe(runtime.run(sessionProbeSql()));
+      try (Connection raw = runtime.borrow();
+          Statement statement = raw.createStatement()) {
+        statement.execute(sessionChangeSql());
+        try (ResultSet rows = statement.executeQuery(sessionProbeSql())) {
+          assertThat(rows.next()).isTrue();
+          rawControl = List.of(rows.getString(1), rows.getString(2));
+        }
+        // 날것의 연결의 바꿈은 이 연결과 함께 풀로 돌아가지만, 바로 아래에서 런타임을 닫아 풀째 버린다.
+      }
+    }
+    System.out.printf(
+        "[P1-12b] %s AC19 %s: before %s; query path %s -> %s; after %s; raw control %s%n",
+        spi().type(),
+        sessionProbeSql(),
+        before,
+        sessionChangeSql(),
+        describe(changed),
+        after,
+        rawControl);
+    assertThat(changed.kind()).isEqualTo(QueryFailureKind.NOT_A_QUERY);
+    assertThat(before.get(1)).as("새 세션의 값").isEqualTo(sessionValueBefore());
+    assertThat(after.get(0)).as("NOT_A_QUERY 뒤 물리 연결").isNotEqualTo(before.get(0));
+    assertThat(after.get(1)).as("NOT_A_QUERY 뒤 세션 값").isEqualTo(sessionValueBefore());
+    assertThat(rawControl.get(1)).as("대조: 같은 연결에서는 바꿈이 보인다").isEqualTo(sessionValueChanged());
+    assertThat(awaitSessions(0, Duration.ofSeconds(15))).as("런타임을 닫은 뒤 세션").isZero();
+  }
+
+  /**
+   * P1-12b AC20 (F14, 사람의 결정 B5 「사후 감지+기록 (권장)」): maxPoolSize 1 의 풀에서 조회 경로로 한 호출의 여러 문장({@link
+   * #multiStatementWriteSql()})을 보낸다. 소비자는 열도 행도 받지 않는다. 결과의 분류와 코드, 연결을 내보냈는지(조사 조회 {@link
+   * #sessionProbeSql()} 의 물리 연결 식별 값이 바뀌었는가), 쓰기가 확정되었는지(관리자가 본 시험 표)를 관찰한 대로 고정한다. 확정된 쓰기는 되돌릴 수
+   * 없는 남는 위험이다: 시험은 그것을 숨기지 않고 고정한다. 시험 표는 끝에 비운다.
+   */
+  @Test
+  void aCallWithSeveralStatementsHasThePinnedOutcome(@TempDir Path storeDir) throws Exception {
+    Collected seen = new Collected();
+    QueryFailedException failure;
+    List<String> before;
+    List<String> after;
+    List<Integer> ids;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      before = probe(runtime.run(sessionProbeSql()));
+      failure = runtime.failure(ReadOnlyQuery.of(multiStatementWriteSql()), seen);
+      after = probe(runtime.run(sessionProbeSql()));
+    } finally {
+      ids = probeIds();
+      deleteProbeRows();
+    }
+    MultiStatementOutcome observed =
+        new MultiStatementOutcome(
+            describe(failure),
+            !after.get(0).equals(before.get(0)),
+            ids.contains(MULTI_STATEMENT_ID));
+    System.out.printf(
+        "[P1-12b] %s AC20 %s: %s; connection %s -> %s; table after %s%n",
+        spi().type(), multiStatementWriteSql(), describe(failure), before, after, ids);
+    assertThat(seen.columns).as("소비자는 열 목록을 받지 않았다").isNull();
+    assertThat(seen.rows).as("소비자는 행을 받지 않았다").isEmpty();
+    assertThat(failure).hasMessage(failure.kind().message());
+    assertThat(ids).as("시험 표에는 그 쓰기 말고 없다").allMatch(id -> id == MULTI_STATEMENT_ID);
+    assertThat(observed).isEqualTo(expectedMultiStatementOutcome());
+    assertThat(awaitSessions(0, Duration.ofSeconds(15))).as("런타임을 닫은 뒤 세션").isZero();
+  }
+
+  /**
+   * C2-R1 (Queen 의 정함, 사람의 결정 B5 의 목표): 한 런타임(maxPoolSize 1)에서 본 실패한 세션 바꿈.
+   *
+   * @param before 실패 전 조사 조회 (물리 연결의 식별 값, 세션 값)
+   * @param failure 조회 경로의 실패
+   * @param after 실패 뒤 조회 경로의 조사 조회
+   * @param rawFailure 대조: 날것의 풀 연결에서 같은 문장의 실패 ("SQLState/오류 코드")
+   * @param rawControl 대조: 그 날것의 연결에서 실패 바로 뒤의 조사 조회
+   */
+  record FailedSessionChange(
+      List<String> before,
+      QueryFailedException failure,
+      List<String> after,
+      String rawFailure,
+      List<String> rawControl) {}
+
+  /**
+   * C2-R1: 세션을 바꾼 다음 실패하는 문장(failing)을 조회 경로로 실행하고 앞뒤를 조사 조회(probeSql, 열 둘 글)로 본다. 대조로 같은 풀(연결 하나)의
+   * 날것의 연결에서 같은 문장을 실행해 실패시키고 같은 연결에서 조사한다: 내보내지 않으면 바꿈이 남는가. 날것의 연결의 바꿈은 풀로 돌아가지만 바로 런타임을 닫아 풀째
+   * 버린다.
+   */
+  FailedSessionChange failedSessionChange(Path storeDir, String failing, String probeSql)
+      throws SQLException {
+    List<String> before;
+    QueryFailedException failure;
+    List<String> after;
+    String rawFailure;
+    List<String> rawControl;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      before = probe(runtime.run(probeSql));
+      failure = runtime.failure(ReadOnlyQuery.of(failing));
+      after = probe(runtime.run(probeSql));
+      try (Connection raw = runtime.borrow();
+          Statement statement = raw.createStatement()) {
+        try {
+          statement.execute(failing);
+          rawFailure = "no failure";
+        } catch (SQLException expected) {
+          rawFailure = expected.getSQLState() + "/" + expected.getErrorCode();
+        }
+        try (ResultSet rows = statement.executeQuery(probeSql)) {
+          assertThat(rows.next()).isTrue();
+          rawControl = List.of(rows.getString(1), rows.getString(2));
+        }
+      }
+    }
+    System.out.printf(
+        "[P1-12b] %s C2-R1 %s: before %s; query path %s; after %s; raw control %s then %s%n",
+        spi().type(), failing, before, describe(failure), after, rawFailure, rawControl);
+    return new FailedSessionChange(before, failure, after, rawFailure, rawControl);
+  }
+
+  /** 조사 조회의 결과 (행 하나, 열 둘, 글). */
+  static List<String> probe(Collected result) {
+    assertThat(result.rows).hasSize(1);
+    List<String> values = new ArrayList<>();
+    for (QueryValue value : result.rows.get(0)) {
+      assertThat(value).as("조사 값은 글이다: %s", show(value)).isInstanceOf(QueryValue.Text.class);
+      values.add(((QueryValue.Text) value).value());
+    }
+    assertThat(values).hasSize(2);
+    return values;
+  }
+
+  private static String borrowedState(QueryRuntime runtime) throws SQLException {
+    try (Connection connection = runtime.borrow()) {
+      return "autoCommit=" + connection.getAutoCommit() + " readOnly=" + connection.isReadOnly();
+    }
+  }
+
+  /**
+   * P1-12b AC12 (F5, F6): 제한 시간 1 초의 조회에서 1 초 안에 끝나지 않는 문장({@link #queryTimeoutSql()}: MariaDB
+   * {@code SELECT SLEEP(5)}, PostgreSQL {@code SELECT pg_sleep(5)}, Oracle 은 CPU 를 쓰는 SELECT)은 1 초
+   * + 5 초 안에 TIMEOUT 이다 (관찰한 SQLState 와 오류 코드). 그 뒤 같은 풀(maxPoolSize 1)로 {@code SELECT 1} 이 되고 읽기
+   * 사용자의 세션은 하나뿐이다. 런타임을 닫으면 세션이 남지 않는다.
+   */
+  @Test
+  void queryPathTimesOutAServerSleepAndThePoolStaysUsable(@TempDir Path storeDir) throws Exception {
+    QueryFailedException timedOut;
+    Duration elapsed;
+    int openSessions;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      long start = System.nanoTime();
+      timedOut = runtime.failure(ReadOnlyQuery.of(queryTimeoutSql()).withTimeout(QUERY_TIMEOUT));
+      elapsed = Duration.ofNanos(System.nanoTime() - start);
+      System.out.printf(
+          "[P1-12b] %s %s with timeout %d s: %s after %d ms%n",
+          spi().type(),
+          queryTimeoutSql(),
+          QUERY_TIMEOUT.toSeconds(),
+          describe(timedOut),
+          elapsed.toMillis());
+
+      Collected after = runtime.run(spi().validationQuery());
+      assertThat(after.rows).as("제한 시간 뒤 같은 풀의 조회").hasSize(1);
+      openSessions = awaitSessions(1, Duration.ofSeconds(10));
+    }
+    assertThat(timedOut.kind()).isEqualTo(QueryFailureKind.TIMEOUT);
+    assertThat(timedOut).hasMessage(QueryFailureKind.TIMEOUT.message());
+    assertThat(Codes.of(timedOut)).isEqualTo(queryTimeoutCodes());
+    assertThat(elapsed).isLessThan(QUERY_TIMEOUT.plus(TIMEOUT_ALLOWANCE));
+    assertThat(openSessions).as("제한 시간 뒤 읽기 사용자의 세션 (풀의 연결 하나)").isEqualTo(1);
+    assertThat(awaitSessions(0, Duration.ofSeconds(15))).as("런타임을 닫은 뒤 세션").isZero();
+  }
+
+  /**
+   * P1-12b AC13 (F8): 만든 행({@link #rowSourceSql})이 최대 행 수 N 보다 5 개 많으면 N 개를 주고 잘렸다고 표시한다. 정확히 N 개면
+   * 잘리지 않는다. fetchSize 5,000 (사람의 결정 B2 의 상한)으로 7,005 행 중 7,000 행을 차례로 읽는다.
+   */
+  @Test
+  void queryPathDeliversAtMostMaxRowsAndMarksTheRestTruncated(@TempDir Path storeDir) {
+    Collected over;
+    Collected exact;
+    Collected large;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      over = runtime.run(ReadOnlyQuery.of(rowSourceSql(15)).withMaxRows(10));
+      exact = runtime.run(ReadOnlyQuery.of(rowSourceSql(10)).withMaxRows(10));
+      large =
+          runtime.run(
+              ReadOnlyQuery.of(rowSourceSql(7_005))
+                  .withMaxRows(7_000)
+                  .withFetchSize(ReadOnlyQuery.MAX_FETCH_SIZE));
+    }
+    System.out.printf(
+        "[P1-12b] %s row source: column %s kind=%s; 15/10 -> %s; 10/10 -> %s; 7005/7000"
+            + " fetchSize 5000 -> %s%n",
+        spi().type(),
+        over.columns.get(0).typeName(),
+        over.columns.get(0).kind(),
+        over.summary,
+        exact.summary,
+        large.summary);
+    assertThat(over.rows).hasSize(10);
+    assertThat(over.summary.rowCount()).isEqualTo(10);
+    assertThat(over.summary.truncated()).isTrue();
+    assertThat(exact.rows).hasSize(10);
+    assertThat(exact.summary.truncated()).isFalse();
+    assertThat(large.rows).hasSize(7_000);
+    assertThat(large.summary.rowCount()).isEqualTo(7_000);
+    assertThat(large.summary.truncated()).isTrue();
+    for (Collected result : List.of(over, exact, large)) {
+      for (int i = 0; i < result.rows.size(); i++) {
+        assertThat(number(result.rows.get(i).get(0))).as("행 %d", i + 1).isEqualTo(i + 1L);
+      }
+    }
+  }
+
+  private static long number(QueryValue value) {
+    if (value instanceof QueryValue.Integer v) {
+      return v.value();
+    }
+    if (value instanceof QueryValue.Decimal v) {
+      return v.value().longValueExact();
+    }
+    throw new AssertionError("정수가 아니다: " + show(value));
+  }
+
+  /**
+   * P1-12b AC14 (남는 위험의 관찰): 표를 만들 권한이 있는 읽기 사용자가 조회 경로로 CREATE TABLE 을 실행한다 (maxPoolSize 1 의 같은
+   * 풀이다. C2-R1 부터 실패한 단계의 연결은 내보내므로 다음 단계는 새 연결에서 돈다). 세션 읽기 전용이 있는 서버(MariaDB, PostgreSQL)는 이어서
+   * (1) 조회 경로로 세션을 읽기·쓰기로 되돌리는 문장을 실행하고 다시 CREATE TABLE, (2) 날것의 풀 연결로 세션을 읽기·쓰기로 되돌리고 다시 CREATE
+   * TABLE (조회마다의 읽기 전용 트랜잭션만 남은 경우). 각 단계의 결과(거부의 분류와 코드, 또는 실행된 뒤의 NOT_A_QUERY)와 표가 생겼는지를 관찰한 대로
+   * 고정한다. 생긴 표는 관리자가 지운다.
+   */
+  @Test
+  void queryPathCreateTableOutcomeIsTheObservedOne(@TempDir Path storeDir) throws Exception {
+    List<DdlOutcome> observed = new ArrayList<>();
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      observed.add(createTableThroughTheQueryPath(runtime, DDL_IN_POOL_SESSION));
+      Optional<String> readWrite = sessionReadWriteSql();
+      if (readWrite.isPresent()) {
+        QueryFailedException set = runtime.failure(ReadOnlyQuery.of(readWrite.get()));
+        observed.add(
+            new DdlOutcome(
+                SET_READ_WRITE_THROUGH_QUERY_PATH,
+                describe(set),
+                countWithAdmin(ddlTableCountSql()) > 0));
+        observed.add(createTableThroughTheQueryPath(runtime, DDL_AFTER_QUERY_PATH_SET));
+        try (Connection raw = runtime.borrow();
+            Statement statement = raw.createStatement()) {
+          statement.execute(readWrite.get());
+        }
+        observed.add(createTableThroughTheQueryPath(runtime, DDL_AFTER_RAW_SET));
+      }
+    }
+    observed.forEach(
+        step ->
+            System.out.printf(
+                "[P1-12b] %s AC14 %s (%s): %s, table created=%s%n",
+                spi().type(),
+                step.step(),
+                step.step().equals(SET_READ_WRITE_THROUGH_QUERY_PATH)
+                    ? sessionReadWriteSql().orElseThrow()
+                    : createTableSql(),
+                step.outcome(),
+                step.tableCreated()));
+    assertThat(observed).isEqualTo(expectedCreateTableOutcomes());
+  }
+
+  private DdlOutcome createTableThroughTheQueryPath(QueryRuntime runtime, String session)
+      throws SQLException {
+    QueryFailedException failure;
+    boolean created;
+    try {
+      failure = runtime.failure(ReadOnlyQuery.of(createTableSql()));
+    } finally {
+      created = countWithAdmin(ddlTableCountSql()) > 0;
+      if (created) {
+        try (Connection admin = adminConnection();
+            Statement statement = admin.createStatement()) {
+          statement.execute(dropDdlTableSql());
+        }
+      }
+    }
+    return new DdlOutcome(session, describe(failure), created);
+  }
+
+  /**
+   * P1-12b AC15: 성공한 조회, 실패한 조회(없는 표의 이름이 드라이버 메시지의 표지다), 제한 시간에 걸린 조회 모두에서 읽기 사용자의 비밀번호는 로그(가장 낮은
+   * 수준, 모든 로거), 결과, QueryFailedException 사슬, SQLite 저장소 파일 어디에도 없다. 드라이버 메시지의 표지와 SQL 글은
+   * com.queryhub 과 com.zaxxer.hikari 의 로그(TRACE)와 예외 사슬에 없다.
+   */
+  @Test
+  void queryPathLeaksNeitherThePasswordNorTheDriverMessage(@TempDir Path storeDir)
+      throws Exception {
+    String sentinel = "qh_sentinel_" + UUID.randomUUID().toString().replace("-", "");
+    List<String> seen = new ArrayList<>();
+    String allLogs;
+    String ownLogs;
+    Path dataDir;
+    QueryFailedException missing;
+    QueryFailedException timedOut;
+    try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      dataDir = runtime.dataDir;
+      try (SecretCapture capture = new SecretCapture()) {
+        Collected success = runtime.run(spi().validationQuery());
+        seen.add(success.summary.toString());
+        seen.add(success.columns.toString());
+        success.rows.forEach(row -> row.forEach(value -> seen.add(show(value))));
+
+        missing = runtime.failure(ReadOnlyQuery.of("SELECT id FROM " + sentinel));
+        timedOut = runtime.failure(ReadOnlyQuery.of(queryTimeoutSql()).withTimeout(QUERY_TIMEOUT));
+        for (QueryFailedException failure : List.of(missing, timedOut)) {
+          seen.add(SecretCapture.describe(failure));
+          seen.add(failure.toString());
+        }
+        allLogs = capture.text();
+        ownLogs = capture.text("com.queryhub", "com.zaxxer.hikari");
+        assertThat(capture.eventCount("com.queryhub")).as("붙잡은 우리 로그").isPositive();
+      }
+    }
+    assertThat(missing.kind()).isEqualTo(QueryFailureKind.QUERY_FAILED);
+    assertThat(timedOut.kind()).isEqualTo(QueryFailureKind.TIMEOUT);
+    assertThat(ownLogs).as("실패한 조회의 INFO 줄").contains("업무 DB 조회 실패");
+
+    assertThat(allLogs).as("모든 로그").doesNotContain(readerPassword());
+    assertThat(seen).as("결과와 예외").noneMatch(text -> text.contains(readerPassword()));
+    String latin1 =
+        new String(readerPassword().getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
+    List<String> storeFiles = storeFileContents(dataDir);
+    assertThat(storeFiles).isNotEmpty();
+    assertThat(storeFiles).as("저장소 파일").noneMatch(bytes -> bytes.contains(latin1));
+
+    assertThat(ownLogs.toLowerCase(Locale.ROOT))
+        .as("com.queryhub, com.zaxxer.hikari 로그의 드라이버 메시지 표지와 SQL")
+        .doesNotContain(sentinel);
+    assertThat(seen)
+        .as("결과와 예외의 드라이버 메시지 표지")
+        .noneMatch(text -> text.toLowerCase(Locale.ROOT).contains(sentinel));
+  }
+
+  private static List<String> storeFileContents(Path dataDir) throws IOException {
+    List<String> contents = new ArrayList<>();
+    for (String file : List.of("queryhub.db", "queryhub.db-wal", "queryhub.db-shm")) {
+      Path path = dataDir.resolve(file);
+      if (Files.exists(path)) {
+        contents.add(new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1));
+      }
+    }
+    return contents;
+  }
+
+  /** 관리자가 본 시험 표의 id (작은 것부터). */
+  List<Integer> probeIds() throws SQLException {
+    List<Integer> ids = new ArrayList<>();
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement();
+        ResultSet rows = statement.executeQuery("SELECT id FROM " + TABLE + " ORDER BY id")) {
+      while (rows.next()) {
+        ids.add(rows.getInt(1));
+      }
+    }
+    return ids;
+  }
+
+  void deleteProbeRows() throws SQLException {
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement()) {
+      statement.executeUpdate("DELETE FROM " + TABLE);
+    }
+  }
+
+  int countWithAdmin(String sql) throws SQLException {
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement();
+        ResultSet rows = statement.executeQuery(sql)) {
+      assertThat(rows.next()).as(sql).isTrue();
+      return rows.getInt(1);
+    }
   }
 
   static List<String> awaitNoThread(String prefix, Duration limit) throws InterruptedException {

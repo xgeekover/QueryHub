@@ -24,7 +24,7 @@ Phase 0 은 마지막 태스크 P0-D 의 커밋(d0b0f0f, 2026-11-20)으로 완�
 
 일곱째 태스크 P1-07(bb0cd8c (2026-11-23))은 업무 DB 연결의 첫 부분이다. 공통 모듈 `adapter-dbprovider` 와 MariaDB·PostgreSQL Provider 가 검사한 필드로 URL 을 만들고, TLS 모드 말고는 드라이버 옵션을 거부하고, `Driver.connect` 로 연결을 시험하고, 연결마다 읽기 전용 풀을 연다([ADR-027](docs/ADR/ADR-027-database-provider.md)). P1-06 리뷰 후속 N1–N7 로 Metadata 저장소의 롤백 저널 안내, 파일 규칙, `open_mode=2`, UNC 실제 경로 검사도 고쳤다.
 
-그 뒤의 태스크도 끝났다(아래 표). P1-07a(1bcf01b (2026-11-24))·P1-07b(019a9b8 (2026-11-24))·P1-07c(e842b66 (2026-11-28))는 Windows CI 의 실패를 고쳤고(P1-07c 는 P1-08a 리뷰 후속도 했다), P1-08a(5bd3315 (2026-11-24))는 P1-07 리뷰 후속, P1-08b(1b04434 (2026-12-06))는 연결 저장, P1-09(caf7a72 (2026-12-07))는 관리 API 의 연결 리소스, P1-10(a2b6c39 (2026-12-07))은 Oracle Provider, P1-10a(1b30d29 (2026-12-07))는 Oracle 통합 시험의 이미지를 CI 에서만 받기, P1-11(720bb64 (2026-12-08))은 MSSQL(SQL Server) Provider 다. 지금은 P1-12(Phase 1 마무리)를 진행 중이다. 한 태스크로는 커서 P1-12a → P1-12b → P1-12c → P1-12e → P1-08c → P1-12g → P1-12h 순서의 하위 태스크로 나눴다. P1-12a(c1d7884 (2026-12-08))는 풀 경화와 P1-11 후속이다.
+그 뒤의 태스크도 끝났다(아래 표). P1-07a(1bcf01b (2026-11-24))·P1-07b(019a9b8 (2026-11-24))·P1-07c(e842b66 (2026-11-28))는 Windows CI 의 실패를 고쳤고(P1-07c 는 P1-08a 리뷰 후속도 했다), P1-08a(5bd3315 (2026-11-24))는 P1-07 리뷰 후속, P1-08b(1b04434 (2026-12-06))는 연결 저장, P1-09(caf7a72 (2026-12-07))는 관리 API 의 연결 리소스, P1-10(a2b6c39 (2026-12-07))은 Oracle Provider, P1-10a(1b30d29 (2026-12-07))는 Oracle 통합 시험의 이미지를 CI 에서만 받기, P1-11(720bb64 (2026-12-08))은 MSSQL(SQL Server) Provider 다. 지금은 P1-12(Phase 1 마무리)를 진행 중이다. 한 태스크로는 커서 P1-12a → P1-12b → P1-12c → P1-12e → P1-08c → P1-12g → P1-12h 순서의 하위 태스크로 나눴다. P1-12a(c1d7884 (2026-12-08))는 풀 경화와 P1-11 후속이다. P1-12a1(b1e3abe (2026-12-09))은 Linux CI 에서 한 번 실패한 desktop 감독 시험(ETXTBSY)을 테스트 코드에서 고쳤다. 그 코드의 CI 실행 48150372807 은 성공했다(macOS 작업은 러너가 배정되지 않아 다시 돌렸다. Linux 의 녹색 실행 한 번이고 경쟁이 없어졌다는 증명은 아니다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1). P1-12b(커밋 전)는 MariaDB·PostgreSQL·Oracle 의 내부 읽기 전용 조회 경로다([ADR-032](docs/ADR/ADR-032-read-only-query-path.md)).
 
 | 구분 | 내용 |
 |---|---|
@@ -47,6 +47,8 @@ Phase 0 은 마지막 태스크 P0-D 의 커밋(d0b0f0f, 2026-11-20)으로 완�
 | 구현됨 (P1-10, a2b6c39 (2026-12-07)) | Oracle Provider([ADR-030](docs/ADR/ADR-030-oracle-provider.md)): 서비스 이름 URL, Provider 가 해석하는 TLS 옵션 `sslMode`, TNS 관리 디렉터리의 파일을 막는 고정 속성, 따옴표 없는 사용자 이름. 연결 시험과 풀까지이고 쓰기 거부는 P1-12b |
 | 구현됨 (P1-10a, 1b30d29 (2026-12-07)) | Oracle 통합 시험의 이미지를 CI 에서만 받기 |
 | 구현됨 (P1-11, 720bb64 (2026-12-08)) | MSSQL(SQL Server) Provider([ADR-031](docs/ADR/ADR-031-mssql-provider.md)): 드라이버만, 상수 URL 과 고정 속성, TLS 옵션 `sslMode` 기본 verify-full, 역슬래시 사용자 이름 거부, 통합 시험 없음 |
+| 구현됨 (P1-12a1, b1e3abe (2026-12-09)) | desktop 감독 시험의 ETXTBSY 경쟁(테스트 코드)과 P1-12a 후속 |
+| 구현됨 (P1-12b, 커밋 전) | 내부 읽기 전용 조회 경로([ADR-032](docs/ADR/ADR-032-read-only-query-path.md)): MariaDB·PostgreSQL·Oracle 의 SELECT, JDK 형식의 값(바꾸지 않는 형식은 자리 표시), 조회 제한 시간, 최대 행 수와 잘림, 조회마다 읽기 전용 트랜잭션과 늘 rollback(단일 INSERT·UPDATE·DELETE 는 세 DB 모두 거부, Oracle 포함), 여러 결과의 호출(`MULTIPLE_STATEMENTS`)의 감지, 실패한 조회의 연결 내보내기(성공한 조회만 풀로 돌아간다). 한 호출이 쓰기를 커밋하는 길(Oracle 의 DDL·PL/SQL 안의 COMMIT, PostgreSQL 의 여러 문장, MariaDB 의 겹친 `SET STATEMENT` DDL)은 남는 위험이다([docs/BACKLOG.md](docs/BACKLOG.md) P112B-1, P112B-10–P112B-12). HTTP 는 없고 SQL Server 는 P1-12c 까지 거부한다 |
 | 진행 중 (P1-12) | Phase 1 마무리. 하위 태스크 순서: P1-12a(풀 경화와 P1-11 후속) → P1-12b(업무 조회 경로: SELECT, JDBC 타입 변환, 문장 제한 시간, Oracle 의 읽기 전용 트랜잭션) → P1-12c(SQL Server 의 읽기 전용, 쓰기 권한 경고) → P1-12e(설정 경화) → P1-08c → P1-12g(Gradle 의존성 검증, CI-2) → P1-12h(Phase 1 보고) |
 | 계획 | SQL 저장소(Phase 2), API 관리(Phase 3), API 런타임·API Key(Phase 4), Export(Phase 5), Desktop UI·운영 지표 화면(Phase 6), 모니터링과 운영 지표 수집(Phase 7), 배포·Dockerfile(Phase 8) |
 
@@ -133,10 +135,10 @@ pnpm --dir desktop tauri dev
 |---|---|
 | [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | 명세 원문(2026-11-15, 그대로 보존)과 승인된 추가 요구사항(AR-0 설계 결정 D1–D4, AR-1 런타임 운영 지표, AR-2 Java 17 과 내장 SQLite) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 전체 구조, 단일 포트, Desktop 과 Runtime(셸의 감독, 상태와 버튼, 멈추는 방식), 모듈 규칙, 기술 스택, Phase 계획, 위험, 설계와 다른 구현 |
-| [docs/ADR/README.md](docs/ADR/README.md) | 아키텍처 결정 기록 ADR-001..ADR-026, 상태 규칙과 템플릿 |
+| [docs/ADR/README.md](docs/ADR/README.md) | 아키텍처 결정 기록 ADR-001..ADR-032, 상태 규칙과 템플릿 |
 | [docs/ERD.md](docs/ERD.md) | Metadata 저장소의 파일 배치와 테이블(`app_setting`, SQLite DDL), ERD 초안, 마이그레이션 규칙 |
 | [docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md) | 엔드포인트, 공통 응답 형식, 오류 코드와 HTTP 상태, X-Request-Id, 관리 API CORS, 계획된 데이터·관리 API |
-| [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) | Metadata 저장소(내장 SQLite: 드라이버, 라이선스, 크기, 연결 설정, 네이티브 20개와 검증 상태)와 업무 DB 4종(MariaDB, PostgreSQL, Oracle, SQL Server: 드라이버, 연결 동작, TLS 모드, 시험한 이미지. 네 Provider 모두 연결 시험과 풀이 구현됐고 조회는 P1-12b) |
+| [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) | Metadata 저장소(내장 SQLite: 드라이버, 라이선스, 크기, 연결 설정, 네이티브 20개와 검증 상태)와 업무 DB 4종(MariaDB, PostgreSQL, Oracle, SQL Server: 드라이버, 연결 동작, TLS 모드, 시험한 이미지. 네 Provider 모두 연결 시험과 풀이 구현됐다. MariaDB·PostgreSQL·Oracle 의 조회 경로와 관찰한 형식 표는 P1-12b, SQL Server 의 조회는 P1-12c) |
 | [docs/SECURITY.md](docs/SECURITY.md) | 명세 9절 정책과 상태, 구현된 통제, 관리자 토큰, 마스터 키, Metadata 저장소 파일 규칙과 백업의 민감도, 자식 환경 허용 목록, 알려진 빈 곳 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 준비물, 데이터 디렉터리(설정 파일, 네이티브 디렉터리, 로컬 디스크, 런타임 하나), 백업·복구, 런타임 실행, 관리자 토큰, 마스터 키, Desktop 셸 실행과 변수, 서명 없는 번들 |
 | [docs/TEST_PLAN.md](docs/TEST_PLAN.md) | 테스트 계층, 게이트 스크립트와 거짓 통과 방어, 게이트 범위, CI 와 그 실행 결과, 테스트 수, 명세 12절 기준, 문서 점검 절차 |

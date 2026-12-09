@@ -2,7 +2,7 @@
 
 - 상태: 승인됨
 - 날짜: 2026-11-15
-- 구현: 계획 (Phase 2)
+- 구현: 일부 구현 (P1-12b (커밋 전)). 층 2(결정 2, 실행 때의 읽기 전용 트랜잭션)는 MariaDB·PostgreSQL·Oracle 의 내부 조회 경로에 구현됐다: 조회마다 autoCommit 끔, `SET TRANSACTION READ ONLY`, 끝은 늘 rollback, MariaDB·PostgreSQL 은 세션 읽기 전용이 한 겹 더([ADR-032](ADR-032-read-only-query-path.md)). SQL Server 는 P1-12c(늘 롤백하는 트랜잭션, AR-8 Q2)까지 조회를 거부한다. 층 1(결정 1, 파서와 `SqlInspector`)은 계획 (Phase 2): Phase 1 은 조회 경로가 내부 전용이라(AR-8 Q1) 코드와 시험만 SQL 을 준다. 층 3(결정 3)은 문서의 권장뿐이고 쓰기 권한 경고는 P1-12c 다(AR-8 Q6). 실측: 단일 INSERT·UPDATE·DELETE(Oracle 은 MERGE 도)는 세 DB 모두 거부된다. 그래도 한 호출이 쓰기를 커밋할 수 있다: Oracle 의 DDL(암묵 커밋, BACKLOG P112B-1)과 PL/SQL 안의 COMMIT 뒤의 DML(P112B-10), PostgreSQL 의 여러 문장 `…; COMMIT; BEGIN READ WRITE; INSERT …`(MULTIPLE_STATEMENTS 로 실패하고 연결을 내보내지만 쓰기는 이미 커밋됐다, P112B-11), MariaDB 의 `SET STATEMENT transaction_read_only=0 FOR <DDL>`(P112B-12, 사람의 결정 B6). MariaDB 의 여러 문장은 드라이버가 거부한다(42000/1064)
 
 ## 맥락
 
@@ -20,7 +20,8 @@
 ## 결과
 
 - 파서의 방언 커버리지가 위험이다(설계 §11 2번). 파싱 실패는 거부가 기본이고, DB 별 SQL 모음으로 테스트한다.
-- SQL Server 는 읽기 전용을 트랜잭션으로 강제할 수 없다(설계 §11 3번). 계정 권한과 파서에 의존한다.
+- SQL Server 는 읽기 전용을 트랜잭션으로 강제할 수 없다(설계 §11 3번). 계정 권한과 파서에 의존한다. 늘 롤백하는 트랜잭션(AR-8 Q2)은 P1-12c 다.
+- 층 2 만으로는 커밋하는 문장(Oracle 의 DDL 은 암묵 커밋 P112B-1, Oracle PL/SQL 안의 COMMIT P112B-10, PostgreSQL 의 여러 문장 안의 COMMIT P112B-11, MariaDB 의 겹친 `SET STATEMENT` 의 DDL P112B-12)과 트랜잭션 밖의 부수 효과(P112B-6)를 막지 못한다(P1-12b 의 관찰). 실행 뒤의 여러 결과 감지(ADR-032 결정 9, 사람의 결정 B5)는 그런 호출이 성공으로 보이지 않게 하고 연결을 내보낼 뿐 커밋을 되돌리지 못한다. 층 1 과 층 3 이 그 몫이다.
 - Phase 2 통과 기준: 명세 12절 Parameter Test 7종, 인젝션 문자열이 값으로만 바인딩됨을 4개 DB 에서 확인, DML·DDL·다중문 거부.
 
 ## 근거

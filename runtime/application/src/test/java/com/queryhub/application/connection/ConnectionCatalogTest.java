@@ -940,6 +940,394 @@ class ConnectionCatalogTest {
     assertThat(cipher.decryptContexts()).hasSize(2);
   }
 
+  // ---- P1-12b AC3: 조회 경로의 풀 열기 (복호화의 세 번째 자리) ----
+
+  private static final Set<DatabaseType> QUERYABLE =
+      Set.of(DatabaseType.POSTGRESQL, DatabaseType.MARIADB);
+
+  @Test
+  void openPoolForQueryReadsChecksDecryptsEnsuresThePoolAtTheRowVersionAndDestroysThePassword() {
+    StoredConnection created = catalog.create(In.pg("require").build(), password(secret));
+    ConnectionId id = created.id();
+    clearRecorders();
+
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+
+    assertThat(checked.settings()).isEqualTo(created.settings());
+    assertThat(checked.version()).isEqualTo(1);
+    // 리뷰 B-R2: ensureOpen 다음에 행을 다시 읽는다 (마지막 FIND).
+    assertThat(events)
+        .containsExactly(
+            "repository." + Method.FIND,
+            "provider.checkSettings",
+            "cipher.decryptChars",
+            "pools.ensureOpen",
+            "repository." + Method.FIND);
+    assertThat(pools.conditionalCloses).as("살아 있는 행의 풀은 닫지 않는다").isEmpty();
+    assertThat(cipher.decryptContexts())
+        .containsExactly(ConnectionSecretContexts.password(id, created.settings()));
+    assertThat(pools.ensured).containsExactly(id.value() + "@1");
+    assertThat(pools.ensureReceived).containsExactly(secret);
+    assertThat(pools.ensurePasswords).allMatch(ConnectionPassword::isDestroyed);
+    assertThat(cipher.decryptOutputs()).hasSize(1);
+    assertThat(postgres.tested).as("접속 시험은 하지 않는다").isEmpty();
+  }
+
+  @Test
+  void twoQueriesAtTheSameVersionOpenThePoolOnceAndANewVersionReopensIt() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+
+    catalog.openPoolForQuery(id, QUERYABLE);
+    catalog.openPoolForQuery(id, QUERYABLE);
+    assertThat(pools.ensured).containsExactly(id.value() + "@1", id.value() + "@1");
+    assertThat(pools.ensureOpens).isEqualTo(1);
+
+    catalog.update(id, 1, In.pg(null).name("renamed").build(), null);
+    // 다른 곳에서 버전 1 의 풀을 다시 열었다고 친다: 버전이 다르면 새로 연다.
+    pools.openVersions.put(id, 1L);
+    catalog.openPoolForQuery(id, QUERYABLE);
+    catalog.openPoolForQuery(id, QUERYABLE);
+
+    assertThat(pools.ensured).endsWith(id.value() + "@2", id.value() + "@2");
+    assertThat(pools.ensureOpens).isEqualTo(2);
+    assertThat(pools.ensurePasswords).hasSize(4).allMatch(ConnectionPassword::isDestroyed);
+    assertThat(cipher.decryptOutputs()).as("조회마다 복호화한다").hasSize(4);
+  }
+
+  @Test
+  void refusalsComeBeforeAnyDecryptAndAnyPoolCall() {
+    ConnectionId valid = catalog.create(In.pg(null).build(), password(secret)).id();
+    ConnectionId disabled =
+        catalog.create(In.pg(null).name("off").enabled(false).build(), password(secret)).id();
+    ConnectionId maria = catalog.create(In.maria(null).build(), password(secret)).id();
+    ConnectionId broken = catalog.create(In.pg(null).name("broken").build(), password(secret)).id();
+    repository.replaceValues(
+        broken, edit(repository.row(broken).orElseThrow().values(), "host", "a/b"));
+    clearRecorders();
+
+    expectFailure(
+        () -> catalog.openPoolForQuery(new ConnectionId("missing"), QUERYABLE), Kind.NOT_FOUND);
+    ConnectionCatalogException invalid =
+        expectFailure(
+            () -> catalog.openPoolForQuery(broken, QUERYABLE), Kind.STORED_CONNECTION_INVALID);
+    assertThat(invalid.field()).isEqualTo("host");
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(disabled, QUERYABLE),
+        com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(maria, Set.of(DatabaseType.POSTGRESQL)),
+        com.queryhub.domain.query.QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
+
+    assertThat(cipher.decryptContexts()).as("복호화 없음").isEmpty();
+    assertThat(pools.ensured).as("풀 호출 없음").isEmpty();
+    assertThat(events).doesNotContain("cipher.decryptChars", "pools.ensureOpen");
+
+    catalog.openPoolForQuery(valid, QUERYABLE);
+    assertThat(pools.ensured).containsExactly(valid.value() + "@1");
+  }
+
+  @Test
+  void thePasswordIsDestroyedWhenThePoolRefusesAndNothingIsOpenedWhenDecryptionFails() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+
+    pools.ensureFailure = new IllegalStateException("pool bug");
+    assertThatThrownBy(() -> catalog.openPoolForQuery(id, QUERYABLE))
+        .isExactlyInstanceOf(IllegalStateException.class);
+    pools.ensureFailure = InvalidConnectionSettingsException.optionNotAllowed("sslmode");
+    ConnectionCatalogException refused =
+        expectFailure(
+            () -> catalog.openPoolForQuery(id, QUERYABLE), Kind.STORED_CONNECTION_INVALID);
+    assertThat(refused.field()).isEqualTo("options");
+    assertThat(pools.ensurePasswords).hasSize(2).allMatch(ConnectionPassword::isDestroyed);
+    pools.ensureFailure = null;
+
+    cipher.failNextDecrypt(Reason.UNKNOWN_KEY);
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.PASSWORD_KEY_UNKNOWN);
+    assertThat(pools.ensured).hasSize(2);
+    assertThat(cipher.decryptOutputs()).hasSize(2);
+  }
+
+  @Test
+  void openPoolForQueryRefusesNullArguments() {
+    assertThatThrownBy(() -> catalog.openPoolForQuery(null, QUERYABLE))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.openPoolForQuery(new ConnectionId("x"), null))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  // ---- 리뷰 B-R2: 풀을 여는 사이에 지우거나 끈 접속 정보 ----
+
+  /**
+   * 행을 읽은 뒤 관리자가 지우고 풀을 닫았는데 이 조회의 ensureOpen 이 풀을 다시 열었다: 다시 읽기가 NOT_FOUND 를 보고 이 조회가 읽은 버전의 풀을
+   * 닫는다. 남는 풀이 없다.
+   */
+  @Test
+  void aConnectionDeletedWhileItsPoolOpensIsRefusedAndThePoolReopenedForItIsClosed() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.afterEnsure = () -> catalog.delete(id);
+
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.NOT_FOUND);
+
+    assertThat(pools.ensured).containsExactly(id.value() + "@1");
+    assertThat(pools.closed).as("관리자의 닫기").containsExactly(id);
+    assertThat(pools.conditionalCloses).as("이 조회가 연 버전만 닫는다").containsExactly(id.value() + "@1");
+    assertThat(pools.openVersions).as("남은 풀").doesNotContainKey(id);
+    assertThat(pools.ensurePasswords).allMatch(ConnectionPassword::isDestroyed);
+  }
+
+  /** 같은 경쟁에서 관리자가 끈 접속 정보: CONNECTION_DISABLED 로 거부하고 이 조회가 연 버전(1)의 풀을 닫는다. */
+  @Test
+  void aConnectionDisabledWhileItsPoolOpensIsRefusedAndThePoolReopenedForItIsClosed() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.afterEnsure = () -> catalog.update(id, 1, In.pg(null).enabled(false).build(), null);
+
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(id, QUERYABLE),
+        com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
+
+    assertThat(pools.ensured).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.openVersions).doesNotContainKey(id);
+    assertThat(pools.ensurePasswords).allMatch(ConnectionPassword::isDestroyed);
+  }
+
+  /**
+   * 거부하는 닫기는 처음 읽은 버전에만 한다: 다시 읽기와 닫기 사이에 관리자가 다시 켜고(버전 3) 다른 조회가 그 버전으로 풀을 열었으면 그 풀은 그대로다 (살아 있는
+   * 행의 조회를 끊지 않는다).
+   */
+  @Test
+  void theRefusingCloseNeverTouchesAPoolANewerLiveVersionOpened() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.afterEnsure = () -> catalog.update(id, 1, In.pg(null).enabled(false).build(), null);
+    pools.beforeConditionalClose = () -> pools.openVersions.put(id, 3L);
+
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(id, QUERYABLE),
+        com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
+
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.openVersions).as("새 버전의 풀").containsEntry(id, 3L);
+  }
+
+  /**
+   * 다시 읽기가 저장소 실패로 끝나면 그 실패를 던지고 풀을 닫지 않는다. (cycle 2 까지 이 시험은 앞부분에서 「버전만 바뀐 살아 있는 행은 처음 읽은 행(버전 1)을
+   * 돌려주고 풀을 닫지 않는다」도 보았다. 리뷰 C2-R3 의 Queen 의 정함으로 그 갈래는 바뀌었다: {@link
+   * #aVersionChangeAfterTheEnsureIsRetriedOnceAtTheNewVersion}.)
+   */
+  @Test
+  void aStoreFailureOnTheRereadClosesNothing() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.afterEnsure = () -> repository.failNext(Method.FIND, ConnectionStoreException.Kind.BUSY);
+
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.STORE_BUSY);
+
+    assertThat(pools.conditionalCloses).isEmpty();
+    assertThat(pools.openVersions).as("살아 있는 행의 풀").containsEntry(id, 1L);
+    assertThat(pools.ensurePasswords).hasSize(1).allMatch(ConnectionPassword::isDestroyed);
+  }
+
+  // ---- 리뷰 C2-R2: ensureOpen 보다 먼저 지우거나 끈 접속 정보 (관리자의 close 가 먼저 온다) ----
+
+  /**
+   * 행을 읽은 뒤, 이 조회의 ensureOpen 보다 먼저 관리자가 지우고 풀을 닫았다: ensureOpen 이 지운 행의 비밀번호로 풀을 다시 열고 아무도 그 풀을 닫지
+   * 않을 차례다. 다시 읽기가 NOT_FOUND 를 보고 closeIfVersion 이 그 풀을 정말 닫는다 (true, 남는 풀 없음).
+   */
+  @Test
+  void aConnectionDeletedBeforeItsPoolOpensIsRefusedAndThePoolItReopenedIsReallyClosed() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.beforeEnsure = () -> catalog.delete(id);
+
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.NOT_FOUND);
+
+    assertThat(pools.closed).as("관리자의 닫기는 ensureOpen 보다 먼저").containsExactly(id);
+    assertThat(pools.ensured).containsExactly(id.value() + "@1");
+    assertThat(pools.ensureOpens).as("지운 행으로 다시 연 풀").isEqualTo(1);
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloseResults).as("정말 닫았다").containsExactly(true);
+    assertThat(pools.openVersions).as("남은 풀").doesNotContainKey(id);
+    assertThat(pools.ensurePasswords).hasSize(1).allMatch(ConnectionPassword::isDestroyed);
+  }
+
+  /** 같은 순서로 관리자가 끈 접속 정보: CONNECTION_DISABLED 로 거부하고 closeIfVersion 이 다시 연 버전 1 의 풀을 정말 닫는다. */
+  @Test
+  void aConnectionDisabledBeforeItsPoolOpensIsRefusedAndThePoolItReopenedIsReallyClosed() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.beforeEnsure = () -> catalog.update(id, 1, In.pg(null).enabled(false).build(), null);
+
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(id, QUERYABLE),
+        com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
+
+    assertThat(pools.closed).as("관리자의 닫기는 ensureOpen 보다 먼저").containsExactly(id);
+    assertThat(pools.ensured).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloseResults).as("정말 닫았다").containsExactly(true);
+    assertThat(pools.openVersions).doesNotContainKey(id);
+    assertThat(pools.ensurePasswords).hasSize(1).allMatch(ConnectionPassword::isDestroyed);
+  }
+
+  // ---- 리뷰 C2-R3 (Queen 의 정함): 다시 읽은 행의 버전이 바뀌었다 ----
+
+  /**
+   * ensureOpen 보다 먼저 관리자가 접속 정보를 PostgreSQL 에서 MariaDB 로 고치고(새 비밀번호, 버전 2, 켜져 있다) 풀을 닫았다. 이 조회는 버전
+   * 1 의 풀을 다시 열지만, 다시 읽기가 버전 2 를 보고 버전 1 의 풀을 정말 닫은 뒤(closeIfVersion true) 버전 2 의 행으로 한 번 더 한다: 다시
+   * 복호화(새 문맥, 새 비밀번호), ensureOpen(버전 2), 다시 읽기. 돌려준 접속 정보는 ensureOpen 에 준 버전 2 의 종류와 설정이다. 비밀번호 사본은
+   * 모두 지웠다.
+   */
+  @Test
+  void aVersionChangeSeenByTheRereadClosesTheOldPoolAndRetriesOnceWithTheNewRow() {
+    StoredConnection created = catalog.create(In.pg("require").build(), password(secret));
+    ConnectionId id = created.id();
+    List<StoredConnection> updated = new ArrayList<>();
+    pools.beforeEnsure =
+        () -> updated.add(catalog.update(id, 1, In.maria(null).build(), password(newSecret)));
+    clearRecorders();
+
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+
+    assertThat(updated).hasSize(1);
+    StoredConnection v2 = updated.get(0);
+    assertThat(v2.version()).isEqualTo(2);
+    assertThat(checked.version()).as("ensureOpen 에 준 버전").isEqualTo(2);
+    assertThat(checked.settings().type()).isEqualTo(DatabaseType.MARIADB);
+    assertThat(checked.settings()).isEqualTo(v2.settings());
+    assertThat(pools.ensured).containsExactly(id.value() + "@1", id.value() + "@2");
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloseResults).as("버전 1 의 풀을 정말 닫았다").containsExactly(true);
+    assertThat(pools.openVersions).containsEntry(id, 2L);
+    assertThat(cipher.decryptContexts())
+        .containsExactly(
+            ConnectionSecretContexts.password(id, created.settings()),
+            ConnectionSecretContexts.password(id, v2.settings()));
+    assertThat(pools.ensureReceived).containsExactly(secret, newSecret);
+    assertThat(pools.ensurePasswords).hasSize(2).allMatch(ConnectionPassword::isDestroyed);
+    assertThat(cipher.decryptOutputs()).hasSize(2);
+    assertThat(repository.calls().stream().filter(call -> call == Method.FIND))
+        .as("처음 읽기, 관리자의 읽기, 다시 읽기 둘")
+        .hasSize(4);
+  }
+
+  /**
+   * 관리자의 고침과 풀 닫기가 ensureOpen 다음에 와도(관리자가 버전 1 의 풀을 닫았다) 다시 읽기가 버전 2 를 보고 버전 2 로 한 번 더 한다. 그때
+   * closeIfVersion 은 닫을 풀이 없다 (false).
+   */
+  @Test
+  void aVersionChangeAfterTheEnsureIsRetriedOnceAtTheNewVersion() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.afterEnsure = () -> catalog.update(id, 1, In.pg(null).name("renamed").build(), null);
+
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+
+    assertThat(checked.version()).isEqualTo(2);
+    assertThat(checked.name().value()).isEqualTo("renamed");
+    assertThat(pools.ensured).containsExactly(id.value() + "@1", id.value() + "@2");
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloseResults).as("관리자가 이미 닫았다").containsExactly(false);
+    assertThat(pools.openVersions).containsEntry(id, 2L);
+    assertThat(pools.ensurePasswords).hasSize(2).allMatch(ConnectionPassword::isDestroyed);
+  }
+
+  /**
+   * 한 번 더 하는 사이에 버전이 또 바뀌면(1 → 2 → 3) STORE_BUSY 로 거부한다 (다시 해 볼 수 있다). 이 조회가 연 버전 1 과 버전 2 의 풀은 모두
+   * closeIfVersion 이 정말 닫고 남는 풀이 없다. 비밀번호 사본은 모두 지웠다.
+   */
+  @Test
+  void aSecondVersionChangeIsRefusedWithStoreBusyAndLeavesNoPoolItOpened() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.beforeEnsure =
+        () -> {
+          catalog.update(id, 1, In.pg(null).name("second").build(), null);
+          pools.beforeEnsure = () -> catalog.update(id, 2, In.pg(null).name("third").build(), null);
+        };
+
+    ConnectionCatalogException busy =
+        expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.STORE_BUSY);
+
+    assertThat(busy.kind()).isEqualTo(Kind.STORE_BUSY);
+    assertThat(repository.row(id).orElseThrow().version()).isEqualTo(3);
+    assertThat(pools.ensured).as("한 번만 더 한다").containsExactly(id.value() + "@1", id.value() + "@2");
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1", id.value() + "@2");
+    assertThat(pools.conditionalCloseResults).containsExactly(true, true);
+    assertThat(pools.openVersions).as("남은 풀").doesNotContainKey(id);
+    assertThat(pools.ensurePasswords).hasSize(2).allMatch(ConnectionPassword::isDestroyed);
+    assertThat(cipher.decryptOutputs()).hasSize(2);
+  }
+
+  /**
+   * 한 번 더 하는 갈래가 실패해도 비밀번호 사본은 모두 지운다: 다시 읽은 행의 복호화 실패(PASSWORD_KEY_UNKNOWN), 그 행의 ensureOpen 실패,
+   * 다시 읽은 행이 조회할 수 없는 종류(UNSUPPORTED_DATABASE_TYPE, 복호화 전). 어느 경우에도 처음 버전의 풀은 먼저 닫았다.
+   */
+  @Test
+  void aFailingRetryStillDestroysEveryPasswordCopyAndClosesTheOldPool() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.beforeEnsure =
+        () -> {
+          catalog.update(id, 1, In.pg(null).name("second").build(), null);
+          cipher.failNextDecrypt(Reason.UNKNOWN_KEY);
+        };
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.PASSWORD_KEY_UNKNOWN);
+    assertThat(pools.ensured).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.openVersions).doesNotContainKey(id);
+
+    pools.afterEnsure =
+        () -> {
+          catalog.update(id, 2, In.pg(null).name("third").build(), null);
+          pools.ensureFailure = new IllegalStateException("pool bug");
+        };
+    assertThatThrownBy(() -> catalog.openPoolForQuery(id, QUERYABLE))
+        .isExactlyInstanceOf(IllegalStateException.class);
+    pools.ensureFailure = null;
+    assertThat(pools.ensured).endsWith(id.value() + "@2", id.value() + "@3");
+    assertThat(pools.conditionalCloses).endsWith(id.value() + "@2");
+
+    pools.beforeEnsure = () -> catalog.update(id, 3, In.maria(null).build(), password(newSecret));
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(id, Set.of(DatabaseType.POSTGRESQL)),
+        com.queryhub.domain.query.QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
+    assertThat(pools.ensured)
+        .as("조회할 수 없는 종류의 버전 4 는 열지 않는다")
+        .containsExactly(
+            id.value() + "@1", id.value() + "@2", id.value() + "@3", id.value() + "@3");
+    assertThat(pools.conditionalCloses).endsWith(id.value() + "@3");
+    assertThat(pools.conditionalCloseResults).endsWith(true);
+    assertThat(pools.openVersions).doesNotContainKey(id);
+
+    assertThat(pools.ensurePasswords).hasSize(4).allMatch(ConnectionPassword::isDestroyed);
+    assertThat(cipher.decryptOutputs()).as("실패한 복호화는 배열을 돌려주지 않았다").hasSize(4);
+  }
+
+  /** 거부하는 닫기가 실패해도 거부는 그대로이고 로그에는 접속 ID 와 예외 클래스 이름만 남는다. */
+  @Test
+  void aFailingRefusingCloseKeepsTheRefusal() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.afterEnsure = () -> catalog.delete(id);
+    pools.conditionalCloseFailure = new IllegalStateException("close bug " + secret);
+
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.NOT_FOUND);
+
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(logs.lines)
+        .singleElement()
+        .satisfies(
+            line ->
+                assertThat(line)
+                    .startsWith("WARNING ")
+                    .contains("id=" + id.value(), IllegalStateException.class.getName())
+                    .doesNotContain("close bug")
+                    .doesNotContain("thrown="));
+  }
+
+  private static void expectQueryRefusal(
+      ThrowingCallable call, com.queryhub.domain.query.QueryFailureKind kind) {
+    Throwable thrown = catchThrowable(call);
+    assertThat(thrown).isExactlyInstanceOf(com.queryhub.domain.query.QueryFailedException.class);
+    com.queryhub.domain.query.QueryFailedException failure =
+        (com.queryhub.domain.query.QueryFailedException) thrown;
+    assertThat(failure.kind()).isEqualTo(kind);
+    assertThat(failure.getCause()).isNull();
+  }
+
   // ---- AC15: 쓰기 뒤에만 풀을 닫는다 ----
 
   @Test
@@ -1276,12 +1664,41 @@ class ConnectionCatalogTest {
     }
   }
 
-  /** 닫기를 기록하는 풀. 열기는 카탈로그가 부르지 않아야 한다. */
+  /**
+   * 닫기와 조회 경로의 풀 열기(ensureOpen, P1-12b)를 기록하는 풀. 버전 없는 열기(open)는 카탈로그가 부르지 않아야 한다. ensureOpen 은 실제
+   * 풀처럼 같은 버전이면 그대로 두고 없거나 다르면 연다 ({@link #ensureOpens} 가 센다).
+   */
   private final class FakePools implements ConnectionPools {
     final List<ConnectionId> closed = new ArrayList<>();
     final List<Long> writesAtClose = new ArrayList<>();
+    final List<String> ensured = new ArrayList<>();
+    final List<ConnectionPassword> ensurePasswords = new ArrayList<>();
+    final List<String> ensureReceived = new ArrayList<>();
+    final Map<ConnectionId, Long> openVersions = new HashMap<>();
     RuntimeException closeFailure;
+    RuntimeException ensureFailure;
     int opens;
+    int ensureOpens;
+
+    /** 리뷰 B-R2: 버전을 정한 닫기 ("id@버전"). */
+    final List<String> conditionalCloses = new ArrayList<>();
+
+    /** 리뷰 B-R2: ensureOpen 이 끝난 바로 뒤에 일어나는 일 (관리자의 지우기, 끄기 등). */
+    Runnable afterEnsure = () -> {};
+
+    /**
+     * 리뷰 C2-R2: ensureOpen 이 풀을 보기 바로 앞에 일어나는 일 (관리자가 쓰기를 확정하고 풀을 닫은 다음 이 조회의 ensureOpen 이 온다). 한
+     * 번만 돈다. 그 안에서 다음 ensureOpen 의 일을 다시 정할 수 있다.
+     */
+    Runnable beforeEnsure = () -> {};
+
+    /** 리뷰 C2-R2: closeIfVersion 이 돌려준 값 (true 면 그 버전의 풀을 정말 닫았다). */
+    final List<Boolean> conditionalCloseResults = new ArrayList<>();
+
+    /** 리뷰 B-R2: 버전을 정한 닫기 바로 앞에 일어나는 일. */
+    Runnable beforeConditionalClose = () -> {};
+
+    RuntimeException conditionalCloseFailure;
 
     @Override
     public void open(ConnectionId id, ConnectionSettings settings, ConnectionPassword password) {
@@ -1289,8 +1706,53 @@ class ConnectionCatalogTest {
     }
 
     @Override
+    public boolean ensureOpen(
+        ConnectionId id, long version, ConnectionSettings settings, ConnectionPassword password) {
+      Runnable before = beforeEnsure;
+      beforeEnsure = () -> {};
+      before.run();
+      events.add("pools.ensureOpen");
+      assertThat(password.isDestroyed()).as("풀에 줄 때 비밀번호는 살아 있다").isFalse();
+      ensured.add(id.value() + "@" + version);
+      ensurePasswords.add(password);
+      ensureReceived.add(new String(password.copyChars()));
+      if (ensureFailure != null) {
+        throw ensureFailure;
+      }
+      Long current = openVersions.get(id);
+      boolean opened = current == null || current != version;
+      if (opened) {
+        openVersions.put(id, version);
+        ensureOpens++;
+      }
+      Runnable after = afterEnsure;
+      afterEnsure = () -> {};
+      after.run();
+      return opened;
+    }
+
+    @Override
+    public boolean closeIfVersion(ConnectionId id, long version) {
+      events.add("pools.closeIfVersion");
+      beforeConditionalClose.run();
+      conditionalCloses.add(id.value() + "@" + version);
+      if (conditionalCloseFailure != null) {
+        throw conditionalCloseFailure;
+      }
+      Long current = openVersions.get(id);
+      if (current == null || current != version) {
+        conditionalCloseResults.add(false);
+        return false;
+      }
+      openVersions.remove(id);
+      conditionalCloseResults.add(true);
+      return true;
+    }
+
+    @Override
     public void close(ConnectionId id) {
       events.add("pools.close");
+      openVersions.remove(id);
       closed.add(id);
       writesAtClose.add(repository.writes());
       if (closeFailure != null) {

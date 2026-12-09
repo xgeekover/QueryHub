@@ -8,6 +8,7 @@ import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.QueryTimeouts;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
@@ -938,6 +939,11 @@ class OracleJdbcProviderTest {
       public String validationQuery() {
         return provider.validationQuery();
       }
+
+      @Override
+      public ReadOnlyMode readOnlyMode() {
+        return provider.readOnlyMode();
+      }
     };
   }
 
@@ -951,5 +957,46 @@ class OracleJdbcProviderTest {
     assertThat(capturing.captured).as("드라이버의 connect 가 불렸다").isNotNull();
     assertThat(capturing.captured.properties().getProperty("password")).isEqualTo(PASSWORD);
     return capturing.captured;
+  }
+
+  /** P1-12b T5: 조회마다 읽기 전용 트랜잭션, 오류 코드 1013 과 1456, OracleTypes 번호와 형식 이름 훅. */
+  @Test
+  void theQueryPathSpi() {
+    OracleJdbcProvider spi = new OracleJdbcProvider();
+    assertThat(spi.readOnlyMode())
+        .isEqualTo(com.queryhub.adapter.dbprovider.ReadOnlyMode.READ_ONLY_TRANSACTION);
+    // P1-12b F13 (사람의 결정 B4): 조회마다 세션을 되돌리는 문장.
+    assertThat(spi.sessionResetStatements()).isEmpty();
+    // P1-12b F14: SPI 의 기본 (여러 결과는 행 전에). 실패한 조회의 내보내기는 실행기의 규칙이다 (C2-R1).
+    assertThat(spi.moreResultsCheck())
+        .isEqualTo(com.queryhub.adapter.dbprovider.MoreResultsCheck.BEFORE_ROWS);
+    assertThat(spi.queryTimeoutVendorCodes()).containsExactly(1013);
+    assertThat(spi.readOnlyViolationVendorCodes()).containsExactly(1456);
+    assertThat(spi.valueKind(java.sql.Types.TIMESTAMP, "DATE", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TIMESTAMP);
+    assertThat(spi.valueKind(java.sql.Types.DATE, "DATE", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TIMESTAMP);
+    assertThat(spi.valueKind(-101, "TIMESTAMP WITH TIME ZONE", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TIMESTAMP_TZ);
+    assertThat(spi.valueKind(-102, "TIMESTAMP WITH LOCAL TIME ZONE", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TIMESTAMP);
+    assertThat(spi.valueKind(-103, "INTERVALYM", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TEXT);
+    assertThat(spi.valueKind(-104, "INTERVALDS", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TEXT);
+    assertThat(spi.valueKind(100, "BINARY_FLOAT", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.DOUBLE);
+    assertThat(spi.valueKind(101, "BINARY_DOUBLE", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.DOUBLE);
+    assertThat(spi.valueKind(java.sql.Types.FLOAT, "FLOAT", 126, 0))
+        .contains(com.queryhub.domain.query.ValueKind.DECIMAL);
+    assertThat(spi.valueKind(java.sql.Types.ROWID, "UROWID", 0, 0))
+        .contains(com.queryhub.domain.query.ValueKind.TEXT);
+    for (int unsupported : new int[] {-13, 2016, -105, 2007}) {
+      assertThat(spi.valueKind(unsupported, "X", 0, 0))
+          .as("%d", unsupported)
+          .contains(com.queryhub.domain.query.ValueKind.UNSUPPORTED);
+    }
+    assertThat(spi.valueKind(java.sql.Types.NUMERIC, "NUMBER", 10, 0)).isEmpty();
   }
 }

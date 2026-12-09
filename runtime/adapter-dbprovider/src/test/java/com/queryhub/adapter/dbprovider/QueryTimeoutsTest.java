@@ -3,6 +3,7 @@ package com.queryhub.adapter.dbprovider;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.domain.connection.ConnectionSettings;
+import com.queryhub.domain.query.ReadOnlyQuery;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,15 @@ class QueryTimeoutsTest {
     assertThat(QueryTimeouts.DEFAULT_QUERY_TIMEOUT).isEqualTo(Duration.ofSeconds(30));
     assertThat(QueryTimeouts.MAX_QUERY_TIMEOUT).isEqualTo(Duration.ofSeconds(300));
     assertThat(QueryTimeouts.DEFAULT_QUERY_TIMEOUT).isLessThan(QueryTimeouts.MAX_QUERY_TIMEOUT);
+  }
+
+  /** P1-12b: 조회 경로의 기본값과 상한은 도메인의 ReadOnlyQuery 와 같은 값이다 (한 곳에 적는다). */
+  @Test
+  void theQueryPathUsesTheSameDefaultAndCeiling() {
+    assertThat(QueryTimeouts.DEFAULT_QUERY_TIMEOUT).isEqualTo(ReadOnlyQuery.DEFAULT_TIMEOUT);
+    assertThat(QueryTimeouts.MAX_QUERY_TIMEOUT).isEqualTo(ReadOnlyQuery.MAX_TIMEOUT);
+    assertThat(ReadOnlyQuery.of("SELECT 1").timeout())
+        .isEqualTo(QueryTimeouts.DEFAULT_QUERY_TIMEOUT);
   }
 
   @Test

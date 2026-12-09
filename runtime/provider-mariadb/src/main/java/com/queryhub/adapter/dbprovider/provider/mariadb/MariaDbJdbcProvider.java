@@ -2,17 +2,22 @@ package com.queryhub.adapter.dbprovider.provider.mariadb;
 
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.JdbcUrls;
+import com.queryhub.adapter.dbprovider.MoreResultsCheck;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.adapter.dbprovider.StandardFailureClassifier;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ValueKind;
 import java.sql.Driver;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -28,6 +33,9 @@ import java.util.Set;
  *       으로 읽기 제한을 {@link com.queryhub.adapter.dbprovider.QueryTimeouts#POOL_READ_TIMEOUT}(330 초,
  *       P1-12a, 사람의 결정 Q7)으로 늘린다 (Connector/J 는 {@code Socket.setSoTimeout} 을 바꾼다). 업무 조회는 {@code
  *       Statement.setQueryTimeout} 으로 끊는다.
+ *   <li>{@code allowMultiQueries=false} (P1-12b F14, 사람의 결정 B5): 한 호출에 여러 문장을 보내지 않는다 (서버가 구문 오류
+ *       42000/1064 로 거부한다, 통합 시험). 드라이버 기본값이지만 명시해서 고정한다. 그래서 조회 경로의 여러 결과 확인은 행 뒤에 한다 ({@link
+ *       #moreResultsCheck()}).
  *   <li>{@code allowLocalInfile=false}: 서버가 LOAD DATA LOCAL INFILE 로 클라이언트 파일을 읽지 못한다
  *       (GHSA-fhx5-2xqw-2cgm).
  *   <li>{@code readOnlyPropagatesToServer=true}: Connector/J 3 은 이 값이 없으면 {@code setReadOnly(true)}
@@ -63,6 +71,15 @@ import java.util.Set;
  * <p>TLS 모드 순서 ({@link #TLS_MODE_ORDER}, P1-08b F11): disable, trust, verify-ca, verify-full 이 약한
  * 것부터 강한 것 순서이고, 옵션이 없을 때 Connector/J 는 disable 을 쓴다 (credentialType 플러그인이 VERIFY_FULL 을 강제하는 경우는
  * credentialType 이 허용 옵션이 아니라서 생기지 않는다). 허용 값 {@link #SSL_MODES} 는 이 목록에서 만든다.
+ *
+ * <p>조회 경로 (P1-12b): 조회마다 읽기 전용 트랜잭션({@link ReadOnlyMode#READ_ONLY_TRANSACTION}, ADR-004 결정 2)이고 풀의
+ * 세션 읽기 전용(readOnlyPropagatesToServer)이 한 겹 더 있다. 세션 읽기 전용은 조회마다 {@link #SESSION_READ_ONLY} 로 다시 건다
+ * ({@link #sessionResetStatements()}, 사람의 결정 B4). 조회 제한 시간의 오류 코드는 {@link
+ * #ER_STATEMENT_TIMEOUT}(1969, SQLState 70100 은 공통 분류기가 본다). 형식 훅({@link #valueKind}): BIGINT
+ * UNSIGNED 는 long 에 다 들어가지 않으므로 DECIMAL, 공간 형식(GEOMETRY 등)은 UNSUPPORTED. 통합 시험(P1-12b AC9-AC14,
+ * mariadb:12.3, Connector/J 3.5.11)이 실제 서버로 확인했다: SELECT SLEEP(5) 는 제한 시간 1 초에 SQLState 70100, 오류
+ * 코드 1969 로 끊기고, 읽기 전용 트랜잭션의 쓰기와 DDL 은 SQLState 25006, 오류 코드 1792 다. BIGINT UNSIGNED 는 BIGINT
+ * "BIGINT UNSIGNED", POINT 는 VARBINARY "POINT" 로 알린다 (INT UNSIGNED 는 INTEGER 라서 훅이 바꾸지 않는다).
  */
 public final class MariaDbJdbcProvider implements JdbcProviderSpi {
 
@@ -108,6 +125,29 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
   static final String RESTRICTED_AUTH_VERIFIED =
       RESTRICTED_AUTH_UNVERIFIED + ",caching_sha2_password,mysql_clear_password,dialog";
 
+  /**
+   * 조회마다 세션 읽기 전용을 다시 거는 문장 (P1-12b F13, 사람의 결정 B4 「둘 다 적용 (권장)」). 풀의 readOnly(Connector/J 의
+   * readOnlyPropagatesToServer)는 연결을 만들 때 한 번만 서버에 보낸다. 그 뒤 세션이 읽기·쓰기로 바뀌면(조회 경로로 실행한 {@code SET
+   * SESSION TRANSACTION READ WRITE} 가 그대로 남았다, P1-12b run B 의 관찰) 조회마다의 읽기 전용 트랜잭션만 남고 DDL 은 암묵
+   * 커밋으로 그 트랜잭션을 끝낸다. 이 문장이 그 겹을 조회마다 되살린다.
+   */
+  static final String SESSION_READ_ONLY = "SET SESSION TRANSACTION READ ONLY";
+
+  /** ER_STATEMENT_TIMEOUT: max_statement_time 에 걸려 끊긴 문장 (SQLState 70100). */
+  static final int ER_STATEMENT_TIMEOUT = 1969;
+
+  /** 조회 경로가 읽지 않는 공간 형식의 이름 (B1). */
+  static final Set<String> SPATIAL_TYPE_NAMES =
+      Set.of(
+          "GEOMETRY",
+          "POINT",
+          "LINESTRING",
+          "POLYGON",
+          "MULTIPOINT",
+          "MULTILINESTRING",
+          "MULTIPOLYGON",
+          "GEOMETRYCOLLECTION");
+
   private static final int MAX_CAUSE_DEPTH = 16;
 
   private final Driver driver = new org.mariadb.jdbc.Driver();
@@ -133,6 +173,7 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
     Map<String, String> properties = new LinkedHashMap<>();
     properties.put("connectTimeout", timeoutMillis);
     properties.put("socketTimeout", timeoutMillis);
+    properties.put("allowMultiQueries", "false");
     properties.put("allowLocalInfile", "false");
     properties.put("readOnlyPropagatesToServer", "true");
     properties.put("permitRedirect", "false");
@@ -178,6 +219,46 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
       return ConnectionFailureKind.DATABASE_NOT_FOUND;
     }
     return StandardFailureClassifier.classify(failure);
+  }
+
+  @Override
+  public ReadOnlyMode readOnlyMode() {
+    return ReadOnlyMode.READ_ONLY_TRANSACTION;
+  }
+
+  @Override
+  public Set<Integer> queryTimeoutVendorCodes() {
+    return Set.of(ER_STATEMENT_TIMEOUT);
+  }
+
+  /** {@link #SESSION_READ_ONLY} 하나. */
+  @Override
+  public List<String> sessionResetStatements() {
+    return List.of(SESSION_READ_ONLY);
+  }
+
+  /**
+   * 여러 결과는 행 뒤에 본다 (P1-12b F14, Queen 결정 2026-12-09): Connector/J 3.5.11 은 행 전의 {@code
+   * getMoreResults(KEEP_CURRENT_RESULT)} 에서 스트리밍 중인 첫 결과를 드라이버 안에 다 읽어 둔다 ({@code
+   * Result.fetchRemaining}, javap). 한 호출에 여러 문장이 오지 않으므로(allowMultiQueries=false) 남는 경우는 결과 집합을
+   * 돌려주는 CALL 이고, 그 행 뒤에 MULTIPLE_STATEMENTS 다.
+   */
+  @Override
+  public MoreResultsCheck moreResultsCheck() {
+    return MoreResultsCheck.AFTER_ROWS;
+  }
+
+  /** BIGINT UNSIGNED 는 DECIMAL, 공간 형식은 UNSUPPORTED. 나머지는 공통 표다. */
+  @Override
+  public Optional<ValueKind> valueKind(int jdbcType, String typeName, int precision, int scale) {
+    String name = typeName.toUpperCase(Locale.ROOT);
+    if (jdbcType == Types.BIGINT && name.endsWith("UNSIGNED")) {
+      return Optional.of(ValueKind.DECIMAL);
+    }
+    if (SPATIAL_TYPE_NAMES.contains(name)) {
+      return Optional.of(ValueKind.UNSUPPORTED);
+    }
+    return Optional.empty();
   }
 
   /** 예외나 원인 사슬(최대 16 단계, 순환 방지)의 SQLException 이 이 오류 코드를 가진다. */

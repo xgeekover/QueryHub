@@ -2,6 +2,7 @@ package com.queryhub.adapter.dbprovider.provider.oracle;
 
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
 import com.queryhub.adapter.dbprovider.JdbcUrls;
+import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.adapter.dbprovider.StandardFailureClassifier;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
@@ -9,6 +10,7 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException.ProviderFieldRule;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ValueKind;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.UnknownHostException;
@@ -23,6 +25,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
+import oracle.jdbc.OracleTypes;
 
 /**
  * Oracle Provider (Oracle JDBC thin, ojdbc17 23.26.3.0.0). 드라이버 사실은 P1-10 run A 의 바이트코드 조사(javap)로
@@ -84,8 +87,21 @@ import javax.net.ssl.SSLException;
  * verify-ca 나 verify-full 을 쓴다.
  *
  * <p>읽기 전용 (사람의 결정 Q3 A): {@code PhysicalConnection.setReadOnly} 는 클라이언트의 표시만 바꾸고 서버에 아무것도 보내지 않는다.
- * 그래서 풀의 readOnly=true 는 Oracle 에서 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않고, 실제 조회를 만드는 P1-12b 가 모든 Oracle 조회를
- * {@code SET TRANSACTION READ ONLY} 안에서 돌린다. 읽기 전용 계정을 쓰기를 권한다.
+ * 그래서 풀의 readOnly=true 는 Oracle 에서 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않고, 조회 경로(P1-12b, BACKLOG P110-1)가 모든
+ * Oracle 조회를 자동 커밋을 끈 {@code SET TRANSACTION READ ONLY} 안에서 돌리고 끝에 언제나 되돌린다 ({@link
+ * #readOnlyMode()}). 읽기 전용 계정을 쓰기를 권한다.
+ *
+ * <p>조회 경로의 오류 코드 (P1-12b F6): 제한 시간은 {@link #ORA_USER_REQUESTED_CANCEL}(1013), 읽기 전용 위반은 {@link
+ * #ORA_READ_ONLY_TRANSACTION}(1456). 형식 훅({@link #valueKind}): DATE 는 시각을 담으므로 TIMESTAMP, TIMESTAMP
+ * WITH TIME ZONE 은 TIMESTAMP_TZ, TIMESTAMP WITH LOCAL TIME ZONE 은 TIMESTAMP(세션 시간대), INTERVAL 두 가지와
+ * UROWID 는 TEXT, BINARY_FLOAT·BINARY_DOUBLE 은 DOUBLE, FLOAT(p)(실제로는 NUMBER)는 DECIMAL,
+ * BFILE·JSON·VECTOR·OPAQUE(XMLTYPE)는 UNSUPPORTED. 형식 번호는 ojdbc17 23.26.3.0.0 의 {@code
+ * oracle.jdbc.OracleTypes} 상수다 (javap). 통합 시험(P1-12b AC9-AC14, gvenzl/oracle-free:23-slim)이 실제 서버로
+ * 확인했다: 쓰기(INSERT, UPDATE, DELETE, MERGE)는 SQLState 72000, 오류 코드 1456, CPU 를 쓰는 SELECT 의 제한 시간은
+ * 72000, 1013 이다. DBMS_SESSION.SLEEP 은 제한 시간의 취소로 끊기지 않았다 (잠을 다 잔 뒤 NOT_A_QUERY). 드라이버는 DATE 를
+ * TIMESTAMP "DATE", FLOAT(p) 를 NUMERIC "NUMBER", UROWID 를 ROWID "ROWID", INTERVAL 을 -103
+ * "INTERVALYM"·-104 "INTERVALDS" 로 알린다. 그래서 이름 "FLOAT" 과 "UROWID" 의 갈래는 이 드라이버에서 쓰이지 않지만 같은 뜻의 다른
+ * 보고에 대비해 둔다.
  *
  * <p>사용자 이름 ({@link #checkFields}, 사람의 결정 Q4 A): 드라이버는 user 속성을 {@code
  * PhysicalConnection.parseLoginOption} 의 {@code USERNAME_PATTERN} 으로 나누어 {@code AS SYSDBA} 같은 역할과
@@ -169,6 +185,12 @@ public final class OracleJdbcProvider implements JdbcProviderSpi {
 
   /** ORA-01045: CREATE SESSION 권한이 없다. */
   static final int ORA_NO_CREATE_SESSION = 1045;
+
+  /** ORA-01013: 사용자가 요청한 취소 (조회 제한 시간의 취소, P1-12b F6). */
+  static final int ORA_USER_REQUESTED_CANCEL = 1013;
+
+  /** ORA-01456: READ ONLY 트랜잭션에서 쓰기를 할 수 없다 (P1-12b F6). */
+  static final int ORA_READ_ONLY_TRANSACTION = 1456;
 
   /** 드라이버의 입출력 오류 (I/O error). 원인이 접속 실패일 때만 UNREACHABLE 이다. */
   static final int DRIVER_IO_ERROR = 17002;
@@ -285,6 +307,52 @@ public final class OracleJdbcProvider implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1 FROM DUAL";
+  }
+
+  /**
+   * 조회 경로 (P1-12b, BACKLOG P110-1): 자동 커밋을 끈 조회마다의 {@code SET TRANSACTION READ ONLY}, 끝은 언제나 되돌리기.
+   */
+  @Override
+  public ReadOnlyMode readOnlyMode() {
+    return ReadOnlyMode.READ_ONLY_TRANSACTION;
+  }
+
+  @Override
+  public Set<Integer> queryTimeoutVendorCodes() {
+    return Set.of(ORA_USER_REQUESTED_CANCEL);
+  }
+
+  @Override
+  public Set<Integer> readOnlyViolationVendorCodes() {
+    return Set.of(ORA_READ_ONLY_TRANSACTION);
+  }
+
+  /** 형식 훅 (P1-12b F7, 클래스 설명). 형식 번호는 드라이버의 {@link OracleTypes} 상수다. */
+  @Override
+  public Optional<ValueKind> valueKind(int jdbcType, String typeName, int precision, int scale) {
+    switch (jdbcType) {
+      case OracleTypes.TIMESTAMPTZ:
+        return Optional.of(ValueKind.TIMESTAMP_TZ);
+      case OracleTypes.TIMESTAMPLTZ:
+        return Optional.of(ValueKind.TIMESTAMP);
+      case OracleTypes.INTERVALYM, OracleTypes.INTERVALDS:
+        return Optional.of(ValueKind.TEXT);
+      case OracleTypes.BINARY_FLOAT, OracleTypes.BINARY_DOUBLE:
+        return Optional.of(ValueKind.DOUBLE);
+      case OracleTypes.BFILE, OracleTypes.JSON, OracleTypes.VECTOR, OracleTypes.OPAQUE:
+        return Optional.of(ValueKind.UNSUPPORTED);
+      default:
+        break;
+    }
+    return switch (typeName) {
+      // DATE 는 초까지의 시각을 담는다: 드라이버가 DATE 나 TIMESTAMP 어느 번호로 알려도 LocalDateTime 으로 읽는다.
+      case "DATE" -> Optional.of(ValueKind.TIMESTAMP);
+      // FLOAT(p) 는 이진 정밀도의 NUMBER 다 (ojdbc17 은 NUMERIC "NUMBER" 로 알려서 공통 표가 DECIMAL 로 둔다. 이 갈래는
+      // 대비).
+      case "FLOAT" -> Optional.of(ValueKind.DECIMAL);
+      case "ROWID", "UROWID" -> Optional.of(ValueKind.TEXT);
+      default -> Optional.empty();
+    };
   }
 
   /**
