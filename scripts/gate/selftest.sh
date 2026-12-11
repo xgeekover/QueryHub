@@ -549,31 +549,124 @@ docs_root fragment
 printf '\n[조각](REQUIREMENTS.md#없는-제목도-확인하지-않는다) [제목 포함](../README.md "README")\n' >>"$DOCS_WORK/fragment/docs/INDEX.md"
 docs_root no-readme
 rm "$DOCS_WORK/no-readme/README.md"
-# sha256sum 과 shasum 이 없는 PATH: docs-check 가 쓰는 다른 도구만 링크해 둔다.
+# sha256sum 과 shasum 이 없는 PATH: docs-check 가 쓰는 다른 도구만 링크해 둔다(macOS·Linux. Git Bash 는 아래).
 NO_SHA_BIN="$WORK/no-sha-bin"
 mkdir -p "$NO_SHA_BIN"
-for tool in dirname awk grep cut wc tr find sort; do
-  ln -s "$(command -v "$tool")" "$NO_SHA_BIN/$tool"
-done
-# Git Bash(MSYS2)에서만: 그곳의 ln -s 는 기본으로 대상(.exe)을 복사하고, 복사한 도구는 자기 디렉터리와 PATH 에서 MSYS 런타임
+# Git Bash(MSYS2)의 역사: 그곳의 ln -s 는 기본으로 대상(.exe)을 복사하고, 복사한 도구는 자기 디렉터리와 PATH 에서 MSYS 런타임
 #   DLL(msys-2.0.dll 과 gawk, grep 등이 더 쓰는 msys-*.dll)을 찾는다. PATH 가 이 디렉터리뿐이면 도구가 시작하지 못해 d11 이
 #   다른 이유로 실패한다(CI 실행 45262721122 의 Windows: 'docs-check.sh: line 22: /lib.sh: No such file or directory').
-#   그래서 도구 디렉터리의 msys-*.dll 을 옆에 복사한다(P1-07b). DLL 은 해시 도구가 아니므로 sha256sum 과 shasum 은 여전히
-#   없다. macOS·Linux 에서는 아무것도 하지 않는다.
+#   그래서 도구 디렉터리의 msys-*.dll 을 옆에 복사했다(P1-07b). CI 실행 48787264910(2026-12-11)의 Windows 에서 같은 증상이 다시
+#   나왔다. 그 러너는 이미지 windows-2025-vs2026 20261207.335.1 과 Git 2.56.1.windows.2 였고, 직전 녹색 실행 48742701194 는
+#   20261129.326.1 과 2.56.1.windows.1 이었다. 그 사이 scripts/, .github/, desktop/ 은 바뀌지 않았다(78eb16b..4904c35). 그래서 새
+#   Git for Windows 에서 복사한 도구가 msys-*.dll 말고 다른 파일도 필요하다고 추정한다(확인하지 않은 추정이다).
+# Git Bash(MSYS 또는 MINGW)에서만 (P1-12e1): 도구를 복사하지 않는다. d11 의 docs-check 를 하위 셸에서 실행하고, 그 하위 셸에서만
+#   도구 이름의 bash 함수(심)를 정의해 export -f 로 자식 bash 에 넘긴다. 각 심은 픽스처를 만들 때 찾은 진짜 도구를 절대 경로로
+#   부르므로 도구는 자기 디렉터리에서 DLL 을 찾는다. PATH 는 빈 NO_SHA_BIN 이므로 command -v sha256sum 과 shasum 은 여전히
+#   실패한다. export 한 함수는 bash 만 보므로, docs-check.sh 와 lib.sh 가 이 도구들을 직접 부를 때만 맞는 방법이다(지금은 xargs,
+#   find -exec, awk 의 system(), env 를 거치지 않는다). 원인을 보려고 d11 전에 'INFO (d11-diag)' 줄을 출력한다(d11_diag).
+#   그 줄은 PASS, FAIL, SKIP 에 들지 않고 종료 코드를 바꾸지 않는다. Windows 동작은 push 뒤 CI 실행 전까지 미검증이다.
+# d11_diag: P1-07b 의 방식으로 dirname 과 그 디렉터리의 msys-*.dll 을 새 디렉터리에 복사하고, PATH 를 그 디렉터리로만 둔 bash 에서
+#   dirname 을 실행해 종료 코드, 표준 출력, 표준 오류의 첫 줄을 출력한다. ldd 나 cygcheck 가 있으면 그것이 찾지 못했다고 보고한
+#   DLL 이름도 출력한다. 하위 셸에서 set +eu 로 실행하고 부르는 쪽이 || true 로 받는다. 각 실행은 lib.sh 의 run_with_timeout 으로
+#   30 초에 끊고, 출력은 $() 로 받지 않고 $diag_dir 아래의 파일에 쓴 뒤 읽는다(끊은 도구의 손자 프로세스가 파이프를 잡고 있어도
+#   기다리지 않는다). 환경 변수 값은 출력하지 않고 작업 디렉터리 경로는 '$WORK' 로 바꿔 쓴다.
+d11_diag() (
+  set +eu
+  . "$SCRIPT_DIR/lib.sh"
+  set +eu # lib.sh 가 set -euo pipefail 을 다시 켠다
+  info() { echo "INFO (d11-diag) $*"; }
+  clean() {
+    local s
+    s="$(printf '%s' "$1" | tr -d '\r')"
+    s="${s//"$WORK"/\$WORK}"
+    printf '%s' "${s:0:200}"
+  }
+  # run_with_timeout 의 백그라운드 하위 셸 안에서만 부른다. exec 하므로 시간 초과의 kill 이 도구 자신에게 간다.
+  in_diag_path() { PATH="$diag_dir" exec "$@"; }
+  diag_dir="$WORK/d11-diag"
+  src="$(command -v dirname)"
+  if [ -z "$src" ] || ! mkdir -p "$diag_dir" || ! ln -s "$src" "$diag_dir/dirname"; then
+    info "dirname 을 복사하지 못해 진단을 건너뛴다"
+    exit 0
+  fi
+  dlls=''
+  for dll in "${src%/*}"/msys-*.dll; do
+    if [ -f "$dll" ] && cp "$dll" "$diag_dir/"; then
+      dlls="$dlls ${dll##*/}"
+    fi
+  done
+  info "dirname 과 같은 디렉터리의 msys-*.dll 을 복사했다 (P1-07b 의 방식):${dlls:- 없음}"
+  run_with_timeout 30 in_diag_path "$BASH" -c 'dirname /d11/diag' >"$diag_dir/dirname-run.out" 2>"$diag_dir/dirname-run.err"
+  status=$?
+  out="$(head -n 1 "$diag_dir/dirname-run.out")"
+  first="$(head -n 1 "$diag_dir/dirname-run.err")"
+  info "dirname (PATH 는 그 디렉터리뿐): exit $status, 표준 출력 '$(clean "$out")', 표준 오류 첫 줄 '$(clean "$first")'"
+  target="$diag_dir/dirname"
+  if [ -f "$diag_dir/dirname.exe" ]; then
+    target="$diag_dir/dirname.exe"
+  fi
+  reporters=0
+  for reporter in ldd cygcheck; do
+    reporter_path="$(command -v "$reporter")"
+    [ -n "$reporter_path" ] || continue
+    reporters=$((reporters + 1))
+    run_with_timeout 30 in_diag_path "$reporter_path" "$target" >"$diag_dir/$reporter.out" 2>&1
+    status=$?
+    missing="$(awk '
+      { l = tolower($0) }
+      l ~ /not found|could not find|cannot open|no such file/ {
+        for (i = 1; i <= NF; i++) {
+          n = $i
+          sub(/^.*[\\\/]/, "", n)
+          sub(/[^A-Za-z0-9]+$/, "", n)
+          if (tolower(n) ~ /\.dll$/) print n
+        }
+      }' "$diag_dir/$reporter.out" | sort -u | tr '\n' ' ')"
+    missing="${missing% }"
+    info "$reporter (PATH 는 그 디렉터리뿐): exit $status, 찾지 못했다고 보고한 DLL: $(clean "${missing:-없음}")"
+  done
+  if [ "$reporters" -eq 0 ]; then
+    info "ldd 와 cygcheck 가 없다: 찾지 못한 DLL 의 이름은 보지 못했다"
+  fi
+)
 case "$(uname -s)" in
   MINGW* | MSYS*)
+    # 심은 '/' 로 시작하는 경로(진짜 파일)만 받는다. 찾지 못했거나 같은 이름의 함수·내장 명령이라 이름만 나오면 심을 만들지 않고,
+    #   d11 은 docs-check 를 돌리지 않고 그 까닭 한 줄을 출력한 뒤 0 으로 끝나 FAIL 로 센다(reject 를 기대하므로).
+    D11_SHIMS=''
+    D11_MISSING=''
     for tool in dirname awk grep cut wc tr find sort; do
-      for dll in "$(dirname "$(command -v "$tool")")"/msys-*.dll; do
-        if [ -f "$dll" ] && [ ! -e "$NO_SHA_BIN/${dll##*/}" ]; then
-          cp "$dll" "$NO_SHA_BIN/"
-        fi
-      done
+      tool_path="$(command -v "$tool")" || tool_path=''
+      case "$tool_path" in
+        /*)
+          D11_SHIMS="$D11_SHIMS$tool() { $(printf '%q' "$tool_path") \"\$@\"; }; export -f $tool
+"
+          ;;
+        *)
+          D11_MISSING="${D11_MISSING}d11 fixture: $tool 를 찾지 못했다 (command -v)
+"
+          ;;
+      esac
     done
+    docs_without_sha() (
+      if [ -n "$D11_MISSING" ]; then
+        printf '%s' "$D11_MISSING"
+        exit 0
+      fi
+      eval "$D11_SHIMS"
+      PATH="$NO_SHA_BIN" "$BASH" "$DOCS_CHECK" --root "$DOCS_WORK/ok"
+    )
+    d11_diag || true
+    ;;
+  *)
+    for tool in dirname awk grep cut wc tr find sort; do
+      ln -s "$(command -v "$tool")" "$NO_SHA_BIN/$tool"
+    done
+    docs_without_sha() {
+      PATH="$NO_SHA_BIN" "$BASH" "$DOCS_CHECK" --root "$DOCS_WORK/ok"
+    }
     ;;
 esac
-docs_without_sha() {
-  PATH="$NO_SHA_BIN" "$BASH" "$DOCS_CHECK" --root "$DOCS_WORK/ok"
-}
 
 expect_run pass 'docs-check: OK' '(d-ok) 깨끗한 문서 픽스처' bash "$DOCS_CHECK" --root "$DOCS_WORK/ok"
 expect_run reject '[SPEC_HASH]' '(d1) REQUIREMENTS.md 의 원문 블록에서 한 바이트를 바꿈' bash "$DOCS_CHECK" --root "$DOCS_WORK/byte"

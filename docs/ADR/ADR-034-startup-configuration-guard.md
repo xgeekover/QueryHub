@@ -2,7 +2,7 @@
 
 - 상태: 제안 (E1–E4 는 사람의 결정 2026-12-11. 등록 방법과 메시지, 개발 중의 정함은 Planner 의 제안과 Queen 의 정함이다, 아래 「근거」)
 - 날짜: 2026-12-11
-- 구현: 구현됨 (P1-12e (커밋 전)) — 실행해 본 곳은 macOS arm64 로컬의 단위 시험(개발 2회차 run 1 의 전체 단위 2718 건)과 통합 시험(전체 159 건, 이 검사의 실행 JAR 시험 네 건 포함, Spring Boot 4.1.2, HikariCP 7.0.2, sqlite-jdbc 3.53.4.0, Java 17)이다. 리뷰 1회차의 REQUEST_CHANGES(A-R1, 서블릿 컨텍스트 매개변수로 들어오는 Hikari 키) 뒤 2회차에 결정 5 를 고치고 결정 11–14 를 더했다. CI 실행은 아직 없다(push 뒤). Windows 는 미검증이다(PLAT-1)
+- 구현: 구현됨 (P1-12e (4904c35 (2026-12-11))) — 실행해 본 곳은 macOS arm64 로컬의 단위 시험(개발 2회차 run 1 의 전체 단위 2718 건)과 통합 시험(전체 159 건, 이 검사의 실행 JAR 시험 네 건 포함, Spring Boot 4.1.2, HikariCP 7.0.2, sqlite-jdbc 3.53.4.0, Java 17)이다. 리뷰 1회차의 REQUEST_CHANGES(A-R1, 서블릿 컨텍스트 매개변수로 들어오는 Hikari 키) 뒤 2회차에 결정 5 를 고치고 결정 11–14 를 더했다. P1-12e 코드의 CI 실행 48787264910(공개 저장소의 cd39286 = 4904c35, 2026-12-11 UTC)은 1회차에 실패했다: `gates (ubuntu-24.04)` 는 성공했고(runtime 단위 2718(JUnit 파일 114 개), vitest 44, cargo test 79, 통합 159(파일 12 개, 218 초)) `desktop` macos-15 도 성공했으며, windows-2025 는 selftest d11 에서 실패했다(원인은 확인하지 않은 추론, 고침은 P1-12e1 (커밋 전), [TEST_PLAN.md](../TEST_PLAN.md) 「CI」). Windows 는 미검증이다(PLAT-1)
 
 ## 맥락
 
@@ -106,8 +106,8 @@
   - 코드만 만들 수 있는 두 소스의 이름에 기댄다. 코드를 바꿀 수 있는 사람은 신뢰 경계 안이다(`@SpringBootApplication(exclude=…)` 같은 코드 속 제외는 범위 밖이다). spring-test 가 그 이름을 바꾸면 단위 시험이 알린다.
   - 거부는 표준 출력에만 나온다(결정 10).
 - 리뷰 이력: 1회차(2026-12-11)에 리뷰어 A(코드와 보안)는 REQUEST_CHANGES(보안 FAIL, 아키텍처 PASS), 리뷰어 B(문서와 시험)는 APPROVE(보안 PASS, 아키텍처 PASS)였다. 지적은 medium 하나, low 다섯, info 일곱이다. medium A-R1 은 서블릿 컨텍스트 매개변수로 넘긴 Hikari 키가 이 검사를 지나 풀에 닿는 길이고 리뷰어 A 가 실행 JAR 로 재현했다(결정 11). Queen 은 개발로 되돌렸다. 2회차는 A-R1 을 결정 11·12 로 고치고, A-R2(설정 밖의 길로 약해진 풀의 실제 기동 시험), A-R3(지연 초기화의 커넥터 시험), A-R4(위협 모델과 P112E-5, 결정 14), A-R5(공통 프로파일 도우미), A-R6·B-R3(커넥터 읽기의 이음새와 실패 닫힘 시험, 결정 8), B-R2(등록 시험의 Javadoc), B-R1·B-R4·B-R5(문서)를 했다. A-R7·B-R6(풀리지 않는 이름의 DNS 조회 시험)은 Queen 의 정함으로 그대로 두었다.
-- 미검증: CI(아직 push 하지 않았다), Windows(PLAT-1).
-- 닫은 것: P0B-H1, P0B-R14, P0B-R15, P103-1(BACKLOG 완료 표, P1-12e (커밋 전)). P0A-N4 는 그대로 열려 있다(키 파일을 더하지 않았다).
+- 미검증: Windows(PLAT-1; CI 실행 48787264910 의 windows-2025 는 selftest d11 에서 실패, 고침은 P1-12e1 (커밋 전)).
+- 닫은 것: P0B-H1, P0B-R14, P0B-R15, P103-1(BACKLOG 완료 표, P1-12e (4904c35 (2026-12-11))). P0A-N4 는 그대로 열려 있다(키 파일을 더하지 않았다).
 
 ## 근거
 
@@ -121,7 +121,7 @@
 - 개발 중 Queen 의 정함(2026-12-11, 팩토리 보고서 `p1-12e-decisions.md`):
   - run A 뒤: 밑줄로 대시를 쓴 Hikari 환경변수는 거부한다(결정 5, E3 의 실패 닫힘 쪽). 셀 수 없는 소스는 알려진 30 개 이름만 찾는다(한계로 기록).
   - run B 뒤: AC8 의 실행 JAR 경로는 맨 위의 `META-INF/spring.factories` 로 읽는다(결정 1). desktop 과 server 를 함께 켠 조합은 이른 단계의 거부를 받아들인다(결정 7). 커넥터의 리플렉션은 알려진 결합으로 받아들인다(결정 8). 바인딩 주소의 메시지는 값을 말한다(결정 6).
-- 리뷰 1회차 뒤 Queen 의 정함(2026-12-11, 팩토리 보고서 `failure-1.md`, 설계 방향의 사람의 결정이 아니다): A-R1 은 E3 의 「어느 소스에서든 거부」를 어긴 것이라 고친다. 소스마다의 `server.servlet.context-parameters` 키에 세 규칙(결정 11)과 풀을 쓰기 전의 R15·H1 다시 보기(결정 12)다. 다른 `spring.*` 매개변수는 E1–E3 밖이라 거부하지 않는다. 위협 모델은 잘못된 설정을 막는 것이고 `spring.main.sources`·`spring.main.allow-bean-definition-overriding` 은 거부하지 않고 P112E-5 에 둔다(결정 14). A-R7·B-R6 은 그대로 받는다(결정 7 의 3 ms 관찰). ARCHITECTURE 의 Phase 1 줄에 「P1-12e (커밋 전)」을 적고 AC6 은 뜻으로 읽는다(B-R1).
+- 리뷰 1회차 뒤 Queen 의 정함(2026-12-11, 팩토리 보고서 `failure-1.md`, 설계 방향의 사람의 결정이 아니다): A-R1 은 E3 의 「어느 소스에서든 거부」를 어긴 것이라 고친다. 소스마다의 `server.servlet.context-parameters` 키에 세 규칙(결정 11)과 풀을 쓰기 전의 R15·H1 다시 보기(결정 12)다. 다른 `spring.*` 매개변수는 E1–E3 밖이라 거부하지 않는다. 위협 모델은 잘못된 설정을 막는 것이고 `spring.main.sources`·`spring.main.allow-bean-definition-overriding` 은 거부하지 않고 P112E-5 에 둔다(결정 14). A-R7·B-R6 은 그대로 받는다(결정 7 의 3 ms 관찰). ARCHITECTURE 의 Phase 1 줄에 「P1-12e (4904c35 (2026-12-11))」을 적고 AC6 은 뜻으로 읽는다(B-R1).
 - 관찰(개발 2회차 run 1, macOS arm64 로컬): 늦게 들어오는 속성 소스(결정 13), Boot 의 바인더가 `server.servlet.context-parameters` 자체의 글을 묶지 못함(결정 11), 풀 검사의 호출을 빼면 새 시험 일곱이 실패함(결정 12), 설정 밖의 길로 약해진 풀은 이 다시 보기보다 풀 연결 확인이 잡음(결정 12). Gradle 캐시의 파일 수(540)와 로컬 이미지 세 개의 ID 는 실행 앞뒤로 같았다.
 - 관찰(개발 run A·B, macOS arm64 로컬): `ApplicationContextRunner` 는 이 검사를 부르지 않는다. spring-test 는 7.0.10 이고 인라인 소스의 이름은 「Inlined Test Properties」다. 거부는 표준 출력에 exit 1 로 나온다. 실행 JAR 의 `spring.factories` 는 맨 위에 있다. 빈 `server.address` 는 null 로 묶인다(바인더로만). Boot 4.1.2 의 TomcatWebServer 는 커넥터를 떼어 둔다(javap). Gradle 캐시의 파일 수(546)와 로컬 이미지 세 개의 ID 는 실행 앞뒤로 같았다.
 - 증거 (팩토리 보고서 `runtime/reports/T-20261211-171232-8d06/`, 저장소 밖): `planner-capture.md`(질문과 대안), `p1-12e-decisions.md`(사람의 결정과 Queen 의 정함), `developer-runA-capture.md`(규칙 셋, 등록, 출력 탐침), `developer-runB-capture.md`(바인딩 주소의 두 방어선, 실행 JAR 탐침, 수), `review-combined.json`(리뷰 1회차의 지적), `failure-1.md`(리뷰 1회차 뒤 Queen 의 정함), `developer-c2-run1-capture.md`(2회차의 코드와 시험, 늦은 소스의 관찰, 수).

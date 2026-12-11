@@ -24,7 +24,7 @@
 | 16 | API 호출 Rate Limit | 속도 한도 초과 시 429 `RATE_LIMITED` | 계획 | 7 |
 | 17 | 오류 발생 시 DB 상세 정보 외부 노출 금지 | 오류 응답에 예외 메시지, 클래스 이름, 스택 트레이스, SQL, DB 정보를 넣지 않는다. 상세는 `requestId` 로 서버 로그에서 찾는다 | 구현됨 (P0-A). 데이터 API 의 `QUERY_FAILED` 는 Phase 4 에서 다시 검증 | 0, 4 |
 
-설계 §7 은 여기에 「로컬 런타임의 브라우저 공격면」을 더한다: 관리 API 는 쿠키가 아닌 Bearer 토큰, Host 헤더 허용 목록, 루프백 기본 바인딩과 바인딩 가드. 루프백 기본 바인딩은 P0-A 에서, Bearer 토큰, Host 허용 목록, desktop 관리 API 의 루프백 전용(`queryhub.admin.allow-remote`, 소켓의 원격 주소로 판정)은 P1-03 에서 구현됐다([ADR-021](ADR/ADR-021-admin-token-bearer.md)). 이전 문서는 이 루프백 전용 판정을 바인딩 가드라고 불렀다. 넓은 주소로의 바인딩 자체를 거부하는 바인딩 가드는 P1-12e (커밋 전)가 desktop 프로파일에 구현했다(아래 「기동 설정 검사」, [ADR-034](ADR/ADR-034-startup-configuration-guard.md), 사람의 결정 E4 「데스크톱만 (권장)」). server 프로파일은 설계대로 모든 인터페이스이고 Phase 4 에서 다시 본다([BACKLOG.md](BACKLOG.md) P112E-4).
+설계 §7 은 여기에 「로컬 런타임의 브라우저 공격면」을 더한다: 관리 API 는 쿠키가 아닌 Bearer 토큰, Host 헤더 허용 목록, 루프백 기본 바인딩과 바인딩 가드. 루프백 기본 바인딩은 P0-A 에서, Bearer 토큰, Host 허용 목록, desktop 관리 API 의 루프백 전용(`queryhub.admin.allow-remote`, 소켓의 원격 주소로 판정)은 P1-03 에서 구현됐다([ADR-021](ADR/ADR-021-admin-token-bearer.md)). 이전 문서는 이 루프백 전용 판정을 바인딩 가드라고 불렀다. 넓은 주소로의 바인딩 자체를 거부하는 바인딩 가드는 P1-12e (4904c35 (2026-12-11))가 desktop 프로파일에 구현했다(아래 「기동 설정 검사」, [ADR-034](ADR/ADR-034-startup-configuration-guard.md), 사람의 결정 E4 「데스크톱만 (권장)」). server 프로파일은 설계대로 모든 인터페이스이고 Phase 4 에서 다시 본다([BACKLOG.md](BACKLOG.md) P112E-4).
 
 ## 구현된 통제
 
@@ -197,7 +197,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 - **권한 이름은 서버 밖으로 나가지 않는다.** Provider 의 고정 쿼리는 수 하나만 돌려주고 그 수는 `getBigDecimal(1)` 로만 읽는다. 응답 `data.warnings` 에는 코드(`WRITE_PRIVILEGE`, `PRIVILEGE_CHECK_FAILED`)와 고정 메시지만 있고, INFO 로그 줄에는 코드만 붙는다. 확인 실패의 DEBUG 줄은 DB 종류, 까닭, 안전한 SQLState, 벤더 코드, 예외 클래스뿐이다. 권한의 행, 권한 글, 표 이름, 드라이버 메시지, SQL 은 응답과 로그 어디에도 없다(로그 캡처 시험).
 - **사용자 입력이 없다.** 쿼리는 Provider 의 상수이고 설정 값이 들어가지 않는다(Provider 마다 단위 시험). 시험의 같은 연결에서 `setQueryTimeout` 과 `setMaxRows(1)` 로 돌고, 시험의 기한(연결 제한 시간 + 2 초)은 그대로다.
 
-### 기동 설정 검사 (구현됨, P1-12e (커밋 전))
+### 기동 설정 검사 (구현됨, P1-12e (4904c35 (2026-12-11)))
 
 결정은 [ADR-034](ADR/ADR-034-startup-configuration-guard.md)(제안, 사람의 결정 E1–E4 2026-12-11, [REQUIREMENTS.md](REQUIREMENTS.md) AR-11)이다. `StartupConfigurationGuard` 는 `META-INF/spring.factories` 에 등록한 EnvironmentPostProcessor 라서 자동 구성이 아니고 `spring.autoconfigure.exclude` 로 뺄 수 없다. 설정 파일, 프로파일 파일, `spring.config.import`, `SPRING_APPLICATION_JSON` 을 모두 읽은 뒤, 컨텍스트를 만들기 전(저장소를 열거나 잠그기 전, 풀과 웹 서버를 만들기 전)에 돈다. 어긴 설정을 모두 한 메시지로 말하고 기동을 멈춘다(종료 코드 1).
 
