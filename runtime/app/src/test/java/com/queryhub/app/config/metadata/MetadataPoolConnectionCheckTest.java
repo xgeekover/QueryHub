@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.adapter.metadata.store.MetadataStoreException;
+import com.queryhub.adapter.metadata.store.OpenedMetadataStore;
 import com.queryhub.adapter.metadata.store.StoreLayout;
 import com.queryhub.app.support.TestSqlite;
 import com.zaxxer.hikari.HikariDataSource;
@@ -12,11 +13,20 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.mock.web.MockServletContext;
+import org.springframework.web.context.support.ServletContextPropertySource;
+import org.springframework.web.context.support.StandardServletEnvironment;
 
 /**
  * P1-06 리뷰 R3(a): 풀 연결 검사({@link MetadataDatabaseStartupCheck#verifyPoolConnections})는 PRAGMA 값만이
  * 아니라 각 연결이 연 파일({@code PRAGMA database_list} 의 main)이 검사한 DB 파일인지 본다. 같은 PRAGMA 를 단 URL 로 다른 파일을
  * 열면 PRAGMA 검사로는 잡을 수 없다.
+ *
+ * <p>P1-12e 리뷰 A-R1 (b): 그 검사를 부르는 빈({@link MetadataPoolCheck})은 먼저 지금의 환경을 기동 설정 검사의 R15·H1 로 다시
+ * 본다(풀을 쓰기 전의 다시 보기, ADR-034 결정 4 의 두 번째 방어선). 그 다시 보기와 풀 연결 검사를 실제 기동으로 보는 테스트는
+ * MetadataStartupFailureTest 에 있다.
  */
 class MetadataPoolConnectionCheckTest {
 
@@ -69,6 +79,65 @@ class MetadataPoolConnectionCheckTest {
       assertThat(MetadataDatabaseStartupCheck.verifyPoolConnections(viaLink, checked, "Flyway 전"))
           .as("상위 디렉터리의 링크로 쓴 같은 파일은 같은 파일이다")
           .isEqualTo(2);
+    }
+  }
+
+  /**
+   * P1-12e: connection-init-sql 은 기동 설정 검사(StartupConfigurationGuard)가 이름으로 먼저 거부하고, 풀을 쓰기 전의 다시
+   * 보기도 거부한다. 다른 길로 풀 연결의 PRAGMA 가 약해져도 풀 연결 검사(MetadataPoolCheck 의 PRAGMA 검사)가 잡는다. 실제 기동으로는
+   * MetadataStartupFailureTest 가 본다(리뷰 A-R2).
+   */
+  @Test
+  void poolConnectionsWhosePragmasWereWeakenedAreRefused() throws Exception {
+    Path checked = checkedDatabase();
+
+    try (HikariDataSource pool = pool("jdbc:sqlite:" + checked + "?" + StoreLayout.URL_OPTIONS)) {
+      pool.setConnectionInitSql("PRAGMA synchronous=OFF");
+      assertThatThrownBy(
+              () -> MetadataDatabaseStartupCheck.verifyPoolConnections(pool, checked, "Flyway 전"))
+          .isInstanceOf(MetadataStoreException.class)
+          .hasMessageContaining("풀 연결 1/2 (Flyway 전)")
+          .hasMessageContaining("synchronous=0");
+    }
+  }
+
+  /**
+   * P1-12e 리뷰 A-R1 (b): 풀 검사(MetadataPoolCheck)는 풀을 쓰기 전에 지금의 환경에 기동 설정 검사의 R15·H1 을 다시 적용한다. 기동 설정
+   * 검사 뒤에 생긴 서블릿 컨텍스트 매개변수 소스의 키를 이름과 출처로 거부하고, 저장소를 꺼내거나 풀 연결을 빌리기 전에 멈춘다. 이름이 dataSource 가 아닌 빈은
+   * 보지 않는다.
+   */
+  @Test
+  void thePoolCheckRefusesSettingsThatArrivedAfterTheStartupGuardBeforeTouchingThePool() {
+    StandardEnvironment environment = new StandardEnvironment();
+    MockServletContext servletContext = new MockServletContext();
+    servletContext.addInitParameter("spring.datasource.hikari.catalog", "marker-c7d2");
+    servletContext.addInitParameter("spring.datasource.username", "marker-c7d2");
+    environment
+        .getPropertySources()
+        .addLast(
+            new ServletContextPropertySource(
+                StandardServletEnvironment.SERVLET_CONTEXT_PROPERTY_SOURCE_NAME, servletContext));
+    // 저장소 빈이 없는 공급자: 검사가 저장소를 꺼내면 NoSuchBeanDefinitionException 으로 실패한다.
+    MetadataPoolCheck check =
+        new MetadataPoolCheck(
+            new DefaultListableBeanFactory().getBeanProvider(OpenedMetadataStore.class),
+            environment);
+    Path never = tmp.resolve("never.db");
+
+    try (HikariDataSource pool = pool("jdbc:sqlite:" + never + "?" + StoreLayout.URL_OPTIONS)) {
+      assertThatThrownBy(() -> check.postProcessAfterInitialization(pool, "dataSource"))
+          .isInstanceOf(IllegalStateException.class)
+          .hasNoCause()
+          .hasMessageStartingWith("Metadata 풀을 쓰기 전에 기동 설정을 다시 보니 받지 않는 설정이 있어")
+          .hasMessageContaining(
+              "spring.datasource.username (서블릿 컨텍스트 매개변수(servletContextInitParams)) 는 런타임이 쓰지 않는")
+          .hasMessageContaining(
+              "spring.datasource.hikari.catalog (서블릿 컨텍스트 매개변수(servletContextInitParams)) 는 허용하지 않는")
+          .hasMessageNotContaining("marker-c7d2");
+      assertThat(pool.isRunning()).as("풀 연결을 빌리지 않았다").isFalse();
+      assertThat(never).as("풀이 DB 파일을 열지 않았다").doesNotExist();
+
+      assertThat(check.postProcessAfterInitialization(pool, "otherDataSource")).isSameAs(pool);
     }
   }
 

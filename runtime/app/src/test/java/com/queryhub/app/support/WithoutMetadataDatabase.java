@@ -20,6 +20,12 @@ import org.springframework.test.context.TestPropertySource;
  *   <li>SpringApplicationBuilder 로 직접 띄우는 테스트: {@code
  *       .properties(WithoutMetadataDatabase.PROPERTY)} 를 쓴다.
  * </ul>
+ *
+ * <p>P1-12e (P0B-R14, 사람의 결정 E1 「운영 설정에서 오면 거부 (권장)」): 기동 설정 검사(StartupConfigurationGuard)는 운영
+ * 소스(명령행 인자, -D, OS 환경변수, SPRING_APPLICATION_JSON, 설정 파일)의 spring.autoconfigure.exclude 를 거부한다. 이
+ * 도우미는 그대로 동작한다: {@code @TestPropertySource} 는 값을 spring-test 의 인라인 속성 소스({@code Inlined Test
+ * Properties})에, SpringApplicationBuilder.properties 는 {@code defaultProperties} 소스에 넣는데, 이 둘은 코드만
+ * 만들 수 있는 소스라서 검사가 받는다. 명령행 인자나 시스템 속성으로 같은 제외를 넘기면 테스트도 기동하지 않는다.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)

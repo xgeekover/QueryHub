@@ -2,7 +2,7 @@
 
 - 상태: 제안 (AR-8 Q6 은 사람의 결정 2026-12-08, C1 은 P1-12c 의 사람의 결정 2026-12-09. 서버 프로그램·서버 파일까지 넓힌 C1 의 범위는 리뷰 1회차 뒤 Queen 의 정함 2026-12-09)
 - 날짜: 2026-12-09
-- 구현: 구현됨 (P1-12c (커밋 전)) — 네 Provider 모두. 실행해 본 곳은 macOS arm64 로컬의 단위 시험과 로컬 이미지 `mariadb:12.3`(MariaDB 12.3), `postgres:16-alpine`(PostgreSQL 16.15), `gvenzl/oracle-free:23-slim`(Oracle 23 Free)의 통합 시험이다(개발 2회차 run 1 의 전체 통합 실행 155 건). SQL Server 는 쿼리의 글과 Provider 연결만 단위 시험이 고정하고 실제 서버로는 미검증이다(사람의 결정 AR-3 「Oracle만, MSSQL은 테스트 생략」, BACKLOG P112C-10)
+- 구현: 구현됨 (P1-12c (78eb16b (2026-12-11))) — 네 Provider 모두. 실행해 본 곳은 macOS arm64 로컬의 단위 시험과 로컬 이미지 `mariadb:12.3`(MariaDB 12.3), `postgres:16-alpine`(PostgreSQL 16.15), `gvenzl/oracle-free:23-slim`(Oracle 23 Free)의 통합 시험이다(개발 2회차 run 1 의 전체 통합 실행 155 건). SQL Server 는 쿼리의 글과 Provider 연결만 단위 시험이 고정하고 실제 서버로는 미검증이다(사람의 결정 AR-3 「Oracle만, MSSQL은 테스트 생략」, BACKLOG P112C-10). P1-12c 코드의 CI 실행 48742701194(공개 저장소의 2f5c0c9 = 78eb16b, 2026-12-11 UTC)는 1회차에 모두 성공했다: `gates (ubuntu-24.04)` 의 runtime 단위 2567(JUnit 파일 111 개), vitest 44, cargo test 79, 통합 155(파일 12 개, 213 초), `desktop` windows-2025·macos-15 성공([TEST_PLAN.md](../TEST_PLAN.md) 「CI」)
 
 ## 맥락
 
@@ -23,7 +23,7 @@
    `ConnectionTestResult` 의 경고 목록은 null 이 아니고 바꿀 수 없으며 순서가 있다. null 원소와 같은 경고 두 번은 거부하고, 실패 결과에 경고를 주면 거부한다(Queen 의 정함 4). 기존 생성자와 `success`·`failure`·`optionRejected` 는 그대로이고 빈 목록을 준다.
 4. **Provider 의 고정 쿼리.** SPI 의 새 메서드 `JdbcProviderSpi.writePrivilegeQuery()` 는 기본 구현이 없다(`readOnlyMode()` 처럼 Provider 마다 정한다). 글은 Provider 의 상수이고 사용자 입력이나 설정 값이 들어가지 않는다(Provider 마다 단위 시험이 확인한다). 한 행 한 열의 정수, 쓰기 가능한 권한의 수를 돌려준다. 권한의 이름은 서버 밖으로 나오지 않는다. DB 마다의 쿼리(요약, 자세한 것과 관찰은 [DATABASE_SUPPORT.md](../DATABASE_SUPPORT.md) 「연결 시험의 쓰기 권한 경고」):
    - **MariaDB:** `information_schema` 의 USER_, SCHEMA_, TABLE_, COLUMN_PRIVILEGES(열은 INSERT·UPDATE 만)에서 쓰기 권한 형식의 행을 센다. `FILE` 도 센다(Queen 의 C1 범위). 행은 GRANTEE 로 거른다(로그인한 계정이나 계정이 쓸 수 있는 역할, `information_schema.APPLICABLE_ROLES`). 0 이고 쓸 수 있는 역할이 있으면 -1(「알 수 없음」)이다. 2회차부터 켜진 역할(`ENABLED_ROLES`)이 아니라 APPLICABLE_ROLES 를 보므로, 받았지만 기본 역할이 아닌(켜지지 않은) 역할도 -1, 곧 `PRIVILEGE_CHECK_FAILED` 다(리뷰 B-R1: 1회차에는 그런 계정이 0 으로 경고 없이 성공했다. 계정은 `SET ROLE` 뒤에 쓸 수 있다).
-   - **PostgreSQL:** `pg_roles` 의 rolsuper·rolcreaterole·rolcreatedb, 데이터베이스의 CREATE, 사용자 스키마마다의 CREATE, 사용자 스키마의 표·분할 표·뷰·외부 표에 INSERT·UPDATE·DELETE·TRUNCATE·TRIGGER 나 열의 INSERT·UPDATE 가 하나라도 있는지, 그리고 2회차부터 `pg_has_role(current_user, 'pg_execute_server_program', 'MEMBER')` 와 `pg_has_role(current_user, 'pg_write_server_files', 'MEMBER')`(각 1, Queen 의 C1 범위). pg_catalog, information_schema, pg_toast, 임시 스키마는 뺀다. **USAGE 가 아니라 MEMBER 인 까닭:** `WITH INHERIT FALSE` 로 받은 구성원은 USAGE 가 false 지만 `SET ROLE` 로 그 역할이 될 수 있다. 조회 경로는 한 호출의 문장을 모두 실행한 뒤에야 거부하므로 한 호출의 `SET ROLE …; COPY …` 가 돈다. MEMBER 는 두 경우를 모두 덮는다. 값: INHERIT FALSE 이고 SET FALSE 인 드문 구성원도 경고를 받는다(안전한 쪽).
+   - **PostgreSQL:** `pg_roles` 의 rolsuper·rolcreaterole·rolcreatedb, 데이터베이스의 CREATE, 사용자 스키마마다의 CREATE, 사용자 스키마의 표·분할 표·뷰·외부 표에 INSERT·UPDATE·DELETE·TRUNCATE·TRIGGER 나 열의 INSERT·UPDATE 가 하나라도 있는지, 그리고 2회차부터 `pg_has_role(current_user, 'pg_execute_server_program', 'MEMBER')` 와 `pg_has_role(current_user, 'pg_write_server_files', 'MEMBER')`(각 1, Queen 의 C1 범위). pg_catalog, information_schema, pg_toast, 임시 스키마는 뺀다. **USAGE 가 아니라 MEMBER 인 까닭:** `WITH INHERIT FALSE` 로 받은 구성원은 USAGE 가 false 지만 `SET ROLE` 로 그 역할이 될 수 있다. 조회 경로는 한 호출의 문장을 모두 실행한 뒤에야 거부하므로 한 호출의 `SET ROLE …; COPY …` 도 돌 것이다(**추론**이다: pgjdbc 가 여러 문장의 호출을 `execute()` 안에서 모두 실행하고 커밋까지 했다는 P112B-11 의 관찰에 기댄 것이고, `SET ROLE …; COPY …` 의 꼴 자체는 시험하지 않았다). MEMBER 는 두 경우를 모두 덮는다. 값: INHERIT FALSE 이고 SET FALSE 인 드문 구성원도 경고를 받는다(안전한 쪽).
    - **Oracle:** `session_privs` 의 CREATE·ALTER·DROP 류(CREATE SESSION, ALTER SESSION 제외), `INSERT|UPDATE|DELETE ANY`, `GRANT ANY`, BECOME USER, `user_tab_privs`·`user_col_privs`·`role_tab_privs` 의 쓰기 객체 권한, `user_tables` 의 임시가 아닌 표, 그리고 2회차부터 `role_sys_privs` 의 같은 쓰기 시스템 권한(리뷰 A-R2). `session_privs` 는 켜진 역할의 권한만 보이지만, `role_sys_privs` 는 받았지만 켜지지 않은 역할(`DEFAULT ROLE NONE`)과 역할 안의 역할(한 단계 관찰)의 권한도 보인다. 익명 블록이 `DBMS_SESSION.SET_ROLE` 로 역할을 켜고 DDL(암묵 커밋)을 돌릴 수 있으므로 센다. `user_role_privs` 로 거르지 않는다: 거르면 역할 안의 역할을 놓친다. 19c 에 있는 뷰만 쓴다. PUBLIC 의 객체 권한은 세지 않는다.
    - **SQL Server (미검증):** `IS_SRVROLEMEMBER`(sysadmin, dbcreator, securityadmin), `IS_ROLEMEMBER`(db_owner, db_datawriter, db_ddladmin), `fn_my_permissions(NULL,'DATABASE')` 의 쓰기·CREATE·`ALTER ANY` 권한, 스키마마다 `HAS_PERMS_BY_NAME`, 사용자 표·뷰의 쓰기 권한.
 5. **실행 자리와 판정.** `JdbcDatabaseProvider.attempt` 는 검증 쿼리와 `DatabaseMetaData` 뒤 같은 시험 연결에서 `createStatement` → `setQueryTimeout(querySeconds(connectTimeout))` → `setMaxRows(1)` → `executeQuery` → `getBigDecimal(1)` 로 확인한다(2회차부터, 리뷰 A-R3·B-R2. 형식 없는 `getObject` 는 부르지 않으므로 드라이버 객체가 생기지 않는다). 판정은 `signum()` 이다.
@@ -32,7 +32,7 @@
    - `SQLException`·`RuntimeException`(드라이버가 수로 바꾸지 못하는 값, 예: 숫자가 아닌 글이나 NaN 이면 드라이버가 던진다), 행 없음, null, 음수(「알 수 없음」, Queen 의 정함 1), 비었거나 없는 쿼리 → `PRIVILEGE_CHECK_FAILED`.
    - 결과는 언제나 SUCCESS 다. 로그인·검증·메타데이터가 실패했거나 기한이 이미 지났으면 확인은 돌지 않는다.
 6. **시간의 경계와 대체 (F18).** 시험의 기한(연결 제한 시간 + 2 초)은 그대로다. 시도는 확인 전에 성공 결과를 저장해 둔다. 그 뒤 바깥 기한이 지나거나, 확인 중에 `Error` 가 나거나, 부르는 스레드가 인터럽트되면(Queen 의 정함 2) 결과는 TIMEOUT 이 아니라 SUCCESS + `PRIVILEGE_CHECK_FAILED` 다. 이때 걸린 시간은 전체 시간이다(Queen 의 정함 3). 확인 전의 `Error` 는 그대로 CONNECTION_FAILED 다.
-7. **로그.** 연결 시험의 INFO 한 줄에 경고 코드만 붙는다: `업무 DB 접속 테스트: type=…, outcome=…, kind=…, warnings=[CODES], elapsedMs=…`. 확인이 실패하면 DEBUG 한 줄(DB 종류, 까닭, 안전한 SQLState, 벤더 코드, 예외 클래스)을 남긴다. 값에 관한 까닭은 `nullValue`(null)와 `exception`(드라이버가 던졌다)이고, 1회차의 `notANumber` 는 없어졌다. 권한의 행, 권한 글, 드라이버 메시지, SQL 은 어떤 수준에도 없다.
+7. **로그.** 연결 시험의 INFO 한 줄에 경고 코드만 붙는다: `업무 DB 접속 테스트: type=…, outcome=…, kind=…, warnings=[CODES], elapsedMs=…`. 확인이 실패하면 DEBUG 한 줄(DB 종류, 까닭, 안전한 SQLState, 벤더 코드, 예외 클래스)을 남긴다. 까닭은 다섯 가지다(`JdbcDatabaseProvider.writePrivilegeWarnings`): `noQuery`(Provider 의 쿼리가 비었거나 없다), `noRow`(행이 없다), `nullValue`(값이 null), `negative`(음수, 「알 수 없음」), `exception`(`SQLException`·`RuntimeException`: 쿼리가 실패했거나 드라이버가 값을 수로 바꾸지 못했다). 1회차의 `notANumber` 는 없어졌다. 단위 시험 `JdbcDatabaseProviderTest` 가 다섯 까닭을 모두 DEBUG 줄로 확인한다(P1-12e, C2A-R2). 권한의 행, 권한 글, 드라이버 메시지, SQL 은 어떤 수준에도 없다.
 8. **API (덧붙이기만).** `ConnectionTestResponse` 에 아홉째 키 `warnings` 가 생긴다: 늘 있는 배열이고(실패와 경고 없음은 `[]`), 항목은 정확히 `{code, message}` 다. 앞의 여덟 키는 그대로다([API_SPECIFICATION.md](../API_SPECIFICATION.md) 「연결 리소스」의 시험 결과).
 
 ## 검토한 대안
@@ -70,7 +70,7 @@
   - **P112C-11, P112C-12 조회 경로의 서버 프로그램·서버 파일.** 경고가 이제 그런 계정을 알리지만, 조회 경로 자체는 PostgreSQL 의 `COPY … TO PROGRAM`·`COPY … TO '<file>'` 과 MariaDB 의 `SELECT … INTO OUTFILE` 을 거부하지 않는다(실행된 뒤 `NOT_A_QUERY`).
   - 경고는 권고일 뿐이다. 경고가 없어도 계정이 쓸 수 없다는 증명이 아니다([SECURITY.md](../SECURITY.md)).
 - 미검증: SQL Server 전체(P112C-10, P111-5), 시험한 세 이미지 밖의 서버 버전(P107-8).
-- 남은 문제: P112C-6–P112C-12. P107-4 는 P1-12c (커밋 전)에서 닫혔다.
+- 남은 문제: P112C-6–P112C-12. P107-4 는 P1-12c (78eb16b (2026-12-11))에서 닫혔다.
 
 ## 근거
 

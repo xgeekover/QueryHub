@@ -71,6 +71,23 @@ class RuntimeModeResolverTest {
         .isInstanceOf(IllegalStateException.class);
   }
 
+  /** P1-12e 리뷰 A-R5: 기동 설정 검사의 desktop 판단과 같이 쓰는 프로파일 목록. 활성 프로파일, 없으면 기본 프로파일. */
+  @Test
+  void profilesInEffectAreTheActiveProfilesElseTheDefaultProfiles() {
+    assertThat(RuntimeModeResolver.profilesInEffect(environment(new String[] {"dev", "server"})))
+        .containsExactly("dev", "server");
+    assertThat(
+            RuntimeModeResolver.profilesInEffect(environment(new String[] {"server"}, "desktop")))
+        .as("활성 프로파일이 있으면 기본 프로파일은 보지 않는다")
+        .containsExactly("server");
+    assertThat(RuntimeModeResolver.profilesInEffect(environment(new String[0], "desktop")))
+        .containsExactly("desktop");
+    assertThatThrownBy(
+            () -> RuntimeModeResolver.profilesInEffect(environment(new String[0])).add("x"))
+        .as("바꿀 수 없는 목록")
+        .isInstanceOf(UnsupportedOperationException.class);
+  }
+
   @Test
   void profileNamesAreCaseSensitive() {
     assertThatThrownBy(() -> RuntimeModeResolver.resolve(List.of("Desktop")))

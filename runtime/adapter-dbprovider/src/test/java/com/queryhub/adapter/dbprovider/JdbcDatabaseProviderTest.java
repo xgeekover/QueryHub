@@ -778,8 +778,12 @@ class JdbcDatabaseProviderTest {
     assertThat(result.message()).isEqualTo("연결에 성공했습니다.");
   }
 
-  /** AC12 의 확인 실패 경우: 이름, 드라이버 설정, Provider 설정. */
-  record CheckFailure(String name, Consumer<FakeDriver> driver, Consumer<FakeProviderSpi> spi) {
+  /**
+   * AC12 의 확인 실패 경우: 이름, DEBUG 줄의 reason (P1-12e C2A-R2: JdbcDatabaseProvider 의 다섯 이유 noQuery,
+   * noRow, nullValue, negative, exception), 드라이버 설정, Provider 설정.
+   */
+  record CheckFailure(
+      String name, String reason, Consumer<FakeDriver> driver, Consumer<FakeProviderSpi> spi) {
     @Override
     public String toString() {
       return name;
@@ -790,12 +794,14 @@ class JdbcDatabaseProviderTest {
     return List.of(
         new CheckFailure(
             "executeQuery 의 SQLException",
+            "exception",
             driver ->
                 driver.privilegeFailure =
                     new SQLException("permission denied for view secret_grants", "42501", 1142),
             spi -> {}),
         new CheckFailure(
             "executeQuery 의 RuntimeException",
+            "exception",
             driver ->
                 driver.callFailure =
                     (type, method) ->
@@ -805,6 +811,7 @@ class JdbcDatabaseProviderTest {
             spi -> {}),
         new CheckFailure(
             "setMaxRows 의 SQLException",
+            "exception",
             driver ->
                 driver.callFailure =
                     (type, method) ->
@@ -812,25 +819,30 @@ class JdbcDatabaseProviderTest {
                             ? new SQLException("not supported", "0A000")
                             : null,
             spi -> {}),
-        new CheckFailure("행 없음", driver -> driver.privilegeRow = false, spi -> {}),
-        new CheckFailure("null 값", driver -> driver.privilegeCount = null, spi -> {}),
+        new CheckFailure("행 없음", "noRow", driver -> driver.privilegeRow = false, spi -> {}),
+        new CheckFailure("null 값", "nullValue", driver -> driver.privilegeCount = null, spi -> {}),
         new CheckFailure(
             "수로 바꿀 수 없는 글 (드라이버의 SQLException)",
+            "exception",
             driver -> driver.privilegeCount = "many",
             spi -> {}),
-        new CheckFailure("음수", driver -> driver.privilegeCount = -1L, spi -> {}),
+        new CheckFailure("음수", "negative", driver -> driver.privilegeCount = -1L, spi -> {}),
         new CheckFailure(
             "NaN (드라이버의 RuntimeException)",
+            "exception",
             driver -> driver.privilegeCount = Double.NaN,
             spi -> {}),
-        new CheckFailure("null 쿼리", driver -> {}, spi -> spi.writePrivilegeQuery = null),
-        new CheckFailure("빈 쿼리", driver -> {}, spi -> spi.writePrivilegeQuery = " "));
+        new CheckFailure("null 쿼리", "noQuery", driver -> {}, spi -> spi.writePrivilegeQuery = null),
+        new CheckFailure("빈 쿼리", "noQuery", driver -> {}, spi -> spi.writePrivilegeQuery = " "));
   }
 
   /**
    * AC12: 확인이 SQLException, RuntimeException 으로 실패하거나, 행이 없거나, 값이 NULL 이거나 음수이거나 드라이버가 수로 바꾸지 못하거나
    * (getBigDecimal 의 SQLException, RuntimeException: P1-12c A-R3), 쿼리가 없으면 결과는 그대로 성공(제품 정보 그대로)이고
    * 경고는 PRIVILEGE_CHECK_FAILED 하나다. 연결은 닫힌다.
+   *
+   * <p>P1-12e (C2A-R2): 같은 결과는 다른 갈래(예: NULL 값이 NPE 가 되어 reason=exception, 작업 스레드의 Error 가 되어 WARN
+   * 「작업이 예외로 끝났다」)로도 나온다. 그래서 경우마다 DEBUG 줄 하나가 그 경우의 reason 을 말하고, WARN 줄은 없음을 본다.
    */
   @ParameterizedTest
   @MethodSource("checkFailures")
@@ -838,7 +850,23 @@ class JdbcDatabaseProviderTest {
     FakeDriver driver = new FakeDriver();
     failure.driver().accept(driver);
 
-    ConnectionTestResult result = testWith(driver, failure.spi());
+    ConnectionTestResult result;
+    List<String> checkLines;
+    List<String> warnLines;
+    try (LogCapture capture = new LogCapture()) {
+      result = testWith(driver, failure.spi());
+      checkLines =
+          capture.events().stream()
+              .filter(event -> event.getLoggerName().equals(JdbcDatabaseProvider.class.getName()))
+              .filter(event -> event.getFormattedMessage().startsWith("업무 DB 쓰기 권한 확인 실패:"))
+              .map(event -> event.getLevel() + " " + event.getFormattedMessage())
+              .toList();
+      warnLines =
+          capture.events().stream()
+              .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
+              .map(event -> event.getFormattedMessage())
+              .toList();
+    }
 
     assertThat(result.succeeded()).as("%s", result).isTrue();
     assertThat(result.failureKind()).isNull();
@@ -846,6 +874,17 @@ class JdbcDatabaseProviderTest {
     assertThat(result.productVersion()).isEqualTo("1.2.3");
     assertThat(result.warnings()).containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
     assertThat(driver.connections.get(0).closed).isTrue();
+    assertThat(checkLines)
+        .as("%s: DEBUG 줄의 reason", failure)
+        .singleElement()
+        .satisfies(
+            line ->
+                assertThat(line)
+                    .startsWith(
+                        "DEBUG 업무 DB 쓰기 권한 확인 실패: type=POSTGRESQL, reason="
+                            + failure.reason()
+                            + ","));
+    assertThat(warnLines).as("%s: WARN 「작업이 예외로 끝났다」 줄이 없다", failure).isEmpty();
   }
 
   /**

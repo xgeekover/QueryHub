@@ -1151,15 +1151,12 @@ abstract class DatabaseProviderContainerTest {
     final RunReadOnlyQueryUseCase queries;
     final ConnectionId id;
 
+    /**
+     * 읽기 사용자({@value DatabaseProviderContainerTest#READER})의 접속 정보로 연다 (P1-12e C2A-R5: 아래 생성자에
+     * 맡긴다).
+     */
     QueryRuntime(Path storeDir) {
-      dataDir = storeDir.resolve("data");
-      context = IntegrationRuntime.start(dataDir);
-      queries = context.getBean(RunReadOnlyQueryUseCase.class);
-      id =
-          context
-              .getBean(ConnectionCatalog.class)
-              .create(catalogInput(Map.of()), password(readerPassword()))
-              .id();
+      this(storeDir, READER, readerPassword());
     }
 
     /** P1-12c cycle 2: 읽기 사용자 대신 그 계정(관리자가 만든 권한 시험 계정)의 접속 정보로 연다. */

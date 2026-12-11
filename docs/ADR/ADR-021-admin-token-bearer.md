@@ -25,7 +25,7 @@ P0-A 부터 관리 API(`GET /admin/api/v1/runtime`)에는 인증이 없었다([B
 - 구현됨 (P1-03): runtime 의 `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/security/`, `runtime/app/src/main/java/com/queryhub/app/config/admin/`, 셸의 `desktop/src-tauri/src/runtime/token.rs`, `launch.rs` 의 `child_env`, `commands.rs` 의 `admin_token`, UI 의 `desktop/src/runtime/adminApi.ts`, `useRuntimeStatus.ts` 의 `useAdminToken`.
 - P0A-I1 을 닫는다. 다른 Tauri 앱은 출처가 같아도 토큰이 없으므로 401 을 받는다.
 - 치르는 값: 토큰은 런타임 자식의 환경에 있으므로 같은 사용자의 프로세스(와 root)는 읽을 수 있다(macOS `ps -E`, Linux `/proc/<pid>/environ`). 설계 §1.2 와 [ADR-011](ADR-011-metadata-secrets-env-only.md)이 받아들인 경로다. 셸을 다시 시작하면 토큰이 바뀐다. desktop 에서 손으로 관리 API 를 부르려면 런타임을 직접 실행하고 토큰을 정해야 한다.
-- 남은 문제: 넓은 바인딩 주소를 거부하는 바인딩 가드(P103-1), WebView 의 최상위 탐색 경화(P103-2), desktop 에서 allow-remote 와 allowed-hosts 를 바꾸는 설정(P103-3). [BACKLOG](../BACKLOG.md), [SECURITY.md](../SECURITY.md).
+- 남은 문제: WebView 의 최상위 탐색 경화(P103-2), desktop 에서 allow-remote 와 allowed-hosts 를 바꾸는 설정(P103-3). 넓은 바인딩 주소를 거부하는 바인딩 가드(P103-1)는 P1-12e 가 desktop 프로파일에 구현했다(기동 설정 검사의 `server.address` 규칙과 Tomcat 커넥터 검사, 사람의 결정 E4 「데스크톱만 (권장)」, [ADR-034](ADR-034-startup-configuration-guard.md)). server 프로파일은 Phase 4 까지 모든 인터페이스에 바인딩한다(P112E-4). [BACKLOG](../BACKLOG.md), [SECURITY.md](../SECURITY.md).
 
 ## 근거
 

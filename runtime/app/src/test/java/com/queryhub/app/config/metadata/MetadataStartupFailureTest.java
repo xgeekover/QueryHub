@@ -11,6 +11,7 @@ import com.queryhub.app.support.TestAdminToken;
 import com.queryhub.app.support.TestComponentScanExclusion;
 import com.queryhub.app.support.TestMasterKey;
 import com.queryhub.app.support.TestSqlite;
+import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -20,7 +21,6 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
-import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,12 +29,15 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.web.server.context.WebServerInitializedEvent;
+import org.springframework.boot.web.servlet.ServletContextInitializer;
+import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -46,8 +49,12 @@ import org.springframework.context.ConfigurableApplicationContext;
  *   <li>데이터 디렉터리가 없거나(빈 값, 상대 경로, '?') 잘못되면 desktop 과 server 프로파일 모두 실패하고 메시지가 QUERYHUB_DATA_DIR 와
  *       queryhub.data-dir 를 말한다. 일반 초기화와 lazy 초기화 모두 확인한다.
  *   <li>같은 데이터 디렉터리의 두 번째 런타임은 queryhub.lock 때문에 거부된다. 첫 런타임이 끝나면 다시 뜬다.
- *   <li>SQLite 설정을 data-source-properties 로 바꾸면 거부하고, connection-init-sql 로 바꾸면 풀 연결 확인이 거부한다.
- *   <li>spring.datasource.hikari.jdbc-url 로 다른 파일을 가리켜도 풀은 검사한 파일에 남는다. Flyway 를 꺼도 나쁜 저장소는 거부된다.
+ *   <li>SQLite 설정을 data-source-properties 로 바꾸면 거부한다. connection-init-sql 과
+ *       spring.datasource.hikari.jdbc-url 은 P1-12e 부터 기동 설정 검사가 저장소를 열기 전에 이름으로 거부한다. Flyway 를 꺼도
+ *       나쁜 저장소는 거부된다.
+ *   <li>기동 설정 검사 다음의 방어선 (P1-12e 리뷰 A-R1 (b), A-R2, ADR-034 결정 4): 기동 설정 검사 뒤에 들어온 서블릿 컨텍스트 매개변수의
+ *       설정은 풀을 쓰기 전의 다시 보기(두 번째 방어선)가, 설정이 아닌 길(코드)로 약해진 풀 연결은 풀 연결 검사(MetadataPoolCheck 의 PRAGMA
+ *       검사)가 Flyway 전에 거부한다.
  *   <li>V1 의 체크섬이 다른 저장소는 Flyway 검증이 거부한다.
  * </ul>
  *
@@ -182,10 +189,15 @@ class MetadataStartupFailureTest {
     assertThat(attempt.webServerStarted()).isFalse();
   }
 
+  /**
+   * P1-12e (P0B-H1, 사람의 결정 E3 「허용 목록 (권장)」): connection-init-sql 은 허용 목록 밖의 Hikari 설정이라 기동 설정
+   * 검사(StartupConfigurationGuard)가 이름으로 거부한다. 저장소를 열기 전이라 데이터 디렉터리도 생기지 않는다. Flyway 설정과 상관없다. 풀 연결의
+   * PRAGMA 가 다른 길로 약해지는 경우는 풀 연결 검사(MetadataPoolCheck 의 PRAGMA 검사)가 잡는다
+   * (MetadataPoolConnectionCheckTest).
+   */
   @ParameterizedTest(name = "flyway.enabled={0}")
   @ValueSource(booleans = {true, false})
-  void connectionInitSqlThatWeakensThePragmasIsCaughtOnPoolConnections(boolean flywayEnabled)
-      throws Exception {
+  void connectionInitSqlIsRefusedByNameBeforeTheStoreIsOpened(boolean flywayEnabled) {
     Path dataDir = tmp.resolve("data");
 
     StartupAttempt attempt =
@@ -198,6 +210,73 @@ class MetadataStartupFailureTest {
                 "--spring.flyway.enabled=" + flywayEnabled));
 
     assertThat(attempt.failure())
+        .isInstanceOf(IllegalStateException.class)
+        .hasNoCause()
+        .hasMessageContaining(
+            "spring.datasource.hikari.connection-init-sql (명령행 인자) 는 허용하지 않는 Metadata 풀 설정이다")
+        .hasMessageNotContaining("synchronous=OFF");
+    assertThat(attempt.webServerStarted()).isFalse();
+    assertThat(dataDir).as("저장소를 열기 전에 거부한다").doesNotExist();
+  }
+
+  /**
+   * R3(a), P1-12e (P0B-H1): spring.datasource.hikari.jdbc-url 은 기동 설정 검사가 이름으로 거부한다. 그 URL 이 가리키는
+   * 다른 SQLite 파일도, 검사할 저장소도 생기지 않는다. 다른 길로 풀이 다른 파일을 열게 되는 경우는 풀 연결 검사(MetadataPoolCheck 의 PRAGMA
+   * database_list 검사)가 잡는다 (MetadataPoolConnectionCheckTest).
+   */
+  @Test
+  void hikariJdbcUrlPointingAtAnotherSqliteFileIsRefusedByNameAndCreatesNoFile() {
+    Path dataDir = tmp.resolve("data");
+    Path other = tmp.resolve("other.db");
+    String otherUrl = "jdbc:sqlite:" + other + "?" + StoreLayout.URL_OPTIONS;
+
+    StartupAttempt attempt =
+        start(
+            false,
+            "desktop",
+            withDataDir(dataDir, "--spring.datasource.hikari.jdbc-url=" + otherUrl));
+
+    assertThat(attempt.failure())
+        .isInstanceOf(IllegalStateException.class)
+        .hasNoCause()
+        .hasMessageContaining(
+            "spring.datasource.hikari.jdbc-url (명령행 인자) 는 허용하지 않는 Metadata 풀 설정이다")
+        .hasMessageNotContaining(otherUrl)
+        .hasMessageNotContaining("other.db");
+    assertThat(attempt.webServerStarted()).isFalse();
+    assertThat(other).as("다른 파일을 만들지 않는다").doesNotExist();
+    assertThat(dataDir).as("저장소를 열기 전에 거부한다").doesNotExist();
+  }
+
+  /**
+   * P1-12e 리뷰 A-R2: 풀 연결 검사(MetadataPoolCheck 의 PRAGMA 검사)를 실제 기동으로 본다. 테스트 BeanPostProcessor 가 설정이
+   * 아닌 길(코드)로 dataSource 빈의 connection-init-sql 을 PRAGMA synchronous=OFF 로 바꾼다. 환경에는 그 설정이 없으므로 기동
+   * 설정 검사와 풀 검사의 설정 재검사는 지나가고, 풀 연결 검사가 Flyway 전에 약해진 연결을 거부한다. 마이그레이션은 하지 않는다.
+   */
+  @ParameterizedTest(name = "flyway.enabled={0}")
+  @ValueSource(booleans = {true, false})
+  void aPoolWeakenedOutsideTheSettingsIsRefusedOnItsConnectionsBeforeFlyway(boolean flywayEnabled)
+      throws Exception {
+    Path dataDir = tmp.resolve("data");
+    BeanPostProcessor weakenThePool =
+        new BeanPostProcessor() {
+          @Override
+          public Object postProcessBeforeInitialization(Object bean, String beanName) {
+            if ("dataSource".equals(beanName) && bean instanceof HikariDataSource pool) {
+              pool.setConnectionInitSql("PRAGMA synchronous=OFF");
+            }
+            return bean;
+          }
+        };
+
+    StartupAttempt attempt =
+        start(
+            false,
+            "desktop",
+            withDataDir(dataDir, "--spring.flyway.enabled=" + flywayEnabled),
+            context -> context.getBeanFactory().addBeanPostProcessor(weakenThePool));
+
+    assertThat(attempt.failure())
         .rootCause()
         .isInstanceOf(MetadataStoreException.class)
         .hasMessageContaining("풀 연결 1/4 (Flyway 전)")
@@ -207,34 +286,42 @@ class MetadataStartupFailureTest {
   }
 
   /**
-   * R3(a): spring.datasource.hikari.jdbc-url 로 다른 SQLite 파일(같은 PRAGMA)을 가리켜도 풀은 검사한 파일에 남고 그 파일은
-   * 생기지 않는다. 풀 연결 검사가 PRAGMA database_list 로 파일을 확인하므로, 이 설정이 풀을 옮기게 되면 기동이 멈춘다
-   * (MetadataPoolConnectionCheckTest).
+   * P1-12e 리뷰 A-R1 (b): 기동 설정 검사 뒤에 환경에 들어오는 서블릿 컨텍스트 매개변수(servletContextInitParams)의 Hikari·접속 설정은
+   * 풀 검사가 풀을 쓰기 전에 거부한다. 운영자의 길(server.servlet.context-parameters)은 기동 설정 검사가 먼저 막으므로, 여기서는 코드의
+   * ServletContextInitializer 가 매개변수를 넣는다(Boot 가 그 매개변수로 풀을 묶는 길은 같다). 저장소는 풀보다 먼저 열리지만 마이그레이션은 하지
+   * 않고 포트도 열지 않는다. 메시지에 값은 없다.
    */
   @Test
-  void hikariJdbcUrlPointingAtAnotherSqliteFileNeitherMovesThePoolNorCreatesThatFile()
+  void settingsThatArriveAsServletContextInitParametersAreRefusedBeforeThePoolIsUsed()
       throws Exception {
     Path dataDir = tmp.resolve("data");
-    Path other = tmp.resolve("other.db");
-    String otherUrl = "jdbc:sqlite:" + other + "?" + StoreLayout.URL_OPTIONS;
+    ServletContextInitializer initParameters =
+        servletContext -> {
+          servletContext.setInitParameter(
+              "spring.datasource.hikari.connection-init-sql", "SELECT qh_marker_fn()");
+          servletContext.setInitParameter("spring.flyway.url", "jdbc:sqlite:qh_marker.db");
+        };
 
-    try (ConfigurableApplicationContext context =
-        application(false, "desktop", new AtomicBoolean())
-            .run(
-                arguments(
-                    withDataDir(dataDir, "--spring.datasource.hikari.jdbc-url=" + otherUrl)))) {
-      try (Connection connection = context.getBean(DataSource.class).getConnection();
-          Statement statement = connection.createStatement();
-          var rs = statement.executeQuery("PRAGMA database_list")) {
-        assertThat(rs.next()).isTrue();
-        assertThat(rs.getString("name")).isEqualTo("main");
-        assertThat(Files.isSameFile(Path.of(rs.getString("file")), dataDir.resolve("queryhub.db")))
-            .as("풀은 검사한 DB 파일을 연다")
-            .isTrue();
-      }
-      assertThat(tables(dataDir)).contains("app_setting");
-    }
-    assertThat(other).as("다른 파일을 만들지 않는다").doesNotExist();
+    StartupAttempt attempt =
+        start(
+            false,
+            "desktop",
+            dataDirArgs(dataDir),
+            context ->
+                context.getBeanFactory().registerSingleton("qhTestInitParameters", initParameters));
+
+    assertThat(attempt.failure())
+        .rootCause()
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("Metadata 풀을 쓰기 전에 기동 설정을 다시 보니 받지 않는 설정이 있어")
+        .hasMessageContaining(
+            "spring.flyway.url (서블릿 컨텍스트 매개변수(servletContextInitParams)) 는 런타임이 쓰지 않는")
+        .hasMessageContaining(
+            "spring.datasource.hikari.connection-init-sql (서블릿 컨텍스트 매개변수(servletContextInitParams))"
+                + " 는 허용하지 않는 Metadata 풀 설정이다")
+        .hasMessageNotContaining("qh_marker");
+    assertThat(attempt.webServerStarted()).isFalse();
+    assertThat(tables(dataDir)).as("마이그레이션하지 않았다").doesNotContain("app_setting");
   }
 
   /** R3(b): Flyway 를 꺼도 저장소 검사는 그대로 돌아 나쁜 저장소는 포트를 열기 전에 거부된다(DATABASE_SUPPORT). */
@@ -360,8 +447,18 @@ class MetadataStartupFailureTest {
   }
 
   private static StartupAttempt start(boolean lazy, String profile, List<String> extraArgs) {
+    return start(lazy, profile, extraArgs, context -> {});
+  }
+
+  /** {@code initializer} 는 컨텍스트를 새로 고치기 전에(기동 설정 검사 뒤에) 돈다. */
+  private static StartupAttempt start(
+      boolean lazy,
+      String profile,
+      List<String> extraArgs,
+      ApplicationContextInitializer<ConfigurableApplicationContext> initializer) {
     AtomicBoolean webServerStarted = new AtomicBoolean();
     SpringApplication application = application(lazy, profile, webServerStarted);
+    application.addInitializers(initializer);
     Throwable failure =
         catchThrowable(
             () -> {

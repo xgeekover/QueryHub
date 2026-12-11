@@ -3,6 +3,7 @@ package com.queryhub.app.config;
 import com.queryhub.domain.runtime.RuntimeMode;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
@@ -21,10 +22,18 @@ public final class RuntimeModeResolver {
 
   /** 환경의 활성 프로파일(없으면 기본 프로파일)로 모드를 정한다. */
   public static RuntimeMode resolve(Environment environment) {
+    return resolve(profilesInEffect(environment));
+  }
+
+  /**
+   * 실행 모드를 정할 때 보는 프로파일: 활성 프로파일, 활성 프로파일이 하나도 없으면 기본 프로파일. 기동 설정 검사의 desktop 판단(P1-12e,
+   * DesktopBindAddressRule)도 이 목록을 써서 두 판단이 갈라지지 않는다.
+   */
+  public static List<String> profilesInEffect(Environment environment) {
     Objects.requireNonNull(environment, "environment");
     String[] active = environment.getActiveProfiles();
-    String[] profiles = active.length > 0 ? active : environment.getDefaultProfiles();
-    return resolve(Arrays.asList(profiles));
+    return Collections.unmodifiableList(
+        Arrays.asList(active.length > 0 ? active : environment.getDefaultProfiles()));
   }
 
   /** 프로파일 이름 목록에서 desktop 또는 server 를 정확히 하나 찾는다. */

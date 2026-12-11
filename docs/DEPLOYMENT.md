@@ -74,7 +74,7 @@
 - `-wal` 은 있고 `-shm` 이 없는 저장소(예: `-shm` 없이 복사한 사본)는 거부하지 않는다. 데이터 디렉터리는 쓸 수 있어야 하므로 SQLite 가 `-shm` 을 0600 으로 다시 만들고 `-wal` 의 내용을 읽는다.
 - Windows 는 권한과 소유자를 확인하지 않는다. 사용자 프로필의 기본 ACL 에만 기댄다(마스터 키와 같다, 미검증 PLAT-1). 데이터 디렉터리를 다른 사용자가 읽을 수 있는 곳에 두지 않는다.
 - 소유자 판정: Linux 에서는 `/proc/self` 의 소유자, 그 밖에서는 `user.name` 의 사용자와 비교한다. 둘 다 안 되면 기동을 거부한다. 다른 소유자의 경우는 값을 넣은 단위 시험으로만 확인했다(root 없이 만들 수 없다).
-- SQLite 설정(`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `transaction_mode=IMMEDIATE`)과 런타임 URL 의 `open_mode=2`(DB 파일을 만들지 않는다, P1-07)는 런타임이 정한다. `spring.datasource.hikari.data-source-properties` 로 그 이름(`open_mode` 포함)을 주거나 `connection-init-sql` 로 값을 바꾸면 기동을 거부한다. 풀 크기(`spring.datasource.hikari.maximum-pool-size`, 기본 4)는 바꿔도 된다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)).
+- SQLite 설정(`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `transaction_mode=IMMEDIATE`)과 런타임 URL 의 `open_mode=2`(DB 파일을 만들지 않는다, P1-07)는 런타임이 정한다. `spring.datasource.hikari.data-source-properties` 로 그 이름(`open_mode` 포함)을 주거나 `connection-init-sql` 로 값을 바꾸면 기동을 거부한다. 풀 크기(`spring.datasource.hikari.maximum-pool-size`, 기본 4)는 바꿔도 된다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)). P1-12e 부터 `spring.datasource.hikari` 아래에서 받는 설정은 허용 목록(풀 크기, 제한 시간, 누수 감지, `pool-name`, `data-source-properties`)뿐이고 다른 키는 기동을 거부한다([ADR-034](ADR/ADR-034-startup-configuration-guard.md)).
 
 ### 로컬 디스크만
 
@@ -201,6 +201,7 @@ bash scripts/gate/build.sh
 - 프로파일을 지정하지 않으면 `desktop` 이다. 실수로 프로파일 없이 실행해도 루프백에만 열린다. 바인딩 주소의 공통 기본값(`application.yml`)도 `127.0.0.1` 이고, 모든 인터페이스로 넓히는 것은 `server` 프로파일뿐이다.
 - `desktop` 과 `server` 를 함께 켜거나, 다른 프로파일만 켜서 둘 다 없으면 기동 단계에서 포트를 열기 전에 실패한다. `spring.main.lazy-initialization=true` 여도 마찬가지다(모드 검사 빈은 `@Lazy(false)`).
 - 런타임은 데이터 디렉터리 없이는 포트를 열기 전에 기동을 거부한다(위 「데이터 디렉터리」).
+- 기동 설정 검사(P1-12e, [ADR-034](ADR/ADR-034-startup-configuration-guard.md))는 설정을 모두 읽은 뒤 저장소와 포트를 열기 전에 다음을 거부하고 1 로 끝난다: 운영 설정(명령행, `-D`, 환경변수, `SPRING_APPLICATION_JSON`, 설정 파일)의 `spring.autoconfigure.exclude`, 런타임이 쓰지 않는 `spring.datasource.url`·`username`·`password`·`spring.flyway.url`·`user`·`password`, 허용 목록 밖의 `spring.datasource.hikari.*`(환경변수는 `SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE` 처럼 대시를 빼고 쓴다), desktop 프로파일의 루프백이 아닌 `server.address`. 메시지는 표준 출력에 나오고 설정 이름과 출처를 말한다.
 - 런타임은 관리자 토큰 없이는 포트를 열기 전에 기동을 거부한다. 아래 「관리자 토큰」을 본다. `server` 프로파일은 모든 인터페이스에 바인딩하고 다른 호스트의 관리 요청도 받으므로(토큰은 필요하다) 신뢰할 수 있는 네트워크에서만 실행하고 토큰을 비밀 값으로 다룬다. API Key 는 Phase 4 다([SECURITY.md](SECURITY.md)).
 - P1-04 부터 런타임은 마스터 키(`QUERYHUB_MASTER_KEY` 나 `QUERYHUB_MASTER_KEY_FILE`) 없이도 포트를 열기 전에 기동을 거부한다. 관리자 토큰과 다른 값이어야 한다. 아래 「마스터 키」를 본다.
 - 손으로 실행한 `java -jar` 에는 `QUERYHUB_DESKTOP_PARENT_PID` 가 없으므로 부모 감시가 동작하지 않는다([ADR-014](ADR/ADR-014-runtime-parent-watch.md)).

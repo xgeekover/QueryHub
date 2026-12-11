@@ -17,6 +17,7 @@ import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
@@ -77,10 +78,14 @@ public class MetadataDatabaseAutoConfiguration {
     return new JdbcAppSettingRepository(jdbcClient, clock);
   }
 
-  /** DataSource 빈이 만들어진 직후, Flyway 를 포함해 누구도 풀을 쓰기 전에 SQLite 설정을 확인한다. */
+  /**
+   * DataSource 빈이 만들어진 직후, Flyway 를 포함해 누구도 풀을 쓰기 전에 기동 설정(R15, H1)을 다시 보고 SQLite 설정을 확인한다
+   * (MetadataPoolCheck).
+   */
   @Bean
-  static MetadataPoolCheck metadataPoolCheck(ObjectProvider<OpenedMetadataStore> metadataStore) {
-    return new MetadataPoolCheck(metadataStore);
+  static MetadataPoolCheck metadataPoolCheck(
+      ObjectProvider<OpenedMetadataStore> metadataStore, ConfigurableEnvironment environment) {
+    return new MetadataPoolCheck(metadataStore, environment);
   }
 
   @Bean

@@ -3,6 +3,7 @@ package com.queryhub.app.it;
 import static com.queryhub.app.it.support.IntegrationSqlite.fileKey;
 import static com.queryhub.app.it.support.IntegrationSqlite.mode;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.queryhub.adapter.metadata.store.StorePragmas;
 import com.queryhub.app.QueryHubApplication;
@@ -18,8 +19,8 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,13 +34,16 @@ import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.health.registry.HealthContributorRegistry;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.boot.web.server.context.WebServerInitializedEvent;
+import org.springframework.context.ApplicationEvent;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.JsonNode;
 
 /**
- * AC-13, P1-06 AC6, AC7, AC11, AC13: 실제 SQLite 저장소에 붙은 기동 스모크. desktop 프로파일의 공유 컨텍스트(무작위 포트,
- * 127.0.0.1)와, 자기 임시 데이터 디렉터리로 띄우는 컨텍스트(재시작, server 프로파일, Flyway 접속 키).
+ * AC-13, P1-06 AC6, AC7, AC11, P1-12e AC12: 실제 SQLite 저장소에 붙은 기동 스모크. desktop 프로파일의 공유 컨텍스트(무작위 포트,
+ * 127.0.0.1)와, 자기 임시 데이터 디렉터리로 띄우는 컨텍스트(재시작, server 프로파일, 거부되는 Flyway 접속 키).
  */
 @QueryHubIntegrationTest
 class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
@@ -168,50 +172,75 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
   }
 
   /**
-   * R10, P1-06 AC13: spring.flyway.url·user·password 가 다른 SQLite 파일을 가리켜도 Flyway 는 검사한 주 풀로
-   * 마이그레이션한다. 새 저장소에 V1 과 V2 가 적용되고, Flyway 의 DataSource 는 주 DataSource 이며, 웹 서버가 뜬다. 그 URL 의 파일은
-   * 생기지 않는다.
+   * P1-12e AC12 (P0B-R15, 사람의 결정 E2 「출처와 상관없이 기동 거부 (권장)」): spring.flyway.url·user·password 가 다른
+   * SQLite 파일을 가리키면 (예전 R10, P1-06 AC13 에서는 조용히 무시하고 주 풀로 마이그레이션했다) 기동 설정 검사가 Metadata 저장소를 열기 전에
+   * 기동을 거부한다. 메시지는 세 설정과 출처를 말하고 값은 말하지 않는다. 그 URL 의 파일도, 데이터 디렉터리(queryhub.db, queryhub.lock)도 생기지
+   * 않고 웹 서버는 시작하지 않는다.
    */
   @Test
-  void flywayConnectionKeysPointingElsewhereStillMigrateThroughTheCheckedMainPool()
-      throws Exception {
+  void flywayConnectionKeysPointingElsewhereAreRefusedBeforeTheStoreOrThePortOpens() {
     Path dataDir = tmp.resolve("data");
     Path other = tmp.resolve("other.db");
+    AtomicBoolean webServerStarted = new AtomicBoolean();
+    ApplicationListener<ApplicationEvent> listener =
+        event -> {
+          if (event instanceof WebServerInitializedEvent) {
+            webServerStarted.set(true);
+          }
+        };
 
-    try (ConfigurableApplicationContext context =
-        start(
-            "desktop",
-            dataDir,
-            "--spring.flyway.url=jdbc:sqlite:" + other,
-            "--spring.flyway.user=migrator",
-            "--spring.flyway.password=not-the-store-password")) {
-      DataSource main = context.getBean(DataSource.class);
-      assertThat(context.getBean(Flyway.class).getConfiguration().getDataSource())
-          .as("Flyway 는 주 풀로 마이그레이션한다")
-          .isSameAs(main);
-      assertThat(flywayHistory(context.getBean(JdbcClient.class)))
-          .as("검사한 저장소(%s)에 V1 과 V2 가 적용된다", dataDir)
-          .containsExactlyElementsOf(V1_AND_V2);
-      int serverPort = ((WebServerApplicationContext) context).getWebServer().getPort();
-      HttpResponse<String> health = IntegrationHttp.get(serverPort, "/actuator/health");
-      assertThat(health.statusCode()).as("body=%s", health.body()).isEqualTo(200);
-    }
+    Throwable failure =
+        catchThrowable(
+            () -> {
+              try (ConfigurableApplicationContext context =
+                  builder("desktop", listener)
+                      .run(
+                          args(
+                              dataDir,
+                              "--spring.flyway.url=jdbc:sqlite:" + other,
+                              "--spring.flyway.user=migrator",
+                              "--spring.flyway.password=not-the-store-password"))) {
+                assertThat(context.isActive()).isTrue();
+              }
+            });
 
+    assertThat(failure)
+        .isInstanceOf(IllegalStateException.class)
+        .hasNoCause()
+        .hasMessageStartingWith("기동 설정 검사가 받지 않는 설정이 있어 런타임을 시작하지 않는다.")
+        .hasMessageContaining(
+            "spring.flyway.password (명령행 인자), spring.flyway.url (명령행 인자), spring.flyway.user (명령행 인자)"
+                + " 는 런타임이 쓰지 않는 Metadata 저장소 접속 설정이다.")
+        .hasMessageNotContaining("not-the-store-password")
+        .hasMessageNotContaining("migrator")
+        .hasMessageNotContaining(other.toString());
     assertThat(other).as("Flyway 의 URL 이 가리키는 파일은 생기지 않는다").doesNotExist();
+    assertThat(dataDir.resolve("queryhub.db")).doesNotExist();
+    assertThat(dataDir.resolve("queryhub.lock")).doesNotExist();
+    assertThat(dataDir).as("저장소를 열기 전에 멈춘다").doesNotExist();
+    assertThat(webServerStarted).as("포트를 열기 전에 멈춘다").isFalse();
   }
 
-  private static ConfigurableApplicationContext start(
-      String profile, Path dataDir, String... extraArgs) {
+  private static ConfigurableApplicationContext start(String profile, Path dataDir) {
+    return builder(profile).run(args(dataDir));
+  }
+
+  private static SpringApplicationBuilder builder(
+      String profile, ApplicationListener<?>... listeners) {
+    return new SpringApplicationBuilder(QueryHubApplication.class)
+        .properties(IntegrationHttp.ADMIN_TOKEN_PROPERTY, IntegrationHttp.MASTER_KEY_PROPERTY)
+        .web(WebApplicationType.SERVLET)
+        .profiles(profile)
+        .listeners(listeners);
+  }
+
+  private static String[] args(Path dataDir, String... extraArgs) {
     List<String> args =
         new ArrayList<>(
             List.of(
                 "--server.address=127.0.0.1", "--server.port=0", "--queryhub.data-dir=" + dataDir));
     args.addAll(List.of(extraArgs));
-    return new SpringApplicationBuilder(QueryHubApplication.class)
-        .properties(IntegrationHttp.ADMIN_TOKEN_PROPERTY, IntegrationHttp.MASTER_KEY_PROPERTY)
-        .web(WebApplicationType.SERVLET)
-        .profiles(profile)
-        .run(args.toArray(String[]::new));
+    return args.toArray(String[]::new);
   }
 
   static List<Map<String, Object>> flywayHistory(JdbcClient jdbcClient) {

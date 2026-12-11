@@ -247,7 +247,9 @@ public final class OracleJdbcProvider implements JdbcProviderSpi {
    * ROLE_SYS_PRIVS} 와 {@code ROLE_TAB_PRIVS} 는 켜지 않은 역할({@code ALTER USER ... DEFAULT ROLE NONE},
    * {@code SESSION_ROLES} 가 빈 세션)의 권한도 보여 주고, {@code ROLE_SYS_PRIVS} 는 역할이 받은 역할(한 단계 안긴 역할을 관찰했다)의
    * 권한까지 보여 준다. 그래서 역할 이름으로 거르지 않고 그 뷰가 보여 주는 행을 모두 센다: 뷰가 따라가는 만큼(이 사용자가 받은 역할과 그 역할이 받은 역할) 간다.
-   * SELECT 전용 계정에게 이 뷰는 행이 없었다 (PUBLIC 에 준 역할이 없는 이미지).
+   * SELECT 전용 계정에게 이 뷰는 행이 없었다 (PUBLIC 에 준 역할이 없는 이미지). 켜진 역할의 시스템 권한은 {@code SESSION_PRIVS} 와
+   * {@code ROLE_SYS_PRIVS} 에 함께 나와 두 번 셀 수 있다 (P1-12e C2A-R4): 값의 부호만 쓰므로 결과는 같다. {@code
+   * ROLE_SYS_PRIVS} 는 아마 안긴 역할의 모든 단계와 PUBLIC 에 준 역할까지 따라가겠지만, 관찰한 것은 한 단계뿐이다.
    *
    * <p>PUBLIC 이 받은 객체 권한은 세지 않는다 (관찰, gvenzl/oracle-free:23-slim, P1-12c 통합 시험): PUBLIC 은 Oracle 이
    * 관리하는 객체에 INSERT, UPDATE, DELETE 를 97 개 가진다 (SYS 60, SYSTEM 9, XDB 28. 임시 표나 뷰가 아닌 보통 표는 XDB 의

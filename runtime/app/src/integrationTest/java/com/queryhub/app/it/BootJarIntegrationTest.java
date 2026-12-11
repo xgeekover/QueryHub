@@ -5,9 +5,11 @@ import static com.queryhub.app.it.support.IntegrationSqlite.mode;
 import static com.queryhub.app.it.support.IntegrationSqlite.nativeLibraryFiles;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.queryhub.app.config.guard.StartupConfigurationGuard;
 import com.queryhub.app.it.support.IntegrationHttp;
 import com.queryhub.app.it.support.IntegrationSqlite;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.http.HttpResponse;
@@ -23,14 +25,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.EnvironmentPostProcessor;
 
 /**
- * AC-17, P1-06 AC5, AC6, AC7, AC10, AC15, AC17: 실행
+ * AC-17, P1-06 AC5, AC6, AC7, AC10, AC15, AC17, P1-12e AC8, AC10, AC16, 리뷰 A-R1: 실행
  * JAR(runtime/app/build/libs/queryhub-runtime.jar)을 자식 프로세스로 띄운다.
  *
  * <ul>
@@ -47,6 +53,12 @@ class BootJarIntegrationTest {
   private static final String BOOT_JAR_PROPERTY = "queryhub.it.boot-jar";
 
   private static final Duration HEALTHY_WITHIN = Duration.ofSeconds(60);
+
+  /** 기동 설정 검사(StartupConfigurationGuard.HEADER)의 첫 문장. */
+  private static final String GUARD_HEADER = "기동 설정 검사가 받지 않는 설정이 있어 런타임을 시작하지 않는다.";
+
+  /** 이 컴퓨터에 없는 문서용 주소 (RFC 5737 TEST-NET-1). 바인딩 거부 테스트는 이 주소만 쓴다. */
+  private static final String TEST_NET_1 = "192.0.2.1";
 
   /**
    * R2 (P1-05 리뷰): Boot StartupInfoLogger 의 'Starting … using Java &lt;java.version&gt; with PID …'
@@ -317,6 +329,156 @@ class BootJarIntegrationTest {
     String output = read(log);
     assertThat(output).contains("QUERYHUB_ADMIN_TOKEN");
     assertThat(output).doesNotContainIgnoringCase(IntegrationHttp.MASTER_KEY);
+  }
+
+  /**
+   * P1-12e AC8 (실행 JAR 부분): 기동 설정 검사는 실행 JAR 의 spring.factories 에 Boot 의 EnvironmentPostProcessor
+   * 키로 들어 있고, 그 클래스는 BOOT-INF/classes 에 있다. 관찰한 위치: Boot 4.1.2 의 bootJar 는 main 의 META-INF 를 JAR 의
+   * 맨 위로 옮긴다 (META-INF/spring.factories, 같은 곳의 META-INF/spring/...AutoConfiguration.imports 와 같다).
+   * BOOT-INF/classes/META-INF 에는 없다. java -jar 로 띄우면 맨 위의 META-INF 는 시스템 클래스 로더로 보인다. 실제로 읽히는지는 아래
+   * 두 거부 테스트가 본다.
+   */
+  @Test
+  void bootJarListsTheStartupConfigurationGuardInItsSpringFactories() throws Exception {
+    try (ZipFile jar = new ZipFile(bootJar.toFile())) {
+      assertThat(jar.getEntry("BOOT-INF/classes/META-INF/spring.factories"))
+          .as("Boot 가 META-INF 를 JAR 의 맨 위로 옮겼다")
+          .isNull();
+      ZipEntry entry = jar.getEntry("META-INF/spring.factories");
+      assertThat(entry).as("META-INF/spring.factories").isNotNull();
+      Properties factories = new Properties();
+      try (InputStream in = jar.getInputStream(entry)) {
+        factories.load(in);
+      }
+
+      assertThat(factories.stringPropertyNames())
+          .containsExactly(EnvironmentPostProcessor.class.getName());
+      assertThat(factories.getProperty(EnvironmentPostProcessor.class.getName()).split(","))
+          .containsExactly(StartupConfigurationGuard.class.getName());
+      assertThat(
+              jar.getEntry(
+                  "BOOT-INF/classes/"
+                      + StartupConfigurationGuard.class.getName().replace('.', '/')
+                      + ".class"))
+          .isNotNull();
+    }
+  }
+
+  /**
+   * P1-12e AC10 (P0B-R14, E1): 명령행의 spring.autoconfigure.exclude 로 Metadata 저장소 자동 구성을 빼려 하면, 실행
+   * JAR 은 저장소를 열거나 잠그기 전, 웹 서버를 만들기 전에 1 로 끝난다. 거부 메시지는 표준 출력(Logback 기본 콘솔)에 나오고, 뺄 클래스 이름(값)은 나오지
+   * 않는다.
+   */
+  @Test
+  void bootJarRefusesAnAutoConfigurationExclusionBeforeTheStoreOrThePortOpens() throws Exception {
+    Path dataDir = workDir.resolve("data");
+    Path log = workDir.resolve("exclude.log");
+
+    Process process =
+        start(
+            log,
+            freeLoopbackPort(),
+            dataDirEnvironment(dataDir),
+            true,
+            true,
+            List.of(),
+            "--spring.autoconfigure.exclude="
+                + "com.queryhub.app.config.metadata.MetadataDatabaseAutoConfiguration");
+    assertExitsNonZeroWithoutOpeningThePort(process, log);
+    assertThat(process.exitValue()).isEqualTo(1);
+
+    String output = read(log);
+    assertThat(output)
+        .contains("java.lang.IllegalStateException: " + GUARD_HEADER)
+        .contains("spring.autoconfigure.exclude (명령행 인자) 는 자동 구성을 빼는 설정이다.")
+        .doesNotContain("MetadataDatabaseAutoConfiguration")
+        .as("웹 서버를 만들기 전에 멈춘다")
+        .doesNotContain("Tomcat initialized");
+    assertThat(dataDir.resolve("queryhub.db")).doesNotExist();
+    assertThat(dataDir.resolve("queryhub.lock")).doesNotExist();
+    assertThat(dataDir).as("저장소를 열기 전에 멈춘다").doesNotExist();
+    assertNoSecrets(output);
+  }
+
+  /**
+   * P1-12e AC16 (P103-1, E4): desktop 프로파일의 실행 JAR 은 루프백이 아닌 server.address 를 받지 않는다. 192.0.2.1
+   * (TEST-NET-1) 은 이 컴퓨터에 없는 주소라서, 검사가 빠지면 Tomcat 이 묶지 못해 다른 오류로 끝난다(이 테스트는 실패한다). 모든 인터페이스에는 묶지
+   * 않는다.
+   */
+  @Test
+  void bootJarInTheDesktopProfileRefusesAServerAddressThatIsNotLoopback() throws Exception {
+    Path dataDir = workDir.resolve("data");
+    Path log = workDir.resolve("bind-address.log");
+
+    Process process =
+        start(
+            log,
+            0,
+            dataDirEnvironment(dataDir),
+            true,
+            true,
+            List.of(),
+            "--spring.profiles.active=desktop",
+            "--server.address=" + TEST_NET_1);
+    assertExitsNonZeroWithoutOpeningThePort(process, log);
+    assertThat(process.exitValue()).isEqualTo(1);
+
+    String output = read(log);
+    assertThat(output)
+        .contains("java.lang.IllegalStateException: " + GUARD_HEADER)
+        .contains(
+            "server.address="
+                + TEST_NET_1
+                + " (명령행 인자) 는 desktop 프로파일에서 받지 않는 바인딩 주소다 (루프백 주소가 아니다).")
+        .as("웹 서버를 만들기 전에 멈춘다")
+        .doesNotContain("Tomcat initialized");
+    assertThat(dataDir.resolve("queryhub.db")).doesNotExist();
+    assertThat(dataDir.resolve("queryhub.lock")).doesNotExist();
+    assertThat(dataDir).doesNotExist();
+    assertNoSecrets(output);
+  }
+
+  /**
+   * P1-12e 리뷰 A-R1 (a): server.servlet.context-parameters 로 넘긴 Hikari 키는 이 검사 뒤에 서블릿 컨텍스트 매개변수로 환경에
+   * 들어와 Metadata 풀에 묶인다(리뷰가 이 JAR 로 재현한 길). 실행 JAR 은 저장소를 열거나 잠그기 전, 웹 서버를 만들기 전에 1 로 끝나고, 메시지는
+   * 매개변수 이름과 출처를 말한다. 값은 출력에 없다.
+   */
+  @Test
+  void bootJarRefusesHikariKeysPassedAsServletContextParametersBeforeTheStoreOrThePortOpens()
+      throws Exception {
+    Path dataDir = workDir.resolve("data");
+    Path log = workDir.resolve("context-parameters.log");
+
+    Process process =
+        start(
+            log,
+            freeLoopbackPort(),
+            dataDirEnvironment(dataDir),
+            true,
+            true,
+            List.of(),
+            "--server.servlet.context-parameters.spring.datasource.hikari.connection-init-sql"
+                + "=SELECT qh_marker_fn()",
+            "--server.servlet.context-parameters.spring.datasource.hikari.catalog"
+                + "=qh_marker_catalog");
+    assertExitsNonZeroWithoutOpeningThePort(process, log);
+    assertThat(process.exitValue()).isEqualTo(1);
+
+    String output = read(log);
+    assertThat(output)
+        .contains("java.lang.IllegalStateException: " + GUARD_HEADER)
+        .contains(
+            "server.servlet.context-parameters.spring.datasource.hikari.catalog (명령행 인자),"
+                + " server.servlet.context-parameters.spring.datasource.hikari.connection-init-sql"
+                + " (명령행 인자) 는 허용하지 않는 Metadata 풀 설정이다")
+        .as("값은 출력에 없다")
+        .doesNotContain("qh_marker")
+        .as("웹 서버를 만들기 전에 멈춘다")
+        .doesNotContain("Tomcat initialized");
+    assertThat(dataDir.resolve("queryhub.db")).doesNotExist();
+    assertThat(dataDir.resolve("queryhub.lock")).doesNotExist();
+    assertThat(dataDir).as("저장소를 열기 전에 멈춘다").doesNotExist();
+    assertNoSecrets(output);
   }
 
   private static void assertExitsNonZeroWithoutOpeningThePort(Process process, Path log)

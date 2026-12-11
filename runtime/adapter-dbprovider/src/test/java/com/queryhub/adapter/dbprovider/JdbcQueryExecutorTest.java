@@ -1010,6 +1010,37 @@ class JdbcQueryExecutorTest {
   }
 
   /**
+   * P1-12e (C2A-R1): 성공 갈래의 닫기(closeQuietly)는 SQLException 과 RuntimeException 만 버린다. 되돌리기가 끝난 뒤 닫기가
+   * Error(AssertionError)를 던지면 execute 는 그 Error 를 같은 객체 그대로 던진다(실패 갈래의 closeAfterFailure 처럼 삼키지
+   * 않는다). 대조로 같은 자리의 SQLException 은 버려지고 조회는 성공한다. 두 읽기 전용 방식(PostgreSQL 처럼, SQL Server 처럼) 모두.
+   */
+  @Test
+  void aCloseErrorAfterASuccessfulQueryIsRethrownAsTheSameInstance() {
+    for (FakeProviderSpi provider : List.of(spi, sqlServer)) {
+      DatabaseType type = provider.type();
+      AssertionError closeError = new AssertionError("close error " + SENTINEL);
+
+      jdbc.calls.clear();
+      jdbc.results = FakeJdbc.numbers(1);
+      jdbc.failure = call -> call.equals("Connection.close") ? closeError : null;
+      Throwable thrown =
+          catchThrowable(() -> executor.execute(ID, type, ReadOnlyQuery.of(SQL), new Recorder()));
+      assertThat(thrown).as("%s: 성공 뒤 닫기의 Error", type).isSameAs(closeError);
+      assertThat(closeError.getSuppressed()).isEmpty();
+      assertEndsWithRollbackThenClose(jdbc.calls);
+
+      jdbc.calls.clear();
+      jdbc.results = FakeJdbc.numbers(1);
+      jdbc.failure =
+          call -> call.equals("Connection.close") ? new SQLException(SENTINEL, "08003", 0) : null;
+      QueryResultSummary summary =
+          executor.execute(ID, type, ReadOnlyQuery.of(SQL), new Recorder());
+      assertThat(summary.rowCount()).as("%s: 성공 뒤 닫기의 SQLException 은 버린다", type).isEqualTo(1);
+      assertEndsWithRollbackThenClose(jdbc.calls);
+    }
+  }
+
+  /**
    * NOT_AVAILABLE (P1-12c 부터 이 값을 돌려주는 실제 Provider 는 없다), 잘못 만든 Provider 의 null, Provider 가 없는 종류는
    * 연결을 빌리지 않고 UNSUPPORTED_DATABASE_TYPE 이다.
    */
