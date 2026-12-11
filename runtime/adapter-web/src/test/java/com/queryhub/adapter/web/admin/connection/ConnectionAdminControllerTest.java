@@ -169,6 +169,7 @@ class ConnectionAdminControllerTest {
     ConnectionTestResponse tested = controller.test(id, servletRequest).data();
     assertThat(tested.succeeded()).isFalse();
     assertThat(tested.failureKind()).isEqualTo("UNREACHABLE");
+    assertThat(tested.warnings()).as("P1-12c F19: 실패의 warnings").isEmpty();
 
     ResponseEntity<Void> deleted = controller.delete(id);
     assertThat(deleted.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);

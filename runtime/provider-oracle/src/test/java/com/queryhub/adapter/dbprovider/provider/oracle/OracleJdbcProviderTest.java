@@ -941,6 +941,11 @@ class OracleJdbcProviderTest {
       }
 
       @Override
+      public String writePrivilegeQuery() {
+        return provider.writePrivilegeQuery();
+      }
+
+      @Override
       public ReadOnlyMode readOnlyMode() {
         return provider.readOnlyMode();
       }
@@ -998,5 +1003,64 @@ class OracleJdbcProviderTest {
           .contains(com.queryhub.domain.query.ValueKind.UNSUPPORTED);
     }
     assertThat(spi.valueKind(java.sql.Types.NUMERIC, "NUMBER", 10, 0)).isEmpty();
+  }
+
+  /**
+   * P1-12c AC13: 쓰기 권한 확인 쿼리는 Provider 의 고정 상수다. 설정 값(호스트, 포트, 데이터베이스, 사용자, 옵션)이 들어가지 않고, 문장
+   * 하나(세미콜론 없음)의 SELECT 다.
+   */
+  @Test
+  void theWritePrivilegeQueryIsAFixedConstantWithoutSettingsValues() {
+    OracleJdbcProvider provider = new OracleJdbcProvider();
+    ConnectionSettings marker =
+        new ConnectionSettings(
+            DatabaseType.ORACLE,
+            "qh-marker-host.example",
+            4567,
+            "qhmarkerdb",
+            "qhmarkeruser",
+            Duration.ofSeconds(5),
+            2,
+            Map.of());
+    provider.checkFields(marker);
+
+    String query = provider.writePrivilegeQuery();
+
+    assertThat(query)
+        .isSameAs(OracleJdbcProvider.WRITE_PRIVILEGE_QUERY)
+        .isSameAs(new OracleJdbcProvider().writePrivilegeQuery())
+        .startsWith("SELECT ")
+        .endsWith("AS write_privileges FROM DUAL")
+        .doesNotContain(";")
+        .doesNotContain(marker.host(), "4567", marker.databaseName(), marker.username());
+    assertThat(query)
+        .contains(
+            "session_privs",
+            "user_tab_privs WHERE grantee = USER",
+            "user_col_privs",
+            "role_tab_privs",
+            "user_tables WHERE temporary = 'N'",
+            "NOT IN ('CREATE SESSION', 'ALTER SESSION')");
+    // C1: EXECUTE 와 SELECT/READ 는 세지 않는다.
+    assertThat(query).doesNotContain("EXECUTE", "'SELECT'", "'READ'");
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R2): 받았지만 켜지 않은 역할의 시스템 권한도 센다. ROLE_SYS_PRIVS 에 세션의 시스템 권한과 같은 거름 ({@link
+   * OracleJdbcProvider#WRITE_SYSTEM_PRIVILEGE})을 걸고, 역할 이름으로 거르지 않는다 (뷰가 안긴 역할까지 보여 준다, 관찰).
+   */
+  @Test
+  void theWritePrivilegeQueryAlsoCountsSystemPrivilegesOfRolesThatAreNotEnabled() {
+    String query = new OracleJdbcProvider().writePrivilegeQuery();
+
+    assertThat(query)
+        .contains(
+            "(SELECT COUNT(*) FROM session_privs WHERE "
+                + OracleJdbcProvider.WRITE_SYSTEM_PRIVILEGE
+                + ")",
+            "(SELECT COUNT(*) FROM role_sys_privs WHERE "
+                + OracleJdbcProvider.WRITE_SYSTEM_PRIVILEGE
+                + ")")
+        .doesNotContain("user_role_privs", "session_roles");
   }
 }

@@ -8,6 +8,7 @@ import com.queryhub.app.it.support.ImagePolicies;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.ConnectionTestWarning;
 import com.queryhub.domain.query.QueryFailedException;
 import com.queryhub.domain.query.QueryFailureKind;
 import com.queryhub.domain.query.QueryResultSummary;
@@ -106,6 +107,122 @@ class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
     // AC14: PostgreSQL 15 부터 public 스키마의 CREATE 는 PUBLIC 에 없다. 읽기 사용자에게만 준다.
     sql.add("GRANT CREATE ON SCHEMA public TO " + READER);
     return sql;
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R1): 시험 표의 SELECT 와 미리 정의된 역할 pg_execute_server_program (서버 프로그램 실행)만 가진 계정.
+   */
+  static final String PROGRAM_RUNNER = "qh_program_runner";
+
+  /** P1-12c cycle 2 (A-R1): 시험 표의 SELECT 와 미리 정의된 역할 pg_write_server_files (서버 파일 쓰기)만 가진 계정. */
+  static final String FILE_WRITER = "qh_file_writer";
+
+  /**
+   * P1-12c AC16: {@value #SELECT_ONLY} 는 시험 표의 SELECT 와 미리 정의된 역할 pg_read_all_data (모든 표의 SELECT)를
+   * 받는다. {@value #ROLE_WRITER} 는 역할 {@value #WRITER_ROLE} (시험 표의 INSERT, 상속하는 멤버십)을 받는다. cycle 2
+   * (A-R1): {@value #PROGRAM_RUNNER} 와 {@value #FILE_WRITER} 는 시험 표의 SELECT 와 서버 프로그램·서버 파일 역할 하나씩만
+   * (상속하는 멤버십) 받는다.
+   */
+  @Override
+  List<String> privilegeAccountsSetupSql(String password) {
+    return List.of(
+        "CREATE ROLE " + SELECT_ONLY + " LOGIN PASSWORD '" + password + "'",
+        "GRANT SELECT ON " + TABLE + " TO " + SELECT_ONLY,
+        "GRANT pg_read_all_data TO " + SELECT_ONLY,
+        "CREATE ROLE " + WRITER_ROLE + " NOLOGIN",
+        "GRANT INSERT ON " + TABLE + " TO " + WRITER_ROLE,
+        "CREATE ROLE " + ROLE_WRITER + " LOGIN PASSWORD '" + password + "'",
+        "GRANT " + WRITER_ROLE + " TO " + ROLE_WRITER,
+        "CREATE ROLE " + PROGRAM_RUNNER + " LOGIN PASSWORD '" + password + "'",
+        "GRANT SELECT ON " + TABLE + " TO " + PROGRAM_RUNNER,
+        "GRANT pg_execute_server_program TO " + PROGRAM_RUNNER,
+        "CREATE ROLE " + FILE_WRITER + " LOGIN PASSWORD '" + password + "'",
+        "GRANT SELECT ON " + TABLE + " TO " + FILE_WRITER,
+        "GRANT pg_write_server_files TO " + FILE_WRITER);
+  }
+
+  @Override
+  List<ConnectionTestWarning> expectedRoleWriterWarnings() {
+    return List.of(ConnectionTestWarning.WRITE_PRIVILEGE);
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R1, Queen 의 C1 범위): SELECT 에 더해 서버 프로그램 실행 역할이나 서버 파일 쓰기 역할만 가진 계정의 접속 테스트는
+   * 성공 + WRITE_PRIVILEGE 다. 둘 다 센 값이 그 역할 하나의 1 이다 (관찰: 이 변경 전에는 0 이었다). 두 역할을 따로 시험한다: 쿼리의 두 항이 각각
+   * 경고를 만드는지 본다.
+   */
+  @Test
+  void anAccountThatCanRunServerProgramsOrWriteServerFilesGetsTheWritePrivilegeWarning()
+      throws SQLException {
+    createPrivilegeAccountsOnce();
+    long programRunner = writePrivilegeCount(PROGRAM_RUNNER, PRIVILEGE_ACCOUNT_PASSWORD);
+    long fileWriter = writePrivilegeCount(FILE_WRITER, PRIVILEGE_ACCOUNT_PASSWORD);
+    System.out.printf(
+        "[P1-12c] POSTGRESQL write-privilege count: %s=%d, %s=%d%n",
+        PROGRAM_RUNNER, programRunner, FILE_WRITER, fileWriter);
+
+    assertThat(programRunner).isEqualTo(1);
+    assertThat(fileWriter).isEqualTo(1);
+    for (String account : List.of(PROGRAM_RUNNER, FILE_WRITER)) {
+      ConnectionTestResult result = testAs(account, PRIVILEGE_ACCOUNT_PASSWORD);
+      assertThat(result.succeeded()).as("%s: %s", account, result).isTrue();
+      assertThat(result.warnings())
+          .as(account)
+          .containsExactly(ConnectionTestWarning.WRITE_PRIVILEGE);
+    }
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R1, 조회 경로 자체의 남는 위험, 관찰해 고정): 읽기 전용 트랜잭션은 COPY FROM 만 막는다. 그 역할을 가진 계정이 실제
+   * RunReadOnlyQueryUseCase 로 보낸 {@code COPY ... TO PROGRAM} 과 {@code COPY ... TO '<파일>'} 은 서버에서
+   * 실행된 다음 NOT_A_QUERY 로 끝난다 (결과 집합이 아닌 갱신 수가 온다). 프로그램과 파일은 데이터베이스 컨테이너 안에만 닿는다: 프로그램은 컨테이너의 /tmp
+   * 에 파일 하나를 쓰는 cat 이고 파일도 컨테이너의 /tmp 다. 관리자가 pg_stat_file 로 두 파일(내용 "1\n", 2 바이트)이 생겼음을 본다.
+   */
+  @Test
+  void copyToProgramAndToAServerFileRunInsideTheReadOnlyQueryPathThenEndAsNotAQuery(
+      @TempDir Path storeDir) throws SQLException {
+    createPrivilegeAccountsOnce();
+    String suffix = Long.toString(System.nanoTime());
+    String programFile = "/tmp/qh_copy_program_" + suffix + ".txt";
+    String serverFile = "/tmp/qh_copy_file_" + suffix + ".txt";
+
+    QueryFailedException program;
+    try (QueryRuntime runtime =
+        new QueryRuntime(storeDir.resolve("program"), PROGRAM_RUNNER, PRIVILEGE_ACCOUNT_PASSWORD)) {
+      program =
+          runtime.failure(
+              ReadOnlyQuery.of("COPY (SELECT 1) TO PROGRAM 'cat > " + programFile + "'"));
+    }
+    QueryFailedException file;
+    try (QueryRuntime runtime =
+        new QueryRuntime(storeDir.resolve("file"), FILE_WRITER, PRIVILEGE_ACCOUNT_PASSWORD)) {
+      file = runtime.failure(ReadOnlyQuery.of("COPY (SELECT 1) TO '" + serverFile + "'"));
+    }
+    Long programBytes = serverFileSize(programFile);
+    Long fileBytes = serverFileSize(serverFile);
+    System.out.printf(
+        "[P1-12c] POSTGRESQL query path: COPY TO PROGRAM=%s (file %s bytes), COPY TO file=%s"
+            + " (file %s bytes)%n",
+        describe(program), programBytes, describe(file), fileBytes);
+
+    assertThat(describe(program)).isEqualTo("NOT_A_QUERY null/0");
+    assertThat(describe(file)).isEqualTo("NOT_A_QUERY null/0");
+    assertThat(programBytes).as("프로그램이 실행됐다").isEqualTo(2L);
+    assertThat(fileBytes).as("서버 파일이 쓰였다").isEqualTo(2L);
+  }
+
+  /** 관리자(슈퍼유저)가 본 데이터베이스 컨테이너 안 파일의 크기. 없으면 null. */
+  private Long serverFileSize(String path) throws SQLException {
+    try (Connection admin = adminConnection();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT (pg_stat_file(?, true)).size")) {
+      statement.setString(1, path);
+      try (ResultSet rows = statement.executeQuery()) {
+        assertThat(rows.next()).isTrue();
+        long size = rows.getLong(1);
+        return rows.wasNull() ? null : size;
+      }
+    }
   }
 
   /** P1-12b AC9: pgjdbc 가 알린 형식 (관찰, DATABASE_SUPPORT 의 표). */

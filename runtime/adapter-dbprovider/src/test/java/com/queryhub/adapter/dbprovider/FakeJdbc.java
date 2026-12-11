@@ -68,7 +68,10 @@ final class FakeJdbc {
     return proxy(Connection.class, "Connection");
   }
 
-  /** 실행기의 Borrower 가 줄 새 연결과 가짜 풀의 내보내기 ({@link #calls} 에 "Pool.evict()" 로 남는다). */
+  /**
+   * 실행기의 Borrower 가 줄 새 연결과 가짜 풀의 내보내기 ({@link #calls} 에 "Pool.evict()" 로 남는다). P1-12c A-R4: {@link
+   * #failure} 가 {@code "Pool.evict"} 에 예외(Error 포함)를 돌려주면 내보내기가 그것을 던진다.
+   */
   JdbcQueryExecutor.Borrowed lease() {
     Connection connection = connection();
     return new JdbcQueryExecutor.Borrowed() {
@@ -80,9 +83,19 @@ final class FakeJdbc {
       @Override
       public boolean evict() {
         calls.add("Pool.evict()");
+        Throwable failed = failure.apply("Pool.evict");
+        if (failed != null) {
+          throw FakeJdbc.<RuntimeException>sneaky(failed);
+        }
         return evictable;
       }
     };
+  }
+
+  /** 선언하지 않은 checked 예외나 Error 를 그대로 던진다 (가짜 풀의 내보내기가 무엇이든 던질 수 있게). */
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> T sneaky(Throwable failure) throws T {
+    throw (T) failure;
   }
 
   /** 열이 BIGINT 하나인 결과: 1 부터 count 까지. */

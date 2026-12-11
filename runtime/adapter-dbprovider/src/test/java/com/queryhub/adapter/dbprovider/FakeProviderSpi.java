@@ -22,7 +22,7 @@ import java.util.function.Supplier;
  * 잘못된 순서는 그때 예외가 난다). 스스로 해석하는 옵션과 필드 규칙(P1-10)은 {@link #interpreted}, {@link #fieldCheck} 로 준다
  * (null 이면 SPI 의 기본 구현). 조회 경로(P1-12b)의 읽기 전용 방법은 {@link #readOnlyMode} (기본 READ_ONLY_TRANSACTION),
  * 오류 코드와 형식 훅은 {@link #timeoutCodes}, {@link #readOnlyCodes}, {@link #valueKinds} 로 준다 (null 이면 SPI
- * 의 기본 구현).
+ * 의 기본 구현). 쓰기 권한 확인 쿼리(P1-12c)는 {@link #writePrivilegeQuery} 다.
  */
 final class FakeProviderSpi implements JdbcProviderSpi {
 
@@ -149,6 +149,20 @@ final class FakeProviderSpi implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1";
+  }
+
+  /**
+   * P1-12c: 쓰기 권한 확인 쿼리의 기본 글 (FakeDriver 의 executeQuery 가 {@link FakeDriver#privilegeCount} 로
+   * 답한다).
+   */
+  static final String WRITE_PRIVILEGE_QUERY = "SELECT fake_write_privilege_count";
+
+  /** P1-12c F16: 쓰기 권한 확인 쿼리. 기본 {@link #WRITE_PRIVILEGE_QUERY}. null 이나 빈 글도 줄 수 있다. */
+  volatile String writePrivilegeQuery = WRITE_PRIVILEGE_QUERY;
+
+  @Override
+  public String writePrivilegeQuery() {
+    return writePrivilegeQuery;
   }
 
   @Override

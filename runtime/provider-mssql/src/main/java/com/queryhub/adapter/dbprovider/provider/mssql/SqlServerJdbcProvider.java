@@ -1,6 +1,7 @@
 package com.queryhub.adapter.dbprovider.provider.mssql;
 
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.adapter.dbprovider.MoreResultsCheck;
 import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.adapter.dbprovider.StandardFailureClassifier;
 import com.queryhub.domain.connection.ConnectionFailureKind;
@@ -9,12 +10,14 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException.ProviderFieldRule;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ValueKind;
 import java.sql.Driver;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -76,8 +79,26 @@ import java.util.Set;
  * <p>막지 못한 것 (findings §7, §8, BACKLOG P111-n): 서버가 보내는 라우팅 ENVCHANGE 로 로그인이 다른 호스트로 옮겨질 수 있고, 이를
  * 끄는 속성은 없다. {@code ConfigurableRetryLogic} 은 접속마다 드라이버 jar 옆의 {@code mssql-jdbc.properties} 를 찾는다
  * (재시도 규칙). 읽기 전용 (findings §6): {@code SQLServerConnection.setReadOnly} 는 아무것도 하지 않으므로 풀의
- * readOnly=true 는 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않는다. 방식은 P1-12c 가 만든다 (사람의 결정 Q2 「늘 롤백하는 트랜잭션 (권장)」,
- * BACKLOG P111-2).
+ * readOnly=true 는 쓰기를 막지 않는다. 연결 초기화 훅은 두지 않는다. 조회 경로의 방식은 아래의 늘 되돌리는 트랜잭션이다 (P1-12c, 사람의 결정 Q2 「늘
+ * 롤백하는 트랜잭션 (권장)」, BACKLOG P111-2).
+ *
+ * <p>조회 경로 (P1-12c F8-F14, 검증하지 않음: 실제 SQL Server 시험이 없고 단위 시험의 호출 순서와 javap 뿐이다, AR-3 「Oracle만,
+ * MSSQL은 테스트 생략」): {@link #readOnlyMode()} 는 {@link ReadOnlyMode#ROLLBACK_ONLY_TRANSACTION} 이다. SQL
+ * Server 에는 {@code SET TRANSACTION READ ONLY} 가 없다. 실행기는 {@code setAutoCommit(false)} (mssql-jdbc 가
+ * {@code set implicit_transactions on} 을 보낸다), {@code rollback()} (열린 트랜잭션이 있으면 ROLLBACK TRAN), 세션
+ * 되돌리기 {@link #NOCOUNT_OFF} ({@link #sessionResetStatements()}, 사람의 결정 C2 「기록 + NOCOUNT 되돌리기
+ * (권장)」), 조회, 끝의 {@code rollback()} 순서로 부르고 {@code commit()} 과 {@code setAutoCommit(true)}
+ * (mssql-jdbc 는 열린 트랜잭션이 있으면 COMMIT TRAN 을 보낸다)는 부르지 않는다. 쓰기는 서버가 실행한 뒤 되돌려진다. 여러 결과는 행 뒤에 본다
+ * ({@link #moreResultsCheck()}): {@code SQLServerStatement.getMoreResults(int)} 는
+ * KEEP_CURRENT_RESULT(2)에 늘 지원하지 않는다고 던진다 (javap, 오프셋 33-43). 그 확인은 갱신 수를 알리지 않는 문장(SET NOCOUNT ON
+ * 아래의 문장, SET, USE, COMMIT, BEGIN TRAN)을 보지 못한다: mssql-jdbc 의 {@code
+ * SQLServerStatement$1NextResult.onDone} 은 DML/DDL 이 아닌 DONE 과 갱신 수 없는 DML/DDL DONE 을 건너뛴다 (javap,
+ * 사람의 결정 C2 의 남는 위험). 형식 훅({@link #valueKind}, {@link #KIND_BY_TYPE_CODE}, {@link
+ * #KIND_BY_TYPE_NAME}): datetime, smalldatetime 은 TIMESTAMP, datetimeoffset 은 TIMESTAMP_TZ, money,
+ * smallmoney 는 DECIMAL, uniqueidentifier 는 TEXT, sql_variant, geometry, geography, json, vector 는
+ * UNSUPPORTED (사람의 결정 B1 의 자리 표시). 나머지는 공통 표다 (datetime2 TIMESTAMP, xml 과 nvarchar(max) 의
+ * LONGNVARCHAR TEXT, rowversion BINARY, udt VARBINARY). 조회 제한 시간은 SQLState HY008 이고 공통 분류기가 본다 (오류
+ * 코드 표는 비어 있다).
  *
  * <p>옵션 허용 목록은 {@code sslMode} 하나이고 값은 {@link #TLS_MODE_ORDER} 의 값과 정확히(대소문자 구분) 같아야 한다. 나머지
  * 이름(encrypt, trustServerCertificate, hostNameInCertificate, trustStore, trustManagerClass,
@@ -178,9 +199,128 @@ public final class SqlServerJdbcProvider implements JdbcProviderSpi {
           PASSWORD_EXPIRED, ConnectionFailureKind.CONNECTION_FAILED,
           PASSWORD_MUST_CHANGE, ConnectionFailureKind.CONNECTION_FAILED);
 
+  /**
+   * 조회마다 세션에 다시 거는 문장 (P1-12c F14, 사람의 결정 C2 「기록 + NOCOUNT 되돌리기 (권장)」, 2026-12-09): 앞의 조회가 남긴
+   * {@code SET NOCOUNT ON} 이 다음 조회의 여러 결과 확인을 가리지 않게 한다. 같은 호출 안의 NOCOUNT ON 은 남는 위험이다.
+   */
+  static final String NOCOUNT_OFF = "SET NOCOUNT OFF";
+
+  // getColumnType 이 알리는 SQL Server 고유 형식 번호 (microsoft.sql.Types 의 상수와 같은 값, mssql-jdbc 13.4.0
+  // javap. 단위 시험이
+  // 리플렉션으로 같은지 확인한다).
+
+  /** datetimeoffset. */
+  static final int DATETIMEOFFSET = -155;
+
+  /** datetime. */
+  static final int DATETIME = -151;
+
+  /** smalldatetime. */
+  static final int SMALLDATETIME = -150;
+
+  /** money. */
+  static final int MONEY = -148;
+
+  /** smallmoney. */
+  static final int SMALLMONEY = -146;
+
+  /** uniqueidentifier. */
+  static final int GUID = -145;
+
+  /** sql_variant. */
+  static final int SQL_VARIANT = -156;
+
+  /** geometry. */
+  static final int GEOMETRY = -157;
+
+  /** geography. */
+  static final int GEOGRAPHY = -158;
+
+  /** json (SQL Server 2025, Azure SQL). */
+  static final int JSON = -159;
+
+  /** vector (SQL Server 2025, Azure SQL). */
+  static final int VECTOR = -160;
+
+  /** 형식 훅의 번호 표 (P1-12c F11). 표에 없는 번호는 {@link #KIND_BY_TYPE_NAME} 을 본다. */
+  static final Map<Integer, ValueKind> KIND_BY_TYPE_CODE =
+      Map.ofEntries(
+          Map.entry(DATETIME, ValueKind.TIMESTAMP),
+          Map.entry(SMALLDATETIME, ValueKind.TIMESTAMP),
+          Map.entry(DATETIMEOFFSET, ValueKind.TIMESTAMP_TZ),
+          Map.entry(MONEY, ValueKind.DECIMAL),
+          Map.entry(SMALLMONEY, ValueKind.DECIMAL),
+          Map.entry(GUID, ValueKind.TEXT),
+          Map.entry(SQL_VARIANT, ValueKind.UNSUPPORTED),
+          Map.entry(GEOMETRY, ValueKind.UNSUPPORTED),
+          Map.entry(GEOGRAPHY, ValueKind.UNSUPPORTED),
+          Map.entry(JSON, ValueKind.UNSUPPORTED),
+          Map.entry(VECTOR, ValueKind.UNSUPPORTED));
+
+  /**
+   * 형식 훅의 이름 표 (P1-12c F11, 소문자): 드라이버가 같은 형식을 다른 번호(예: 표준 번호)로 알릴 때를 위한 대비. 번호 표와 같은 형식, 같은 종류다.
+   */
+  static final Map<String, ValueKind> KIND_BY_TYPE_NAME =
+      Map.ofEntries(
+          Map.entry("datetime", ValueKind.TIMESTAMP),
+          Map.entry("smalldatetime", ValueKind.TIMESTAMP),
+          Map.entry("datetimeoffset", ValueKind.TIMESTAMP_TZ),
+          Map.entry("money", ValueKind.DECIMAL),
+          Map.entry("smallmoney", ValueKind.DECIMAL),
+          Map.entry("uniqueidentifier", ValueKind.TEXT),
+          Map.entry("sql_variant", ValueKind.UNSUPPORTED),
+          Map.entry("geometry", ValueKind.UNSUPPORTED),
+          Map.entry("geography", ValueKind.UNSUPPORTED),
+          Map.entry("json", ValueKind.UNSUPPORTED),
+          Map.entry("vector", ValueKind.UNSUPPORTED));
+
   private static final int MAX_CAUSE_DEPTH = 16;
 
   private static final long MILLIS_PER_SECOND = 1000L;
+
+  /**
+   * 쓰기 권한으로 세는 권한 이름 (P1-12c F16, 사람의 결정 C1 「데이터·스키마 변경 (권장)」): INSERT, UPDATE, DELETE, ALTER,
+   * CONTROL, TAKE OWNERSHIP 과 이름이 CREATE, ALTER ANY 로 시작하는 권한. SELECT, EXECUTE (C1), CONNECT, VIEW
+   * 계열, REFERENCES 는 세지 않는다.
+   */
+  static final String WRITE_PERMISSION =
+      "(permission_name IN ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'CONTROL', 'TAKE OWNERSHIP')"
+          + " OR permission_name LIKE 'CREATE %' OR permission_name LIKE 'ALTER ANY %')";
+
+  /**
+   * 쓰기 권한 확인 쿼리 (P1-12c F16. 검증하지 않음: 실제 SQL Server 시험이 없고 이 글과 Provider 연결의 단위 시험뿐이다, AR-3
+   * 「Oracle만, MSSQL은 테스트 생략」). 더한 정수 하나: 서버 역할 sysadmin, dbcreator, securityadmin 과 데이터베이스 역할
+   * db_owner, db_datawriter, db_ddladmin 의 멤버십({@code IS_SRVROLEMEMBER}, {@code IS_ROLEMEMBER},
+   * NULL 은 0), 지금 데이터베이스에서 이 계정이 실제로 가진 권한({@code fn_my_permissions(NULL, 'DATABASE')}) 가운데 {@link
+   * #WRITE_PERMISSION}, 스키마의 INSERT, UPDATE, DELETE, ALTER, CONTROL ({@code HAS_PERMS_BY_NAME}),
+   * 그리고 사용자 표나 뷰({@code sys.objects} U, V, is_ms_shipped = 0) 가운데 INSERT, UPDATE, DELETE, ALTER 가
+   * 있는 것이 하나라도 있으면 1.
+   */
+  static final String WRITE_PRIVILEGE_QUERY =
+      "SELECT ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0)"
+          + " + ISNULL(IS_SRVROLEMEMBER('dbcreator'), 0)"
+          + " + ISNULL(IS_SRVROLEMEMBER('securityadmin'), 0)"
+          + " + ISNULL(IS_ROLEMEMBER('db_owner'), 0)"
+          + " + ISNULL(IS_ROLEMEMBER('db_datawriter'), 0)"
+          + " + ISNULL(IS_ROLEMEMBER('db_ddladmin'), 0)"
+          + " + (SELECT COUNT(*) FROM fn_my_permissions(NULL, 'DATABASE') WHERE "
+          + WRITE_PERMISSION
+          + ") + (SELECT COUNT(*) FROM sys.schemas s"
+          + " WHERE HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL') = 1)"
+          + " + CASE WHEN EXISTS (SELECT 1 FROM sys.objects o"
+          + " WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0"
+          + " AND (HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'INSERT') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'UPDATE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'DELETE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'ALTER') = 1)) THEN 1 ELSE 0 END AS write_privileges";
 
   private final Driver driver = new com.microsoft.sqlserver.jdbc.SQLServerDriver();
 
@@ -269,13 +409,47 @@ public final class SqlServerJdbcProvider implements JdbcProviderSpi {
     return "SELECT 1";
   }
 
+  /** {@link #WRITE_PRIVILEGE_QUERY} (P1-12c F16, 검증하지 않음). */
+  @Override
+  public String writePrivilegeQuery() {
+    return WRITE_PRIVILEGE_QUERY;
+  }
+
   /**
-   * 조회 경로 (P1-12b): SQL Server 는 늘 되돌리는 트랜잭션(AR-8 Q2)이 들어오는 P1-12c 까지 조회하지 않는다. 조회 유스케이스가 복호화 전에
-   * 거부하고, 실행기도 연결을 빌리지 않고 거부한다.
+   * 조회 경로 (P1-12c F8, F9, AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」): 자동 커밋을 끈 조회마다의 트랜잭션, 끝은 언제나 되돌리기. {@code SET
+   * TRANSACTION READ ONLY} 는 보내지 않는다 (클래스 설명).
    */
   @Override
   public ReadOnlyMode readOnlyMode() {
-    return ReadOnlyMode.NOT_AVAILABLE;
+    return ReadOnlyMode.ROLLBACK_ONLY_TRANSACTION;
+  }
+
+  /** {@link #NOCOUNT_OFF} 하나 (P1-12c F14, 사람의 결정 C2). */
+  @Override
+  public List<String> sessionResetStatements() {
+    return List.of(NOCOUNT_OFF);
+  }
+
+  /**
+   * 여러 결과는 행 뒤에 본다 (P1-12c F9): mssql-jdbc 13.4.0 의 {@code getMoreResults(KEEP_CURRENT_RESULT)} 는 늘
+   * 지원하지 않는다고 던지므로 행 전의 확인은 모든 조회를 실패시킨다 (javap {@code SQLServerStatement.getMoreResults(int)}).
+   */
+  @Override
+  public MoreResultsCheck moreResultsCheck() {
+    return MoreResultsCheck.AFTER_ROWS;
+  }
+
+  /**
+   * 형식 훅 (P1-12c F11): 번호가 {@link #KIND_BY_TYPE_CODE} 에 있으면 그 값, 없으면 소문자로 바꾼 형식 이름이 {@link
+   * #KIND_BY_TYPE_NAME} 에 있으면 그 값, 둘 다 없으면 빈 값(공통 표).
+   */
+  @Override
+  public Optional<ValueKind> valueKind(int jdbcType, String typeName, int precision, int scale) {
+    ValueKind byCode = KIND_BY_TYPE_CODE.get(jdbcType);
+    if (byCode != null) {
+      return Optional.of(byCode);
+    }
+    return Optional.ofNullable(KIND_BY_TYPE_NAME.get(typeName.toLowerCase(Locale.ROOT)));
   }
 
   /**

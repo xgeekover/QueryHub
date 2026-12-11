@@ -29,7 +29,10 @@ public enum QueryFailureKind {
   CONNECTION_FAILED("업무 DB 연결을 얻지 못했거나 조회 중에 연결이 끊겼습니다.", ErrorCode.QUERY_FAILED),
   /** 꺼진 접속 정보로는 조회하지 않는다. */
   CONNECTION_DISABLED("꺼진 접속 정보로는 조회할 수 없습니다.", ErrorCode.QUERY_FAILED),
-  /** 이 버전은 이 DB 종류에서 조회하지 않는다 (SQL Server 는 P1-12c 까지). */
+  /**
+   * 이 버전은 이 DB 종류에서 조회하지 않는다 (조회할 수 있는 종류 밖이거나 Provider 가 읽기 전용 실행을 하지 않는다. P1-12c 부터 네 종류 모두
+   * 조회한다).
+   */
   UNSUPPORTED_DATABASE_TYPE("이 버전은 아직 이 DB 종류에서 조회하지 못합니다.", ErrorCode.QUERY_FAILED);
 
   private final String message;

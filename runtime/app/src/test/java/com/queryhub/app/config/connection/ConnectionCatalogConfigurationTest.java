@@ -180,9 +180,9 @@ class ConnectionCatalogConfigurationTest {
   }
 
   /**
-   * P1-12b F12: 앱의 조회 유스케이스가 카탈로그, 실제 풀 관리자, 실제 실행기로 이어진다. 업무 DB 는 없다. SQL Server 는 풀을 열지 않고
-   * UNSUPPORTED_DATABASE_TYPE (P1-12c 까지). PostgreSQL 은 카탈로그가 그 행 버전의 풀을 열고(열 때 접속하지 않는다) 실행기가 빌리려다
-   * 닫힌 로컬 포트라서 CONNECTION_FAILED. 어느 경우에도 소비자는 불리지 않는다.
+   * P1-12b F12: 앱의 조회 유스케이스가 카탈로그, 실제 풀 관리자, 실제 실행기로 이어진다. 업무 DB 는 없다. PostgreSQL 과 SQL Server
+   * (P1-12c F13 부터, 그 전에는 풀을 열지 않는 UNSUPPORTED_DATABASE_TYPE 이었다) 모두 카탈로그가 그 행 버전의 풀을 열고(열 때 접속하지
+   * 않는다) 실행기가 빌리려다 닫힌 로컬 포트라서 CONNECTION_FAILED. 어느 경우에도 소비자는 불리지 않는다.
    */
   @Test
   void theAppsQueryUseCaseRunsThroughTheCatalogTheRealPoolsAndTheRealExecutor() throws Exception {
@@ -224,13 +224,17 @@ class ConnectionCatalogConfigurationTest {
                     Map.of(),
                     true),
                 password());
-    assertThatThrownBy(() -> queries.run(mssql.id(), query, consumer))
-        .isInstanceOfSatisfying(
-            QueryFailedException.class,
-            failure ->
-                assertThat(failure.kind()).isEqualTo(QueryFailureKind.UNSUPPORTED_DATABASE_TYPE))
-        .hasNoCause();
-    assertThat(pools.isOpen(mssql.id())).as("SQL Server 는 풀을 열지 않는다").isFalse();
+    try {
+      assertThatThrownBy(() -> queries.run(mssql.id(), query, consumer))
+          .isInstanceOfSatisfying(
+              QueryFailedException.class,
+              failure -> assertThat(failure.kind()).isEqualTo(QueryFailureKind.CONNECTION_FAILED))
+          .hasNoCause();
+      assertThat(pools.isOpen(mssql.id())).as("P1-12c: 카탈로그가 연 SQL Server 풀").isTrue();
+      assertThat(consumerCalls).as("소비자 호출").hasValue(0);
+    } finally {
+      pools.close(mssql.id());
+    }
 
     StoredConnection postgres =
         context

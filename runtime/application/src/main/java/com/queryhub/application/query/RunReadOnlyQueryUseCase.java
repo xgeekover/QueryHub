@@ -21,17 +21,22 @@ import java.util.Set;
  * 정보(CONNECTION_DISABLED)와 조회할 수 없는 DB 종류(UNSUPPORTED_DATABASE_TYPE)를 복호화 전에 거부한 다음, 복호화해 그 행 버전의
  * 풀이 열려 있게 하고 비밀번호를 지운다 ({@link ConnectionCatalog#openPoolForQuery}). 그다음 실행기가 조회를 실행한다.
  *
- * <p>조회할 수 있는 종류는 {@link #QUERYABLE_TYPES} 다: MariaDB, PostgreSQL, Oracle. SQL Server 는 늘 되돌리는
- * 트랜잭션(AR-8 Q2)이 들어오는 P1-12c 까지 복호화, 풀, 드라이버 호출 없이 거부한다.
+ * <p>조회할 수 있는 종류는 {@link #QUERYABLE_TYPES} 다: MariaDB, PostgreSQL, Oracle (P1-12b), SQL Server
+ * (P1-12c F13, 늘 되돌리는 트랜잭션, AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」). 그래서 지금은 {@link DatabaseType} 의 모든 종류다. 목록
+ * 밖의 종류를 복호화, 풀, 드라이버 호출 없이 거부하는 카탈로그의 검사는 앞으로 더할 종류를 위해 남는다.
  *
  * <p>여러 스레드에서 함께 써도 된다 (상태가 없다).
  */
 public final class RunReadOnlyQueryUseCase {
 
-  /** 조회할 수 있는 DB 종류 (SQL Server 는 P1-12c 까지 뺀다). */
+  /** 조회할 수 있는 DB 종류 (P1-12c 부터 SQL Server 포함, 네 종류 모두). */
   public static final Set<DatabaseType> QUERYABLE_TYPES =
       Collections.unmodifiableSet(
-          EnumSet.of(DatabaseType.MARIADB, DatabaseType.POSTGRESQL, DatabaseType.ORACLE));
+          EnumSet.of(
+              DatabaseType.MARIADB,
+              DatabaseType.POSTGRESQL,
+              DatabaseType.ORACLE,
+              DatabaseType.MSSQL));
 
   private final ConnectionCatalog catalog;
   private final QueryExecutor executor;

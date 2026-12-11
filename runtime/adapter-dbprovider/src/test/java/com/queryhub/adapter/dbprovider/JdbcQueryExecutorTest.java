@@ -14,6 +14,7 @@ import com.queryhub.domain.query.QueryResultSummary;
 import com.queryhub.domain.query.QueryValue;
 import com.queryhub.domain.query.ReadOnlyQuery;
 import com.queryhub.domain.query.ValueKind;
+import java.io.IOException;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
@@ -41,7 +42,16 @@ import org.junit.jupiter.api.Test;
  * 다음 연결을 내보내고 MULTIPLE_STATEMENTS 다. 결과가 하나뿐이면 그대로다 (호출 순서 시험 둘에 그 두 호출이 들어갔다: F14 가 AC4 의 순서를 바꾼
  * 곳이다).
  *
- * <p>모든 시험 끝에 {@link #neverCommits()} 가 commit 이 한 번도 불리지 않았는지 본다.
+ * <p>P1-12c AC1 (C3A-R1): 실패 갈래의 rollback 이 Error 를 던져도 내보내기는 한 번 하고 먼저 난 실패를 던진다. 소비자가 몰래 던진
+ * checked 예외도 되돌린 다음 내보내고 그 예외를 바꾸지 않고 던진다. P1-12c A-R4: 실패 갈래의 내보내기와 닫기가 Error 를 던져도 먼저 난 실패와 그
+ * INFO 줄이 그대로다.
+ *
+ * <p>P1-12c AC6, AC7 (F8-F12, AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」, 사람의 결정 C2 「기록 + NOCOUNT 되돌리기 (권장)」): SQL
+ * Server 처럼 설정한 가짜 Provider ({@link #sqlServer}: ROLLBACK_ONLY_TRANSACTION, AFTER_ROWS, SET NOCOUNT
+ * OFF. 실제 SqlServerJdbcProvider 가 이 세 값을 돌려주는지는 SqlServerJdbcProviderTest 가 고정한다)로 호출 순서와 실패 갈래를
+ * 본다. 실제 SQL Server 에서는 확인하지 않았다.
+ *
+ * <p>모든 시험 끝에 {@link #neverCommits()} 가 commit 과 setAutoCommit(true) 가 한 번도 불리지 않았는지 본다.
  */
 class JdbcQueryExecutorTest {
 
@@ -51,28 +61,55 @@ class JdbcQueryExecutorTest {
 
   private final FakeJdbc jdbc = new FakeJdbc();
   private final FakeProviderSpi spi = new FakeProviderSpi(new FakeDriver());
+
+  /** P1-12c: SQL Server 처럼 설정한 Provider (클래스 설명). */
+  private final FakeProviderSpi sqlServer = sqlServerLike();
+
   private final AtomicLong now = new AtomicLong(1_000_000_000L);
   private final JdbcQueryExecutor executor =
-      new JdbcQueryExecutor(id -> jdbc.lease(), List.of(spi), now::get);
+      new JdbcQueryExecutor(id -> jdbc.lease(), List.of(spi, sqlServer), now::get);
 
   @AfterEach
   void neverCommits() {
-    assertThat(jdbc.calls).noneMatch(call -> call.startsWith("Connection.commit"));
+    assertThat(jdbc.calls)
+        .noneMatch(call -> call.startsWith("Connection.commit"))
+        .doesNotContain("Connection.setAutoCommit(true)");
+  }
+
+  private static FakeProviderSpi sqlServerLike() {
+    FakeProviderSpi provider =
+        new FakeProviderSpi(new FakeDriver(), DatabaseType.MSSQL, java.util.Map.of());
+    provider.readOnlyMode = ReadOnlyMode.ROLLBACK_ONLY_TRANSACTION;
+    provider.moreResults = MoreResultsCheck.AFTER_ROWS;
+    provider.sessionResets = List.of("SET NOCOUNT OFF");
+    return provider;
   }
 
   private QueryResultSummary run(ReadOnlyQuery query, Recorder recorder) {
     return executor.execute(ID, DatabaseType.POSTGRESQL, query, recorder);
   }
 
-  private static void assertEndsWithRollbackThenClose(List<String> calls) {
+  private static void assertEndsWithRollbackThenClose(List<String> recorded) {
+    List<String> calls = List.copyOf(recorded);
     assertThat(calls).hasSizeGreaterThanOrEqualTo(2);
     assertThat(calls.subList(calls.size() - 2, calls.size()))
         .containsExactly("Connection.rollback()", "Connection.close()");
     assertThat(calls).doesNotContain("Pool.evict()");
   }
 
+  /**
+   * 기록된 호출의 마지막 n 개. 한 번 찍은 사본의 subList 다 (다른 스레드가 같은 목록에 더하는 동안 원본의 subList 는
+   * ConcurrentModificationException 을 던질 수 있다). 기록이 n 개보다 적으면 원본의 subList 처럼
+   * IndexOutOfBoundsException 이다.
+   */
+  private static List<String> lastCalls(List<String> recorded, int n) {
+    List<String> snapshot = List.copyOf(recorded);
+    return snapshot.subList(snapshot.size() - n, snapshot.size());
+  }
+
   /** C2-R1: 틀이 시작된 뒤의 실패. 되돌린 다음 내보내고 닫지 않는다 (물리 연결은 풀이 닫는다). */
-  private static void assertEndsWithRollbackThenEvict(List<String> calls) {
+  private static void assertEndsWithRollbackThenEvict(List<String> recorded) {
+    List<String> calls = List.copyOf(recorded);
     assertThat(calls).hasSizeGreaterThanOrEqualTo(2);
     assertThat(calls.subList(calls.size() - 2, calls.size()))
         .containsExactly("Connection.rollback()", "Pool.evict()");
@@ -175,6 +212,121 @@ class JdbcQueryExecutorTest {
     assertEndsWithRollbackThenEvict(jdbc.calls);
   }
 
+  // ---- P1-12c AC1 (C3A-R1): 어떤 실패도 틀을 끝낸다 ----
+
+  /**
+   * C3A-R1 (a): 실패 갈래의 rollback 이 Error(AssertionError)를 던져도 연결은 한 번 내보내고(닫지 않는다) 먼저 난 실패를 던진다:
+   * execute 의 SQLException (분류한 조회 실패), NOT_A_QUERY, 소비자의 예외 (같은 객체, 덧붙은 예외 없음). 그다음 성공한 조회는 그대로
+   * 되돌리고 닫는다.
+   */
+  @Test
+  void aRollbackErrorOnAFailurePathStillEvictsOnceAndTheOriginalFailureIsThrown() {
+    for (FakeProviderSpi provider : List.of(spi, sqlServer)) {
+      DatabaseType type = provider.type();
+      jdbc.calls.clear();
+      Function<String, Throwable> secondRollback =
+          failOnce("Connection.rollback", 2, new AssertionError("rollback error " + SENTINEL));
+      jdbc.failure =
+          call ->
+              call.equals("PreparedStatement.execute")
+                  ? new SQLException("driver said " + SENTINEL, "42000", 942)
+                  : secondRollback.apply(call);
+      QueryFailedException failed = expectQueryFailure(type, ReadOnlyQuery.of(SQL), new Recorder());
+      assertThat(failed.kind()).as("%s: execute", type).isEqualTo(QueryFailureKind.QUERY_FAILED);
+      assertThat(failed.sqlState()).isEqualTo("42000");
+      assertThat(failed.vendorCode()).isEqualTo(942);
+      assertThat(failed.getSuppressed()).isEmpty();
+      assertEndsWithRollbackThenEvict(jdbc.calls);
+
+      jdbc.calls.clear();
+      jdbc.returnsResultSet = false;
+      jdbc.failure =
+          failOnce("Connection.rollback", 2, new AssertionError("rollback error " + SENTINEL));
+      QueryFailedException notAQuery =
+          expectQueryFailure(type, ReadOnlyQuery.of("DELETE FROM t"), new Recorder());
+      assertThat(notAQuery.kind())
+          .as("%s: NOT_A_QUERY", type)
+          .isEqualTo(QueryFailureKind.NOT_A_QUERY);
+      assertEndsWithRollbackThenEvict(jdbc.calls);
+      jdbc.returnsResultSet = true;
+
+      jdbc.calls.clear();
+      jdbc.results = FakeJdbc.numbers(2);
+      jdbc.failure =
+          failOnce("Connection.rollback", 2, new AssertionError("rollback error " + SENTINEL));
+      IllegalStateException bug = new IllegalStateException("consumer bug");
+      Recorder throwing = new Recorder();
+      throwing.onRow =
+          values -> {
+            throw bug;
+          };
+      Throwable thrown =
+          catchThrowable(() -> executor.execute(ID, type, ReadOnlyQuery.of(SQL), throwing));
+      assertThat(thrown).as("%s: 소비자의 예외", type).isSameAs(bug);
+      assertThat(bug.getSuppressed()).isEmpty();
+      assertEndsWithRollbackThenEvict(jdbc.calls);
+
+      jdbc.calls.clear();
+      jdbc.failure = call -> null;
+      jdbc.results = FakeJdbc.numbers(1);
+      executor.execute(ID, type, ReadOnlyQuery.of(SQL), new Recorder());
+      assertEndsWithRollbackThenClose(jdbc.calls);
+    }
+  }
+
+  /**
+   * C3A-R1 (b): 소비자가 몰래 던진 checked 예외(어느 catch 에도 맞지 않던 갈래)도 되돌린 다음 내보내고, 같은 예외 객체가 바꾸지 않고 나온다. 열
+   * 목록과 행 두 자리 모두. 그다음 성공한 조회는 그대로 되돌리고 닫는다.
+   */
+  @Test
+  void
+      aSneakyThrownCheckedExceptionFromTheConsumerEndsWithRollbackThenEvictAndPropagatesUnchanged() {
+    for (FakeProviderSpi provider : List.of(spi, sqlServer)) {
+      DatabaseType type = provider.type();
+      jdbc.calls.clear();
+      jdbc.results = FakeJdbc.numbers(3);
+      IOException checked = new IOException("checked " + SENTINEL);
+      Recorder onRow = new Recorder();
+      onRow.onRow =
+          values -> {
+            throw sneaky(checked);
+          };
+
+      Throwable thrown =
+          catchThrowable(() -> executor.execute(ID, type, ReadOnlyQuery.of(SQL), onRow));
+
+      assertThat(thrown).as("%s: 행", type).isSameAs(checked);
+      assertThat(checked.getSuppressed()).isEmpty();
+      assertThat(checked.getCause()).isNull();
+      assertThat(onRow.rows).hasSize(1);
+      assertThat(jdbc.calls).containsOnlyOnce("Pool.evict()");
+      assertEndsWithRollbackThenEvict(jdbc.calls);
+
+      jdbc.calls.clear();
+      IOException onColumnsChecked = new IOException("columns " + SENTINEL);
+      Recorder onColumns = new Recorder();
+      onColumns.onColumns =
+          () -> {
+            throw sneaky(onColumnsChecked);
+          };
+      assertThat(catchThrowable(() -> executor.execute(ID, type, ReadOnlyQuery.of(SQL), onColumns)))
+          .as("%s: 열 목록", type)
+          .isSameAs(onColumnsChecked);
+      assertEndsWithRollbackThenEvict(jdbc.calls);
+
+      jdbc.calls.clear();
+      jdbc.results = FakeJdbc.numbers(2);
+      executor.execute(ID, type, ReadOnlyQuery.of(SQL), new Recorder());
+      assertEndsWithRollbackThenClose(jdbc.calls);
+    }
+  }
+
+  /** 컴파일러가 모르게 checked 예외를 던진다 (소비자 계약을 어긴 코드의 흉내). */
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> RuntimeException sneaky(Throwable failure) throws T {
+    throw (T) failure;
+  }
+
   @Test
   void aConsumerThatStopsEarlyEndsWithRollbackThenCloseAndIsNotTruncated() {
     jdbc.results = FakeJdbc.numbers(5);
@@ -219,8 +371,7 @@ class JdbcQueryExecutorTest {
     assertThat(recorder.columnCalls).isZero();
     assertThat(jdbc.calls).doesNotContain("PreparedStatement.getResultSet()");
     assertThat(jdbc.calls).contains("PreparedStatement.close()");
-    assertThat(jdbc.calls.subList(jdbc.calls.size() - 2, jdbc.calls.size()))
-        .containsExactly("Connection.rollback()", "Pool.evict()");
+    assertThat(lastCalls(jdbc.calls, 2)).containsExactly("Connection.rollback()", "Pool.evict()");
     assertThat(jdbc.calls).doesNotContain("Connection.close()");
   }
 
@@ -234,7 +385,7 @@ class JdbcQueryExecutorTest {
         expectQueryFailure(ReadOnlyQuery.of("SET SESSION x = 1"), new Recorder());
 
     assertThat(failure.kind()).isEqualTo(QueryFailureKind.NOT_A_QUERY);
-    assertThat(jdbc.calls.subList(jdbc.calls.size() - 3, jdbc.calls.size()))
+    assertThat(lastCalls(jdbc.calls, 3))
         .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
   }
 
@@ -305,8 +456,7 @@ class JdbcQueryExecutorTest {
             "PreparedStatement.getResultSet()",
             "PreparedStatement.getMoreResults(2)",
             "PreparedStatement.close()");
-    assertThat(jdbc.calls.subList(jdbc.calls.size() - 2, jdbc.calls.size()))
-        .containsExactly("Connection.rollback()", "Pool.evict()");
+    assertThat(lastCalls(jdbc.calls, 2)).containsExactly("Connection.rollback()", "Pool.evict()");
     assertThat(jdbc.calls).doesNotContain("Connection.close()");
   }
 
@@ -329,8 +479,7 @@ class JdbcQueryExecutorTest {
       assertThat(jdbc.calls)
           .containsSubsequence(
               "PreparedStatement.getMoreResults(2)", "PreparedStatement.getUpdateCount()");
-      assertThat(jdbc.calls.subList(jdbc.calls.size() - 2, jdbc.calls.size()))
-          .containsExactly("Connection.rollback()", "Pool.evict()");
+      assertThat(lastCalls(jdbc.calls, 2)).containsExactly("Connection.rollback()", "Pool.evict()");
     }
   }
 
@@ -342,7 +491,7 @@ class JdbcQueryExecutorTest {
 
     assertThat(expectQueryFailure(ReadOnlyQuery.of(SQL), new Recorder()).kind())
         .isEqualTo(QueryFailureKind.MULTIPLE_STATEMENTS);
-    assertThat(jdbc.calls.subList(jdbc.calls.size() - 3, jdbc.calls.size()))
+    assertThat(lastCalls(jdbc.calls, 3))
         .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
   }
 
@@ -440,8 +589,7 @@ class JdbcQueryExecutorTest {
     assertThat(failure.kind()).isEqualTo(QueryFailureKind.MULTIPLE_STATEMENTS);
     assertThat(recorder.rows).as("행은 이미 받았다").hasSize(2);
     assertThat(jdbc.calls).doesNotContain("PreparedStatement.getMoreResults(2)");
-    assertThat(jdbc.calls.subList(jdbc.calls.size() - 2, jdbc.calls.size()))
-        .containsExactly("Connection.rollback()", "Pool.evict()");
+    assertThat(lastCalls(jdbc.calls, 2)).containsExactly("Connection.rollback()", "Pool.evict()");
     assertThat(jdbc.calls).doesNotContain("Connection.close()");
 
     jdbc.calls.clear();
@@ -565,7 +713,7 @@ class JdbcQueryExecutorTest {
     QueryFailedException failure = expectQueryFailure(ReadOnlyQuery.of(SQL), new Recorder());
 
     assertThat(failure.kind()).isEqualTo(QueryFailureKind.CONNECTION_FAILED);
-    assertThat(jdbc.calls.subList(jdbc.calls.size() - 3, jdbc.calls.size()))
+    assertThat(lastCalls(jdbc.calls, 3))
         .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
   }
 
@@ -736,10 +884,135 @@ class JdbcQueryExecutorTest {
 
     assertThat(failure.kind()).isEqualTo(QueryFailureKind.QUERY_FAILED);
     assertThat(failure.sqlState()).isEqualTo("42P01");
-    assertThat(jdbc.calls.subList(jdbc.calls.size() - 3, jdbc.calls.size()))
+    assertThat(lastCalls(jdbc.calls, 3))
         .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
   }
 
+  /**
+   * P1-12c A-R4: 실패 갈래에서 내보내기(Hikari 의 evictConnection 자리)가 Error(AssertionError)를 던져도 먼저 난 실패가 그대로
+   * 나오고(덧붙은 예외 없음), 분류한 실패의 INFO 줄도 하나 남는다. 내보내지 못했으니 연결은 닫는다. 그 닫기마저 Error 를 던져도 같다. 대상: execute 의
+   * SQLException, NOT_A_QUERY, 소비자의 예외(같은 객체), 성공한 조회의 마지막 rollback 실패. 두 읽기 전용 방식(PostgreSQL 처럼,
+   * SQL Server 처럼) 모두. 그다음 성공한 조회는 그대로 되돌리고 닫는다.
+   */
+  @Test
+  void anEvictOrCloseErrorOnAFailurePathNeverReplacesTheOriginalFailure() {
+    for (FakeProviderSpi provider : List.of(spi, sqlServer)) {
+      DatabaseType type = provider.type();
+      AssertionError evictError = new AssertionError("evict error " + SENTINEL);
+      AssertionError closeError = new AssertionError("close error " + SENTINEL);
+
+      jdbc.calls.clear();
+      jdbc.failure =
+          call ->
+              switch (call) {
+                case "PreparedStatement.execute" ->
+                    new SQLException("driver said " + SENTINEL, "42000", 942);
+                case "Pool.evict" -> evictError;
+                default -> null;
+              };
+      try (LogCapture logs = new LogCapture()) {
+        QueryFailedException failed =
+            expectQueryFailure(type, ReadOnlyQuery.of(SQL), new Recorder());
+        assertThat(failed.kind()).as("%s: execute", type).isEqualTo(QueryFailureKind.QUERY_FAILED);
+        assertThat(failed.sqlState()).isEqualTo("42000");
+        assertThat(failed.vendorCode()).isEqualTo(942);
+        assertThat(failed.getSuppressed()).isEmpty();
+        assertThat(logs.text()).doesNotContain(SENTINEL, SQL);
+        assertThat(logs.events())
+            .filteredOn(event -> event.getLoggerName().equals(JdbcQueryExecutor.class.getName()))
+            .singleElement()
+            .satisfies(
+                event -> {
+                  assertThat(event.getLevel()).hasToString("INFO");
+                  assertThat(event.getFormattedMessage())
+                      .contains(
+                          JdbcQueryExecutor.QUERY_FAILURE,
+                          "type=" + type,
+                          "kind=QUERY_FAILED",
+                          "sqlState=42000",
+                          "vendorCode=942");
+                });
+      }
+      assertThat(lastCalls(jdbc.calls, 3))
+          .as("%s: 내보내기가 실패하면 닫는다", type)
+          .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
+      assertThat(jdbc.calls).containsOnlyOnce("Pool.evict()");
+
+      jdbc.calls.clear();
+      jdbc.returnsResultSet = false;
+      jdbc.failure =
+          call ->
+              switch (call) {
+                case "Pool.evict" -> evictError;
+                case "Connection.close" -> closeError;
+                default -> null;
+              };
+      try (LogCapture logs = new LogCapture()) {
+        QueryFailedException notAQuery =
+            expectQueryFailure(type, ReadOnlyQuery.of("DELETE FROM t"), new Recorder());
+        assertThat(notAQuery.kind())
+            .as("%s: NOT_A_QUERY", type)
+            .isEqualTo(QueryFailureKind.NOT_A_QUERY);
+        assertThat(notAQuery.getSuppressed()).isEmpty();
+        assertThat(logs.events())
+            .filteredOn(event -> event.getLoggerName().equals(JdbcQueryExecutor.class.getName()))
+            .singleElement()
+            .satisfies(
+                event -> assertThat(event.getFormattedMessage()).contains("kind=NOT_A_QUERY"));
+      }
+      assertThat(lastCalls(jdbc.calls, 3))
+          .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
+      jdbc.returnsResultSet = true;
+
+      jdbc.calls.clear();
+      jdbc.results = FakeJdbc.numbers(2);
+      jdbc.failure = call -> call.equals("Pool.evict") ? evictError : null;
+      IllegalStateException bug = new IllegalStateException("consumer bug");
+      Recorder throwing = new Recorder();
+      throwing.onRow =
+          values -> {
+            throw bug;
+          };
+      Throwable thrown =
+          catchThrowable(() -> executor.execute(ID, type, ReadOnlyQuery.of(SQL), throwing));
+      assertThat(thrown).as("%s: 소비자의 예외", type).isSameAs(bug);
+      assertThat(bug.getSuppressed()).isEmpty();
+      assertThat(lastCalls(jdbc.calls, 3))
+          .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
+
+      jdbc.calls.clear();
+      jdbc.results = FakeJdbc.numbers(1);
+      Function<String, Throwable> secondRollback =
+          failOnce("Connection.rollback", 2, new SQLException(SENTINEL, "08006", 0));
+      jdbc.failure =
+          call ->
+              switch (call) {
+                case "Pool.evict" -> evictError;
+                case "Connection.close" -> closeError;
+                default -> secondRollback.apply(call);
+              };
+      QueryFailedException finalRollback =
+          expectQueryFailure(type, ReadOnlyQuery.of(SQL), new Recorder());
+      assertThat(finalRollback.kind())
+          .as("%s: 마지막 rollback", type)
+          .isEqualTo(QueryFailureKind.CONNECTION_FAILED);
+      assertThat(finalRollback.sqlState()).isEqualTo("08006");
+      assertThat(finalRollback.getSuppressed()).isEmpty();
+      assertThat(lastCalls(jdbc.calls, 3))
+          .containsExactly("Connection.rollback()", "Pool.evict()", "Connection.close()");
+
+      jdbc.calls.clear();
+      jdbc.failure = call -> null;
+      jdbc.results = FakeJdbc.numbers(1);
+      executor.execute(ID, type, ReadOnlyQuery.of(SQL), new Recorder());
+      assertEndsWithRollbackThenClose(jdbc.calls);
+    }
+  }
+
+  /**
+   * NOT_AVAILABLE (P1-12c 부터 이 값을 돌려주는 실제 Provider 는 없다), 잘못 만든 Provider 의 null, Provider 가 없는 종류는
+   * 연결을 빌리지 않고 UNSUPPORTED_DATABASE_TYPE 이다.
+   */
   @Test
   void aProviderWithoutReadOnlyExecutionMakesNoBorrowCall() {
     spi.readOnlyMode = ReadOnlyMode.NOT_AVAILABLE;
@@ -750,10 +1023,20 @@ class JdbcQueryExecutorTest {
     assertThat(jdbc.borrows).hasValue(0);
     assertThat(jdbc.calls).isEmpty();
 
+    spi.readOnlyMode = null;
+    assertThat(expectQueryFailure(ReadOnlyQuery.of(SQL), new Recorder()).kind())
+        .as("null 인 방법")
+        .isEqualTo(QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
+    assertThat(jdbc.borrows).hasValue(0);
+
     spi.readOnlyMode = ReadOnlyMode.READ_ONLY_TRANSACTION;
+    JdbcQueryExecutor withoutSqlServer =
+        new JdbcQueryExecutor(id -> jdbc.lease(), List.of(spi), now::get);
     Throwable noProvider =
         catchThrowable(
-            () -> executor.execute(ID, DatabaseType.MSSQL, ReadOnlyQuery.of(SQL), new Recorder()));
+            () ->
+                withoutSqlServer.execute(
+                    ID, DatabaseType.MSSQL, ReadOnlyQuery.of(SQL), new Recorder()));
     assertThat(noProvider)
         .isInstanceOfSatisfying(
             QueryFailedException.class,
@@ -802,6 +1085,269 @@ class JdbcQueryExecutorTest {
               assertThat(f.kind()).isEqualTo(QueryFailureKind.CONNECTION_FAILED);
               assertThat(f.sqlState()).isNull();
             });
+  }
+
+  // ---- P1-12c AC6, AC7 (F8-F12): SQL Server 의 늘 되돌리는 트랜잭션 ----
+
+  private QueryResultSummary runSqlServer(ReadOnlyQuery query, Recorder recorder) {
+    return executor.execute(ID, DatabaseType.MSSQL, query, recorder);
+  }
+
+  /** SQL Server 틀에 없어야 하는 호출: SET TRANSACTION READ ONLY, commit, setAutoCommit(true), 행 전의 확인. */
+  private static void assertNoForbiddenSqlServerCall(List<String> calls) {
+    assertThat(calls)
+        .doesNotContain(
+            "Statement.execute(SET TRANSACTION READ ONLY)",
+            "Connection.setAutoCommit(true)",
+            "PreparedStatement.getMoreResults(2)")
+        .noneMatch(call -> call.startsWith("Connection.commit"));
+  }
+
+  /**
+   * AC6: SQL Server 의 성공한 조회의 호출 순서. setAutoCommit(false), rollback, SET NOCOUNT OFF (사람의 결정 C2),
+   * 앞으로만 읽는 읽기 전용 문장 준비, 제한, execute, getResultSet, 행, 행 뒤의
+   * 확인(getMoreResults(CLOSE_CURRENT_RESULT), getUpdateCount), rollback, close. SET TRANSACTION READ
+   * ONLY, commit, setAutoCommit(true), getMoreResults(KEEP_CURRENT_RESULT) 는 없다.
+   */
+  @Test
+  void
+      theSqlServerFrameRunsInThisExactOrderWithoutSetTransactionReadOnlyAndEndsWithRollbackThenClose() {
+    jdbc.results = FakeJdbc.numbers(2);
+    Recorder recorder = new Recorder();
+    recorder.onRow =
+        values -> {
+          assertThat(jdbc.calls)
+              .noneMatch(call -> call.startsWith("PreparedStatement.getMoreResults"));
+          return RowConsumer.Next.CONTINUE;
+        };
+
+    QueryResultSummary summary = runSqlServer(ReadOnlyQuery.of(SQL), recorder);
+
+    assertThat(jdbc.calls)
+        .containsExactly(
+            "Connection.setAutoCommit(false)",
+            "Connection.rollback()",
+            "Connection.createStatement()",
+            "Statement.execute(SET NOCOUNT OFF)",
+            "Statement.close()",
+            "Connection.prepareStatement(" + SQL + ",1003,1007)",
+            "PreparedStatement.setQueryTimeout(30)",
+            "PreparedStatement.setMaxRows(1001)",
+            "PreparedStatement.setFetchSize(500)",
+            "PreparedStatement.execute()",
+            "PreparedStatement.getResultSet()",
+            "PreparedStatement.getMoreResults(1)",
+            "PreparedStatement.getUpdateCount()",
+            "PreparedStatement.close()",
+            "Connection.rollback()",
+            "Connection.close()");
+    assertNoForbiddenSqlServerCall(jdbc.calls);
+    assertThat(jdbc.results.calls).contains("close()");
+    assertThat(summary.rowCount()).isEqualTo(2);
+    assertThat(summary.truncated()).isFalse();
+    assertThat(recorder.rows).hasSize(2);
+  }
+
+  /** 늘 되돌리는 트랜잭션인데 세션 되돌리기 문장이 없는 Provider 는 조회 앞에 Statement 를 만들지 않는다 (보낼 문장이 없다). */
+  @Test
+  void aRollbackOnlyProviderWithoutSessionResetsSendsNoStatementBeforeTheQuery() {
+    sqlServer.sessionResets = List.of();
+    jdbc.results = FakeJdbc.numbers(1);
+
+    runSqlServer(ReadOnlyQuery.of(SQL), new Recorder());
+
+    assertThat(List.copyOf(jdbc.calls).subList(0, 3))
+        .containsExactly(
+            "Connection.setAutoCommit(false)",
+            "Connection.rollback()",
+            "Connection.prepareStatement(" + SQL + ",1003,1007)");
+    assertThat(jdbc.calls).noneMatch(call -> call.startsWith("Connection.createStatement"));
+    assertNoForbiddenSqlServerCall(jdbc.calls);
+    assertEndsWithRollbackThenClose(jdbc.calls);
+  }
+
+  /** SQL Server 의 소비자 멈춤과 잘림은 성공이다: 행 뒤의 확인을 한 뒤 되돌리고 닫는다. 잘린 결과는 다음 행을 읽지 않는다. */
+  @Test
+  void sqlServerStopAndTruncationAreSuccessesEndingWithRollbackThenClose() {
+    jdbc.results = FakeJdbc.numbers(5);
+    Recorder stopping = new Recorder();
+    stopping.onRow = values -> RowConsumer.Next.STOP;
+    QueryResultSummary stopped = runSqlServer(ReadOnlyQuery.of(SQL), stopping);
+    assertThat(stopped.rowCount()).isEqualTo(1);
+    assertThat(stopped.truncated()).isFalse();
+    assertThat(jdbc.calls)
+        .containsSubsequence("PreparedStatement.getMoreResults(1)", "Connection.rollback()");
+    assertNoForbiddenSqlServerCall(jdbc.calls);
+    assertEndsWithRollbackThenClose(jdbc.calls);
+
+    jdbc.calls.clear();
+    jdbc.results = FakeJdbc.numbers(5);
+    Recorder truncated = new Recorder();
+    QueryResultSummary cut = runSqlServer(ReadOnlyQuery.of(SQL).withMaxRows(3), truncated);
+    assertThat(cut.rowCount()).isEqualTo(3);
+    assertThat(cut.truncated()).isTrue();
+    assertThat(truncated.rows).hasSize(3);
+    assertThat(jdbc.calls)
+        .contains("PreparedStatement.setMaxRows(4)", "PreparedStatement.getMoreResults(1)");
+    assertNoForbiddenSqlServerCall(jdbc.calls);
+    assertEndsWithRollbackThenClose(jdbc.calls);
+  }
+
+  /**
+   * AC7: SQL Server 의 실패 갈래는 모두 rollback 다음 내보내기로 끝난다 (닫지 않고 커밋하지 않는다). INSERT(execute 가 false)는
+   * NOT_A_QUERY, 행 뒤의 결과(결과 집합이나 갱신 수)는 소비자가 행을 받은 뒤 MULTIPLE_STATEMENTS, execute 의 실패는
+   * QUERY_FAILED, SQLState HY008 은 TIMEOUT, SET NOCOUNT OFF 의 실패는 문장을 준비하기 전의 QUERY_FAILED, 값 읽기의
+   * 실패, 기한의 TIMEOUT, 마지막 rollback 의 실패(다시 되돌리지 않는다), 소비자의 예외.
+   */
+  @Test
+  void everySqlServerFailurePathEndsWithRollbackThenEvict() {
+    List<String> observed = new ArrayList<>();
+
+    jdbc.returnsResultSet = false;
+    Recorder insert = new Recorder();
+    observed.add(
+        "insert "
+            + sqlServerEvicted(call -> null, ReadOnlyQuery.of("INSERT INTO t VALUES (1)"), insert));
+    assertThat(insert.columnCalls).isZero();
+    assertThat(jdbc.calls).doesNotContain("PreparedStatement.getResultSet()");
+    jdbc.returnsResultSet = true;
+
+    jdbc.nextUpdateCount = 1;
+    Recorder afterRows = new Recorder();
+    observed.add(
+        "update count after rows "
+            + sqlServerEvicted(call -> null, ReadOnlyQuery.of(SQL), afterRows));
+    assertThat(afterRows.rows).as("행은 이미 받았다").hasSize(2);
+    assertThat(jdbc.calls)
+        .containsSubsequence(
+            "PreparedStatement.getMoreResults(1)",
+            "PreparedStatement.getUpdateCount()",
+            "PreparedStatement.close()",
+            "Connection.rollback()");
+    jdbc.nextUpdateCount = -1;
+
+    jdbc.moreResultSets = true;
+    Recorder secondResult = new Recorder();
+    observed.add(
+        "result set after rows "
+            + sqlServerEvicted(call -> null, ReadOnlyQuery.of(SQL), secondResult));
+    assertThat(secondResult.rows).hasSize(2);
+    jdbc.moreResultSets = false;
+
+    observed.add(
+        "execute "
+            + sqlServerEvicted(
+                failOnce("PreparedStatement.execute", 1, new SQLException(SENTINEL, "S0002", 208)),
+                ReadOnlyQuery.of(SQL),
+                new Recorder()));
+    observed.add(
+        "query timeout "
+            + sqlServerEvicted(
+                failOnce("PreparedStatement.execute", 1, new SQLException(SENTINEL, "HY008", 0)),
+                ReadOnlyQuery.of(SQL),
+                new Recorder()));
+    observed.add(
+        "nocount off "
+            + sqlServerEvicted(
+                failOnce("Statement.execute", 1, new SQLException(SENTINEL, "S0001", 102)),
+                ReadOnlyQuery.of(SQL),
+                new Recorder()));
+    assertThat(jdbc.calls).noneMatch(call -> call.startsWith("Connection.prepareStatement"));
+
+    jdbc.results.failure =
+        call -> call.equals("getLong") ? new SQLException(SENTINEL, "22003", 8115) : null;
+    observed.add(
+        "value read " + sqlServerEvicted(call -> null, ReadOnlyQuery.of(SQL), new Recorder()));
+
+    Recorder late = new Recorder();
+    late.onRow =
+        values -> {
+          now.addAndGet(Duration.ofSeconds(3).toNanos());
+          return RowConsumer.Next.CONTINUE;
+        };
+    observed.add(
+        "deadline "
+            + sqlServerEvicted(
+                call -> null, ReadOnlyQuery.of(SQL).withTimeout(Duration.ofSeconds(2)), late));
+
+    observed.add(
+        "final rollback "
+            + sqlServerEvicted(
+                failOnce("Connection.rollback", 2, new SQLException(SENTINEL, "08S01", 0)),
+                ReadOnlyQuery.of(SQL),
+                new Recorder()));
+    assertThat(jdbc.calls.stream().filter(call -> call.equals("Connection.rollback()")))
+        .as("실패한 마지막 rollback 뒤에 다시 되돌리지 않는다")
+        .hasSize(2);
+
+    jdbc.calls.clear();
+    jdbc.failure = call -> null;
+    IllegalStateException bug = new IllegalStateException("consumer bug");
+    Recorder throwing = new Recorder();
+    throwing.onRow =
+        values -> {
+          throw bug;
+        };
+    assertThat(catchThrowable(() -> runSqlServer(ReadOnlyQuery.of(SQL), throwing))).isSameAs(bug);
+    assertNoForbiddenSqlServerCall(jdbc.calls);
+    assertEndsWithRollbackThenEvict(jdbc.calls);
+
+    assertThat(observed)
+        .containsExactly(
+            "insert NOT_A_QUERY null/0",
+            "update count after rows MULTIPLE_STATEMENTS null/0",
+            "result set after rows MULTIPLE_STATEMENTS null/0",
+            "execute QUERY_FAILED S0002/208",
+            "query timeout TIMEOUT HY008/0",
+            "nocount off QUERY_FAILED S0001/102",
+            "value read QUERY_FAILED 22003/8115",
+            "deadline TIMEOUT null/0",
+            "final rollback CONNECTION_FAILED 08S01/0");
+  }
+
+  /**
+   * SQL Server 의 실패: calls 를 비우고 실행해 분류와 코드를 돌려준다. 끝은 rollback 다음 내보내기이고 금지된 호출이 없어야 한다. 끝나면 실패와 결과
+   * 집합을 되돌린다 (행 둘).
+   */
+  private String sqlServerEvicted(
+      Function<String, Throwable> failure, ReadOnlyQuery query, Recorder recorder) {
+    jdbc.calls.clear();
+    jdbc.failure = failure;
+    try {
+      QueryFailedException thrown = expectQueryFailure(DatabaseType.MSSQL, query, recorder);
+      assertNoForbiddenSqlServerCall(jdbc.calls);
+      assertEndsWithRollbackThenEvict(jdbc.calls);
+      return thrown.kind() + " " + thrown.sqlState() + "/" + thrown.vendorCode();
+    } finally {
+      jdbc.failure = call -> null;
+      jdbc.results = FakeJdbc.numbers(2);
+    }
+  }
+
+  /** SQL Server 의 실패한 조회도 INFO 한 줄이다 (종류 MSSQL, 분류, SQLState, 오류 코드). SQL 과 드라이버 글은 없다. */
+  @Test
+  void aFailedSqlServerQueryLogsOneInfoLineWithoutSqlOrDriverText() {
+    jdbc.failure =
+        call ->
+            call.equals("PreparedStatement.execute")
+                ? new SQLException("driver said " + SENTINEL, "HY008", 0)
+                : null;
+    try (LogCapture logs = new LogCapture()) {
+      assertThat(
+              expectQueryFailure(DatabaseType.MSSQL, ReadOnlyQuery.of(SQL), new Recorder()).kind())
+          .isEqualTo(QueryFailureKind.TIMEOUT);
+      assertThat(logs.text()).doesNotContain(SENTINEL, SQL);
+      assertThat(logs.events())
+          .filteredOn(event -> event.getLoggerName().equals(JdbcQueryExecutor.class.getName()))
+          .singleElement()
+          .satisfies(
+              event -> {
+                assertThat(event.getLevel()).hasToString("INFO");
+                assertThat(event.getFormattedMessage())
+                    .contains("type=MSSQL", "kind=TIMEOUT", "sqlState=HY008")
+                    .doesNotContain(SENTINEL, SQL);
+              });
+    }
   }
 
   // ---- AC5: 최대 행 수, 잘림, 기한 ----
@@ -908,7 +1454,12 @@ class JdbcQueryExecutorTest {
   }
 
   private QueryFailedException expectQueryFailure(ReadOnlyQuery query, Recorder recorder) {
-    Throwable thrown = catchThrowable(() -> run(query, recorder));
+    return expectQueryFailure(DatabaseType.POSTGRESQL, query, recorder);
+  }
+
+  private QueryFailedException expectQueryFailure(
+      DatabaseType type, ReadOnlyQuery query, Recorder recorder) {
+    Throwable thrown = catchThrowable(() -> executor.execute(ID, type, query, recorder));
     assertThat(thrown).isExactlyInstanceOf(QueryFailedException.class);
     QueryFailedException failure = (QueryFailedException) thrown;
     assertThat(failure.getCause()).isNull();

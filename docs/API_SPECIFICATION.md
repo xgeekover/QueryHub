@@ -160,7 +160,7 @@
 
 - `options` 는 늘 객체다(이름 순서, 없으면 `{}`). 시각은 ISO-8601 UTC 다. 비밀번호, 암호문, 키 id 는 어떤 응답에도 없다.
 - 목록 항목: 정상 행은 `"valid": true` 뒤에 위의 열네 키, 저장된 행이 규칙을 어기면 정확히 `{"valid": false, "id": "<id>"}` 다. 그런 행이 있어도 나머지는 보이고, 그 행의 GET·새 비밀번호 없는 PUT·시험은 409 `STORED_CONNECTION_INVALID`(field 있음), DELETE 는 204 다. 새 비밀번호를 담은 PUT(규칙에 맞는 값)은 그 행을 고치고 200 이다.
-- 시험 결과: 키 여덟 개가 null 이어도 늘 있다. 연결하지 못해도 200 이고 `succeeded` 와 `failureKind`, 고정 메시지로 말한다.
+- 시험 결과: 키 아홉 개가 null 이어도 늘 있다(P1-12c (커밋 전)부터 아홉째 `warnings`, 앞의 여덟 키는 그대로라 기존 클라이언트는 영향이 없다). 연결하지 못해도 200 이고 `succeeded` 와 `failureKind`, 고정 메시지로 말한다.
 
 ```json
 {
@@ -171,11 +171,37 @@
   "productName": null,
   "productVersion": null,
   "elapsedMillis": 2000,
-  "rejectedOption": null
+  "rejectedOption": null,
+  "warnings": []
 }
 ```
 
 성공이면 `outcome` 은 `SUCCESS`, `failureKind` 는 null 이다. `rejectedOption` 은 옵션 거부일 때만 이름이 붙는다. 드라이버가 인증 방식을 거부한 경우(아래 「인증 방식의 제한」)도 지금은 `UNREACHABLE` 로 보인다.
+
+`warnings` 는 늘 배열이다(P1-12c (커밋 전), 사람의 결정 AR-8 Q6 「경고만 (권장)」, [ADR-033](ADR/ADR-033-connection-test-write-privilege-warning.md)). 실패면 언제나 `[]` 이고, 성공에서도 경고가 없으면 `[]` 다. 항목은 정확히 두 키 `{code, message}` 이고 메시지는 고정 글이다. 경고는 시험을 실패시키지 않는다(`succeeded` 는 true 그대로).
+
+| `code` | `message` | 뜻 |
+|---|---|---|
+| `WRITE_PRIVILEGE` | 이 계정에는 쓰기 권한이 있습니다. 읽기 전용 계정을 쓰기를 권장합니다. | 데이터나 스키마를 바꿀 수 있는 권한이 하나 이상 있다(사람의 결정 C1 「데이터·스키마 변경 (권장)」) |
+| `PRIVILEGE_CHECK_FAILED` | 계정의 쓰기 권한을 확인하지 못했습니다. 읽기 전용 계정을 쓰기를 권장합니다. | 권한 확인 쿼리가 실패했거나, 행이 없거나 값이 null 이거나 드라이버가 수로 바꾸지 못했거나, Provider 가 모든 권한을 볼 수 없다고 알렸거나(MariaDB 의 역할), 시험의 기한이 지났다 |
+
+```json
+{
+  "succeeded": true,
+  "outcome": "SUCCESS",
+  "failureKind": null,
+  "message": "연결에 성공했습니다.",
+  "productName": "PostgreSQL",
+  "productVersion": "16.15",
+  "elapsedMillis": 120,
+  "rejectedOption": null,
+  "warnings": [
+    { "code": "WRITE_PRIVILEGE", "message": "이 계정에는 쓰기 권한이 있습니다. 읽기 전용 계정을 쓰기를 권장합니다." }
+  ]
+}
+```
+
+어떤 권한이 있는지(권한 이름, 표 이름, 개수)는 응답과 로그에 나가지 않는다. 연결 시험의 INFO 로그 줄에는 경고 코드만 붙는다.
 
 요청 (`POST`). PUT 은 같은 키에 `version` 이 더해진다.
 

@@ -114,6 +114,22 @@ public interface JdbcProviderSpi {
   String validationQuery();
 
   /**
+   * 접속 테스트의 쓰기 권한 확인 쿼리 (P1-12c F16, AR-8 Q6 「경고만 (권장)」). 기본 구현이 없다: 모든 Provider 가 정해야 한다.
+   *
+   * <p>Provider 가 정한 고정 글이다 (사용자 입력도 설정 값도 넣지 않는다). 행 하나에 정수 열 하나를 돌려준다: 사람의 결정 C1 「데이터·스키마 변경
+   * (권장)」 이 정한 쓰기 권한(보이는 표나 뷰의 DML, 가진 표, CREATE/ALTER/DROP 계열 권한, 슈퍼유저나 관리 역할. EXECUTE 와 임시 표 권한은
+   * 빼고)과, Queen 이 C1 을 "실제로 읽기 전용이 아닌 계정" 으로 읽어 더한 서버 파일 쓰기·서버 프로그램 실행 권한(P1-12c cycle 2, A-R1)의 수를
+   * 서버에서 센 값이다. 권한 이름이나 권한 행은 서버 밖으로 나오지 않는다.
+   *
+   * <p>{@link JdbcDatabaseProvider} 는 확인 쿼리와 제품 정보 다음에 같은 테스트 연결에서 이 쿼리를 부른다 ({@code
+   * setQueryTimeout}, {@code setMaxRows(1)}) 값을 {@code getBigDecimal(1)} 로 읽는다. 0 보다 크면
+   * WRITE_PRIVILEGE 경고, 0 이면 경고가 없고, 실패(예외, 행 없음, NULL, 드라이버가 수로 바꾸지 못한 값, null 이나 빈 쿼리)는
+   * PRIVILEGE_CHECK_FAILED 경고다. 음수는 Provider 가 "이 계정의 권한을 다 볼 수 없다" 를 알리는 값이고
+   * PRIVILEGE_CHECK_FAILED 다 (예: MariaDB 에서 이 계정이 쓸 수 있는 역할이 있을 때). 어느 쪽이든 접속 테스트는 성공이다.
+   */
+  String writePrivilegeQuery();
+
+  /**
    * 드라이버 예외의 분류. 메시지가 아닌 SQLState, 오류 코드, 예외 종류로만 정한다. 기본은 {@link
    * StandardFailureClassifier#classify(SQLException)}.
    */
@@ -122,16 +138,19 @@ public interface JdbcProviderSpi {
   }
 
   /**
-   * 조회 경로의 읽기 전용 실행 방법 (P1-12b F4, BACKLOG P110-1). 기본 구현이 없다: 모든 Provider 가 정해야 한다. {@link
-   * ReadOnlyMode#NOT_AVAILABLE} 이면 조회 경로가 연결을 빌리지 않고 거부한다.
+   * 조회 경로의 읽기 전용 실행 방법 (P1-12b F4, BACKLOG P110-1; P1-12c F8). 기본 구현이 없다: 모든 Provider 가 정해야 한다.
+   * {@link ReadOnlyMode#READ_ONLY_TRANSACTION} (MariaDB, PostgreSQL, Oracle) 과 {@link
+   * ReadOnlyMode#ROLLBACK_ONLY_TRANSACTION} (SQL Server) 이면 실행한다. {@link
+   * ReadOnlyMode#NOT_AVAILABLE} 이나 null 이면 조회 경로가 연결을 빌리지 않고 거부한다.
    */
   ReadOnlyMode readOnlyMode();
 
   /**
    * 조회마다 세션 설정을 되돌리는 문장 (P1-12b F13, 사람의 결정 B4 「둘 다 적용 (권장)」). 조회 경로({@link JdbcQueryExecutor})는
-   * 처음의 rollback 바로 뒤, {@code SET TRANSACTION READ ONLY} 앞에 이 문장들을 차례로 실행한다. 앞의 조회나 다른 코드가 풀 연결의
-   * 세션을 바꿔 두었어도(예: MariaDB {@code SET SESSION TRANSACTION READ WRITE}) 조회마다 세션 읽기 전용이 다시 걸린다. 기본은 빈
-   * 목록이다. 문장은 Provider 가 정한 고정 글이다 (사용자 입력을 넣지 않는다). 하나라도 실패하면 조회 실패다.
+   * 처음의 rollback 바로 뒤, ({@link ReadOnlyMode#READ_ONLY_TRANSACTION} 이면) {@code SET TRANSACTION READ
+   * ONLY} 앞에 이 문장들을 차례로 실행한다. 앞의 조회나 다른 코드가 풀 연결의 세션을 바꿔 두었어도(예: MariaDB {@code SET SESSION
+   * TRANSACTION READ WRITE}, SQL Server {@code SET NOCOUNT ON}) 조회마다 다시 걸린다. 기본은 빈 목록이다. 문장은
+   * Provider 가 정한 고정 글이다 (사용자 입력을 넣지 않는다). 하나라도 실패하면 조회 실패다.
    */
   default List<String> sessionResetStatements() {
     return List.of();
@@ -139,7 +158,8 @@ public interface JdbcProviderSpi {
 
   /**
    * 한 호출의 여러 결과를 언제 보는가 (P1-12b F14, 사람의 결정 B5 「사후 감지+기록 (권장)」). 기본은 {@link
-   * MoreResultsCheck#BEFORE_ROWS} (소비자에게 열이나 행을 주기 전). 행 전의 확인이 스트리밍을 깨는 드라이버(MariaDB)는 {@link
+   * MoreResultsCheck#BEFORE_ROWS} (소비자에게 열이나 행을 주기 전). 행 전의 확인이 스트리밍을 깨는 드라이버(MariaDB)와 행 전의
+   * 확인({@code getMoreResults(KEEP_CURRENT_RESULT)})을 지원하지 않는 드라이버(SQL Server)는 {@link
    * MoreResultsCheck#AFTER_ROWS} 를 돌려준다.
    */
   default MoreResultsCheck moreResultsCheck() {
@@ -147,8 +167,8 @@ public interface JdbcProviderSpi {
   }
 
   /**
-   * 조회 제한 시간에 걸려 서버가 문장을 끊었을 때의 DB 오류 코드 (P1-12b F6, BACKLOG P112A-8). SQLState 57014, 70100 과 정리된
-   * 실패의 분류 TIMEOUT 은 공통 분류기가 본다. 기본은 빈 집합이다. 0 은 넣지 않는다 (오류 코드가 없다는 뜻이다).
+   * 조회 제한 시간에 걸려 서버가 문장을 끊었을 때의 DB 오류 코드 (P1-12b F6, BACKLOG P112A-8). SQLState 57014, 70100, HY008
+   * (P1-12c F12) 과 정리된 실패의 분류 TIMEOUT 은 공통 분류기가 본다. 기본은 빈 집합이다. 0 은 넣지 않는다 (오류 코드가 없다는 뜻이다).
    */
   default Set<Integer> queryTimeoutVendorCodes() {
     return Set.of();

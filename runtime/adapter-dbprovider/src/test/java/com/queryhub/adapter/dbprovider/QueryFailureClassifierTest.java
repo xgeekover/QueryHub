@@ -38,6 +38,35 @@ class QueryFailureClassifierTest {
     assertThat(kind(null, null, 1013)).isEqualTo(QueryFailureKind.TIMEOUT);
   }
 
+  /**
+   * P1-12c AC7 (F12): SQLState HY008 (mssql-jdbc 의 조회 제한 시간, SQLTimeoutException 이 아닌
+   * SQLServerException) 은 정리된 분류, 오류 코드, Provider 의 집합과 상관없이 TIMEOUT 이다. 정리된 실패와 정리되지 않은
+   * SQLException 모두. 연결 예외(08)가 먼저인 규칙은 그대로다.
+   */
+  @Test
+  void hy008IsATimeout() {
+    assertThat(kind(null, "HY008", 0)).isEqualTo(QueryFailureKind.TIMEOUT);
+    assertThat(kind(ConnectionFailureKind.CONNECTION_FAILED, "HY008", 0))
+        .isEqualTo(QueryFailureKind.TIMEOUT);
+    assertThat(QueryFailureClassifier.kind(null, "HY008", 0, Set.of(), Set.of()))
+        .as("Provider 의 오류 코드 없이")
+        .isEqualTo(QueryFailureKind.TIMEOUT);
+    assertThat(kind(null, "HY000", 0)).as("다른 HY 상태").isEqualTo(QueryFailureKind.QUERY_FAILED);
+
+    FakeProviderSpi spi = new FakeProviderSpi(new FakeDriver());
+    QueryFailedException plain =
+        QueryFailureClassifier.classify(new SQLException("query timed out", "HY008", 0), spi);
+    assertThat(plain.kind()).isEqualTo(QueryFailureKind.TIMEOUT);
+    assertThat(plain.sqlState()).isEqualTo("HY008");
+    assertThat(plain.getCause()).isNull();
+    QueryFailedException sanitized =
+        QueryFailureClassifier.classify(
+            new DriverCallFailedException(ConnectionFailureKind.CONNECTION_FAILED, "HY008", 0),
+            spi);
+    assertThat(sanitized.kind()).isEqualTo(QueryFailureKind.TIMEOUT);
+    assertThat(sanitized.sqlState()).isEqualTo("HY008");
+  }
+
   @Test
   void readOnlyViolations() {
     assertThat(kind(ConnectionFailureKind.CONNECTION_FAILED, "25006", 1792))

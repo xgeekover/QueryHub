@@ -664,6 +664,11 @@ class MariaDbJdbcProviderTest {
       }
 
       @Override
+      public String writePrivilegeQuery() {
+        return provider.writePrivilegeQuery();
+      }
+
+      @Override
       public ReadOnlyMode readOnlyMode() {
         return provider.readOnlyMode();
       }
@@ -700,5 +705,58 @@ class MariaDbJdbcProviderTest {
         .contains(com.queryhub.domain.query.ValueKind.UNSUPPORTED);
     assertThat(spi.valueKind(java.sql.Types.BIGINT, "BIGINT", 19, 0)).isEmpty();
     assertThat(spi.valueKind(java.sql.Types.VARCHAR, "VARCHAR", 10, 0)).isEmpty();
+  }
+
+  /**
+   * P1-12c AC13: 쓰기 권한 확인 쿼리는 Provider 의 고정 상수다. 설정 값(호스트, 포트, 데이터베이스, 사용자, 옵션)이 들어가지 않고, 문장
+   * 하나(세미콜론 없음)의 SELECT 다.
+   */
+  @Test
+  void theWritePrivilegeQueryIsAFixedConstantWithoutSettingsValues() {
+    MariaDbJdbcProvider provider = new MariaDbJdbcProvider();
+    ConnectionSettings marker =
+        new ConnectionSettings(
+            DatabaseType.MARIADB,
+            "qh-marker-host.example",
+            4567,
+            "qhmarkerdb",
+            "qhmarkeruser",
+            Duration.ofSeconds(5),
+            2,
+            Map.of());
+    provider.checkFields(marker);
+
+    String query = provider.writePrivilegeQuery();
+
+    assertThat(query)
+        .isSameAs(MariaDbJdbcProvider.WRITE_PRIVILEGE_QUERY)
+        .isSameAs(new MariaDbJdbcProvider().writePrivilegeQuery())
+        .startsWith("SELECT ")
+        .endsWith("AS n) d")
+        .doesNotContain(";")
+        .doesNotContain(marker.host(), "4567", marker.databaseName(), marker.username());
+    assertThat(query)
+        .contains(
+            "information_schema.USER_PRIVILEGES",
+            "information_schema.SCHEMA_PRIVILEGES",
+            "information_schema.TABLE_PRIVILEGES",
+            "information_schema.COLUMN_PRIVILEGES",
+            "CURRENT_USER()",
+            "information_schema.APPLICABLE_ROLES",
+            // 역할의 권한 행은 보이지 않는다 (관찰): 직접 쓰기 권한이 없고 쓸 수 있는 역할(켜지 않은 역할 포함, cycle 2 의 B-R1)이
+            // 있으면 -1 (PRIVILEGE_CHECK_FAILED).
+            "WHEN EXISTS (SELECT 1 FROM information_schema.APPLICABLE_ROLES WHERE ROLE_NAME IS NOT NULL)"
+                + " THEN -1 ELSE 0 END AS write_privileges");
+    // B-R1: 켜진 역할만 보는 ENABLED_ROLES 는 더 쓰지 않는다.
+    assertThat(query).doesNotContain("ENABLED_ROLES");
+    // cycle 2 (A-R1, Queen 의 C1 범위): 서버 파일 쓰기(FILE)를 센다.
+    assertThat(MariaDbJdbcProvider.WRITE_PRIVILEGE_TYPES).contains("FILE");
+    assertThat(query).contains("'FILE'");
+    for (String type : MariaDbJdbcProvider.WRITE_PRIVILEGE_TYPES) {
+      assertThat(query).contains("'" + type + "'");
+    }
+    // C1: EXECUTE 와 임시 표 권한은 세지 않는다. SELECT 도 아니다.
+    assertThat(query)
+        .doesNotContain("'EXECUTE'", "'CREATE TEMPORARY TABLES'", "'SELECT'", "'USAGE'");
   }
 }

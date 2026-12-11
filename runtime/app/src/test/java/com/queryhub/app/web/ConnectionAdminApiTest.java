@@ -87,6 +87,7 @@ class ConnectionAdminApiTest {
           "createdAt",
           "updatedAt");
 
+  /** P1-09 의 여덟 키에 P1-12c F19 의 warnings 를 더했다 (실패면 빈 배열). */
   private static final List<String> TEST_RESULT_KEYS =
       List.of(
           "succeeded",
@@ -96,7 +97,8 @@ class ConnectionAdminApiTest {
           "productName",
           "productVersion",
           "elapsedMillis",
-          "rejectedOption");
+          "rejectedOption",
+          "warnings");
 
   /** 응답 어디에도 나오면 안 되는 JSON 키 (대소문자 무시). */
   private static final Set<String> FORBIDDEN_KEYS = Set.of("password", "encryptedpassword");
@@ -196,6 +198,8 @@ class ConnectionAdminApiTest {
     assertThat(result.path("message").stringValue()).isNotBlank();
     assertThat(result.path("productName").isNull()).isTrue();
     assertThat(result.path("rejectedOption").isNull()).isTrue();
+    assertThat(result.path("warnings").isArray()).as("P1-12c F19: 실패의 warnings").isTrue();
+    assertThat(result.path("warnings")).isEmpty();
 
     HttpResponse<String> deleted = exchange(delete(id));
     assertThat(deleted.statusCode()).isEqualTo(204);

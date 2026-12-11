@@ -843,6 +843,11 @@ class PostgreSqlJdbcProviderTest {
       }
 
       @Override
+      public String writePrivilegeQuery() {
+        return provider.writePrivilegeQuery();
+      }
+
+      @Override
       public ReadOnlyMode readOnlyMode() {
         return provider.readOnlyMode();
       }
@@ -886,5 +891,66 @@ class PostgreSqlJdbcProviderTest {
         .contains(com.queryhub.domain.query.ValueKind.BOOL);
     assertThat(spi.valueKind(java.sql.Types.ARRAY, "_int4", 0, 0)).isEmpty();
     assertThat(spi.valueKind(java.sql.Types.OTHER, "UUID", 0, 0)).as("대소문자 구분").isEmpty();
+  }
+
+  /**
+   * P1-12c AC13: 쓰기 권한 확인 쿼리는 Provider 의 고정 상수다. 설정 값(호스트, 포트, 데이터베이스, 사용자, 옵션)이 들어가지 않고, 문장
+   * 하나(세미콜론 없음)의 SELECT 다.
+   */
+  @Test
+  void theWritePrivilegeQueryIsAFixedConstantWithoutSettingsValues() {
+    PostgreSqlJdbcProvider provider = new PostgreSqlJdbcProvider();
+    ConnectionSettings marker =
+        new ConnectionSettings(
+            DatabaseType.POSTGRESQL,
+            "qh-marker-host.example",
+            4567,
+            "qhmarkerdb",
+            "qhmarkeruser",
+            Duration.ofSeconds(5),
+            2,
+            Map.of());
+    provider.checkFields(marker);
+
+    String query = provider.writePrivilegeQuery();
+
+    assertThat(query)
+        .isSameAs(PostgreSqlJdbcProvider.WRITE_PRIVILEGE_QUERY)
+        .isSameAs(new PostgreSqlJdbcProvider().writePrivilegeQuery())
+        .startsWith("SELECT ")
+        .endsWith("AS write_privileges")
+        .doesNotContain(";")
+        .doesNotContain(marker.host(), "4567", marker.databaseName(), marker.username());
+    assertThat(query)
+        .contains(
+            "rolsuper",
+            "rolcreaterole",
+            "rolcreatedb",
+            "has_database_privilege(current_database(), 'CREATE')",
+            "has_schema_privilege(n.oid, 'CREATE')",
+            "has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')",
+            "has_any_column_privilege(c.oid, 'INSERT, UPDATE')",
+            "'pg_catalog', 'information_schema', 'pg_toast'");
+    // C1: TEMP(임시 표)와 EXECUTE, USAGE 는 세지 않는다. 서버 프로그램·파일 역할은 'USAGE' 가 아닌 'MEMBER' 로 보므로 이 줄은
+    // cycle 2 에도 그대로다 (A-R1, 아래).
+    assertThat(query).doesNotContain("'TEMP'", "'TEMPORARY'", "EXECUTE", "USAGE");
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R1, Queen 의 C1 범위): 서버 프로그램 실행(pg_execute_server_program)과 서버 파일 쓰기
+   * (pg_write_server_files) 역할의 멤버십을 'MEMBER' 로 센다 (상속하는 멤버와 SET ROLE 로만 쓸 수 있는 멤버 모두). 'USAGE' 나
+   * 'SET' 로 보지 않고, 읽기인 pg_read_server_files 는 세지 않는다.
+   */
+  @Test
+  void theWritePrivilegeQueryCountsServerProgramAndServerFileRoleMembership() {
+    String query = new PostgreSqlJdbcProvider().writePrivilegeQuery();
+
+    assertThat(query)
+        .contains(
+            "+ CASE WHEN pg_has_role(current_user, 'pg_execute_server_program', 'MEMBER')"
+                + " THEN 1 ELSE 0 END",
+            "+ CASE WHEN pg_has_role(current_user, 'pg_write_server_files', 'MEMBER')"
+                + " THEN 1 ELSE 0 END")
+        .doesNotContain("'USAGE'", "'SET'", "pg_read_server_files");
   }
 }

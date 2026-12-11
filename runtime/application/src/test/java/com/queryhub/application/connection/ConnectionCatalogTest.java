@@ -1297,25 +1297,52 @@ class ConnectionCatalogTest {
     assertThat(cipher.decryptOutputs()).as("실패한 복호화는 배열을 돌려주지 않았다").hasSize(4);
   }
 
-  /** 거부하는 닫기가 실패해도 거부는 그대로이고 로그에는 접속 ID 와 예외 클래스 이름만 남는다. */
+  /**
+   * 거부하는 닫기가 실패해도 거부는 그대로이고, 로그는 어느 경우인지 단정하지 않는 고정 글에 접속 ID, 닫으려던 버전, 예외 클래스 이름만 남는다 (P1-12c AC2,
+   * C3A-R2: 예전 글은 「지워지거나 꺼진 접속 정보」라고 단정했다). 줄 전체를 비교하므로 예외의 다른 것(메시지, 원인)은 없다.
+   */
   @Test
   void aFailingRefusingCloseKeepsTheRefusal() {
     ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
     pools.afterEnsure = () -> catalog.delete(id);
-    pools.conditionalCloseFailure = new IllegalStateException("close bug " + secret);
+    pools.conditionalCloseFailure =
+        new IllegalStateException("close bug " + secret, new RuntimeException("cause " + secret));
 
     expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.NOT_FOUND);
 
     assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
     assertThat(logs.lines)
-        .singleElement()
-        .satisfies(
-            line ->
-                assertThat(line)
-                    .startsWith("WARNING ")
-                    .contains("id=" + id.value(), IllegalStateException.class.getName())
-                    .doesNotContain("close bug")
-                    .doesNotContain("thrown="));
+        .containsExactly(
+            "WARNING 조회 경로가 연 그 버전의 업무 DB 풀을 닫지 못했다: id="
+                + id.value()
+                + ", version=1, exception="
+                + IllegalStateException.class.getName());
+    assertThat(logs.text()).doesNotContain(secret, "close bug", "cause", "지워지거나 꺼진");
+  }
+
+  /**
+   * P1-12c AC2 (C3A-R2): 행 버전이 바뀐 살아 있는 행으로 다시 하는 갈래(C2-R3)의 닫기가 실패해도 다시 하기는 그대로 성공하고, 로그는 같은 고정 글에
+   * 접속 ID, 닫으려던 버전(1), 예외 클래스 이름만 남는다 (지워지거나 꺼졌다고 말하지 않는다).
+   */
+  @Test
+  void aFailingCloseOnTheVersionChangeRetryKeepsTheRetryAndLogsTheNeutralLine() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    pools.afterEnsure = () -> catalog.update(id, 1, In.pg(null).name("renamed").build(), null);
+    pools.conditionalCloseFailure = new UnsupportedOperationException("close bug " + secret);
+
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+
+    assertThat(checked.version()).isEqualTo(2);
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.ensured).containsExactly(id.value() + "@1", id.value() + "@2");
+    assertThat(logs.lines)
+        .containsExactly(
+            "WARNING 조회 경로가 연 그 버전의 업무 DB 풀을 닫지 못했다: id="
+                + id.value()
+                + ", version=1, exception="
+                + UnsupportedOperationException.class.getName());
+    assertThat(logs.text()).doesNotContain(secret, "close bug", "지워지거나 꺼진");
+    assertThat(pools.ensurePasswords).hasSize(2).allMatch(ConnectionPassword::isDestroyed);
   }
 
   private static void expectQueryRefusal(

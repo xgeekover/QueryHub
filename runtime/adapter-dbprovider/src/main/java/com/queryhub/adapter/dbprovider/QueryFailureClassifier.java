@@ -16,8 +16,11 @@ import java.util.Set;
  * <ol>
  *   <li>SQLState 분류 08(연결 예외) → CONNECTION_FAILED. 네트워크 읽기 제한(풀의 330 초)에 걸린 실패도 드라이버가 08 로 알리므로 여기서
  *       CONNECTION_FAILED 가 된다 (정리된 분류가 TIMEOUT 이어도).
- *   <li>정리된 분류 TIMEOUT, SQLState 57014(PostgreSQL 의 문장 취소)나 70100(MariaDB 의 문장 제한 시간), Provider 의
- *       제한 시간 오류 코드({@link JdbcProviderSpi#queryTimeoutVendorCodes()}, Oracle 1013) → TIMEOUT.
+ *   <li>정리된 분류 TIMEOUT, SQLState 57014(PostgreSQL 의 문장 취소), 70100(MariaDB 의 문장 제한 시간)이나 HY008(작업
+ *       취소, P1-12c F12: mssql-jdbc 13.4.0 은 조회 제한 시간을 SQLTimeoutException 이 아닌 SQLState {@code
+ *       STATEMENT_CANCELED} = HY008 의 SQLServerException 으로 알린다, javap {@code TDSCommand}, {@code
+ *       SQLState}), Provider 의 제한 시간 오류 코드({@link JdbcProviderSpi#queryTimeoutVendorCodes()},
+ *       Oracle 1013) → TIMEOUT.
  *   <li>SQLState 25006(읽기 전용 트랜잭션)이나 Provider 의 읽기 전용 위반 오류 코드({@link
  *       JdbcProviderSpi#readOnlyViolationVendorCodes()}, Oracle 1456) → READ_ONLY_VIOLATION.
  *   <li>정리된 분류 UNREACHABLE → CONNECTION_FAILED.
@@ -36,6 +39,12 @@ final class QueryFailureClassifier {
 
   /** MariaDB: 문장 제한 시간(max_statement_time)이나 KILL QUERY 로 끊긴 문장. */
   static final String STATEMENT_INTERRUPTED = "70100";
+
+  /**
+   * 작업 취소 (ODBC/SQL CLI 의 HY008). SQL Server: mssql-jdbc 가 조회 제한 시간으로 문장을 끊은 실패 (P1-12c F12, 검증하지
+   * 않음: javap 뿐). Connector/J, pgjdbc, ojdbc 는 제한 시간이 아닌 뜻으로 이 값을 쓰지 않는다 (가정, requirements).
+   */
+  static final String OPERATION_CANCELED = "HY008";
 
   /** 읽기 전용 SQL 트랜잭션에서의 쓰기 (SQL 표준). */
   static final String READ_ONLY_SQL_TRANSACTION = "25006";
@@ -83,6 +92,7 @@ final class QueryFailureClassifier {
     if (driverKind == ConnectionFailureKind.TIMEOUT
         || QUERY_CANCELED.equals(sqlState)
         || STATEMENT_INTERRUPTED.equals(sqlState)
+        || OPERATION_CANCELED.equals(sqlState)
         || (hasVendorCode && timeoutCodes.contains(vendorCode))) {
       return QueryFailureKind.TIMEOUT;
     }

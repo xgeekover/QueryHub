@@ -2,6 +2,7 @@ package com.queryhub.adapter.dbprovider;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Driver;
@@ -73,6 +74,25 @@ final class FakeDriver implements Driver {
    * false). -1 은 결과가 더 없다는 뜻이고 0 이상이면 한 호출에 문장이 더 있었다는 뜻이다.
    */
   volatile int preparedNextUpdateCount = -1;
+
+  /**
+   * P1-12c F17: createStatement 가 돌려준 문장의 executeQuery(쓰기 권한 확인) 결과 집합의 첫 열 값. 기본 0 (경고 없음). 결과 집합은
+   * 이 값을 드라이버처럼 {@code getBigDecimal(1)} 로 바꿔 준다 ({@link #asBigDecimal}). 숫자가 아닌 값이나 null 도 줄 수 있다.
+   * {@code getObject} 는 {@link AssertionError} 다 (P1-12c A-R3).
+   */
+  volatile Object privilegeCount = 0L;
+
+  /** P1-12c: executeQuery 의 결과 집합에 행이 있는가 (false 면 next 가 처음부터 false). */
+  volatile boolean privilegeRow = true;
+
+  /** P1-12c: null 이 아니면 executeQuery 가 이 예외를 던진다. */
+  volatile SQLException privilegeFailure;
+
+  /** P1-12c: null 이 아니면 executeQuery 가 이 래치를 (인터럽트를 무시하며) 기다린 뒤 답한다. */
+  volatile CountDownLatch privilegeBlock;
+
+  /** P1-12c: executeQuery 가 들어왔다. */
+  final CountDownLatch privilegeEntered = new CountDownLatch(1);
 
   final List<String> seenUrls = new CopyOnWriteArrayList<>();
   final List<FakeConnection> connections = new CopyOnWriteArrayList<>();
@@ -176,6 +196,13 @@ final class FakeDriver implements Driver {
      */
     final List<String> statementCalls = new CopyOnWriteArrayList<>();
 
+    /**
+     * createStatement 가 돌려준 문장과 executeQuery 가 돌려준 결과 집합에 불린 메서드, 부른 순서대로 (P1-12c). {@code
+     * "Statement.setQueryTimeout=5"}, {@code "Statement.setMaxRows=1"} 처럼 두 설정은 값과 함께, 나머지는 {@code
+     * "Statement.execute"}, {@code "ResultSet.getObject"} 처럼 남는다. Object 의 메서드는 빠진다.
+     */
+    final List<String> plainStatementCalls = new CopyOnWriteArrayList<>();
+
     /** setNetworkTimeout 이 받은 실행기 (P1-12a). */
     final List<Executor> networkTimeoutExecutors = new CopyOnWriteArrayList<>();
 
@@ -277,6 +304,13 @@ final class FakeDriver implements Driver {
               FakeDriver.class.getClassLoader(),
               new Class<?>[] {Statement.class},
               (self, method, args) -> {
+                if (method.getDeclaringClass() != Object.class) {
+                  plainStatementCalls.add(
+                      method.getName().equals("setQueryTimeout")
+                              || method.getName().equals("setMaxRows")
+                          ? "Statement." + method.getName() + "=" + args[0]
+                          : "Statement." + method.getName());
+                }
                 driver.failIfAsked(Statement.class, method);
                 if (method.getName().equals("execute")) {
                   executed.add((String) args[0]);
@@ -286,11 +320,91 @@ final class FakeDriver implements Driver {
                   }
                   return true;
                 }
+                if (method.getName().equals("executeQuery")) {
+                  executed.add((String) args[0]);
+                  return privilegeResult();
+                }
                 if (method.getName().equals("toString")) {
                   return "FakeStatement";
                 }
                 return defaultValue(method.getReturnType());
               });
+    }
+
+    /** P1-12c: 쓰기 권한 확인의 결과 집합 (행 하나, 열 하나 {@link FakeDriver#privilegeCount}). */
+    private ResultSet privilegeResult() throws SQLException {
+      driver.privilegeEntered.countDown();
+      CountDownLatch block = driver.privilegeBlock;
+      if (block != null) {
+        boolean released = false;
+        while (!released) {
+          try {
+            block.await();
+            released = true;
+          } catch (InterruptedException ignored) {
+            driver.interruptIgnored.set(true);
+          }
+        }
+      }
+      SQLException failure = driver.privilegeFailure;
+      if (failure != null) {
+        throw failure;
+      }
+      boolean hasRow = driver.privilegeRow;
+      Object value = driver.privilegeCount;
+      boolean[] read = {false};
+      return (ResultSet)
+          Proxy.newProxyInstance(
+              FakeDriver.class.getClassLoader(),
+              new Class<?>[] {ResultSet.class},
+              (self, method, args) -> {
+                if (method.getDeclaringClass() == Object.class) {
+                  return FakeJdbc.objectMethod(self, "ResultSet", method, args);
+                }
+                plainStatementCalls.add("ResultSet." + method.getName());
+                driver.failIfAsked(ResultSet.class, method);
+                return switch (method.getName()) {
+                  case "next" -> {
+                    boolean next = hasRow && !read[0];
+                    read[0] = true;
+                    yield next;
+                  }
+                  case "getBigDecimal" -> asBigDecimal(value);
+                  case "getObject" ->
+                      throw new AssertionError("쓰기 권한 확인은 ResultSet.getObject 를 부르지 않아야 한다");
+                  case "wasNull" -> value == null;
+                  default -> defaultValue(method.getReturnType());
+                };
+              });
+    }
+
+    /**
+     * P1-12c A-R3: 드라이버의 getBigDecimal 흉내. NULL 은 null, BigDecimal 은 그대로, 정수형(Long, Integer, Short,
+     * Byte)은 그 값, 실수형은 {@link BigDecimal#valueOf(double)} (NaN, 무한대는 드라이버의 RuntimeException 처럼
+     * NumberFormatException), 수로 읽히는 글은 그 수, 그 밖의 글은 드라이버처럼 그 값을 메시지에 담은 SQLException (SQLState
+     * 22018, 형 변환 실패)이다.
+     */
+    private static BigDecimal asBigDecimal(Object value) throws SQLException {
+      if (value == null) {
+        return null;
+      }
+      if (value instanceof BigDecimal decimal) {
+        return decimal;
+      }
+      if (value instanceof Long
+          || value instanceof Integer
+          || value instanceof Short
+          || value instanceof Byte) {
+        return BigDecimal.valueOf(((Number) value).longValue());
+      }
+      if (value instanceof Number number) {
+        return BigDecimal.valueOf(number.doubleValue());
+      }
+      try {
+        return new BigDecimal(value.toString().trim());
+      } catch (NumberFormatException notANumber) {
+        throw new SQLException("Bad value for type BigDecimal : " + value, "22018");
+      }
     }
 
     private PreparedStatement preparedStatement() {

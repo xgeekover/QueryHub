@@ -148,6 +148,61 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
           "MULTIPOLYGON",
           "GEOMETRYCOLLECTION");
 
+  /**
+   * 쓰기 권한으로 세는 MariaDB 권한 이름 (P1-12c F16, 사람의 결정 C1 「데이터·스키마 변경 (권장)」): DML(INSERT, UPDATE, DELETE,
+   * DELETE HISTORY), 스키마 변경(CREATE, DROP, ALTER, INDEX, CREATE VIEW, CREATE ROUTINE, ALTER ROUTINE,
+   * TRIGGER, EVENT, CREATE TABLESPACE), 관리(CREATE USER, SUPER), 서버 파일 쓰기(FILE: P1-12c cycle 2,
+   * A-R1, Queen 이 C1 을 "실제로 읽기 전용이 아닌 계정" 으로 읽어 더했다. {@code SELECT ... INTO OUTFILE} 은 읽기 전용
+   * 트랜잭션에서도 서버에 파일을 쓴다: mariadb:12.3 관찰, secure_file_priv 가 비어 있는 이미지). 세지 않는 것: SELECT, SHOW VIEW,
+   * EXECUTE, CREATE TEMPORARY TABLES (C1 이 뺐다), LOCK TABLES, REFERENCES, PROCESS, RELOAD 와 SUPER 에서
+   * 나뉜 관리 권한 같은 서버 운영 권한, USAGE.
+   */
+  static final List<String> WRITE_PRIVILEGE_TYPES =
+      List.of(
+          "INSERT",
+          "UPDATE",
+          "DELETE",
+          "DELETE HISTORY",
+          "CREATE",
+          "DROP",
+          "ALTER",
+          "INDEX",
+          "CREATE VIEW",
+          "CREATE ROUTINE",
+          "ALTER ROUTINE",
+          "TRIGGER",
+          "EVENT",
+          "CREATE TABLESPACE",
+          "CREATE USER",
+          "SUPER",
+          "FILE");
+
+  /**
+   * 이 계정의 권한 행 (P1-12c): GRANTEE 가 로그인한 계정({@code CURRENT_USER()})이거나 이 계정이 쓸 수 있는 역할({@code
+   * APPLICABLE_ROLES}: 켜진 역할만이 아니라 받았지만 켜지 않은 역할과 그 역할이 받은 역할까지, cycle 2 의 B-R1)이다.
+   * information_schema 의 권한 표는 mysql 데이터베이스를 읽을 수 있는 계정(예: 전역 SELECT)에게 모든 계정의 행을 보여 주므로 GRANTEE 로
+   * 거른다. GRANTEE 는 {@code 'user'@'host'} (역할은 {@code 'role'@''}) 모양이라 따옴표를 빼고 비교한다.
+   */
+  static final String GRANTEE_IS_THIS_ACCOUNT =
+      "(REPLACE(GRANTEE, '''', '') = REPLACE(CURRENT_USER(), '''', '')"
+          + " OR REPLACE(GRANTEE, '''', '') IN"
+          + " (SELECT CONCAT(ROLE_NAME, '@') FROM information_schema.APPLICABLE_ROLES))";
+
+  /**
+   * 쓰기 권한 확인 쿼리 (P1-12c F16): information_schema 의 USER_PRIVILEGES(전역), SCHEMA_PRIVILEGES(데이터베이스),
+   * TABLE_PRIVILEGES(표), COLUMN_PRIVILEGES(열의 INSERT, UPDATE)에서 이 계정의 {@link
+   * #WRITE_PRIVILEGE_TYPES} 행 수를 더한 정수 하나. 권한 행은 서버 밖으로 나오지 않는다. 고정 글이다 (사용자 입력 없음).
+   *
+   * <p>역할 (mariadb:12.3 관찰, P1-12c 통합 시험): 권한 표는 mysql 데이터베이스를 읽지 못하는 계정에게 그 계정({@code
+   * 'user'@'host'}) 의 행만 보여 주고, 역할의 행({@code 'role'@''})은 켜져 있어도 보여 주지 않는다. 그래서 역할로만 받은 쓰기 권한은 셀 수
+   * 없다. 직접 받은 쓰기 권한이 없고 이 계정이 쓸 수 있는 역할이 하나라도 있으면 -1 을 돌려준다: 공통 코드가 이것을 PRIVILEGE_CHECK_FAILED 로
+   * 바꾼다 (확인하지 못했다). cycle 2 (B-R1) 부터 켜진 역할({@code ENABLED_ROLES})이 아니라 {@code APPLICABLE_ROLES} 로
+   * 본다: 받았지만 기본 역할이 아닌 역할도 {@code SET ROLE} 한 번이면 쓸 수 있다. 관찰: {@code APPLICABLE_ROLES} 는 받았지만 켜지 않은
+   * 역할(IS_DEFAULT 가 NO)과 역할이 받은 역할까지 보여 주고, 역할이 없는 계정에게는 행이 없다 ({@code ENABLED_ROLES} 는 ROLE_NAME 이
+   * NULL 인 행 하나였다). PUBLIC 에 준 권한(10.11 부터)도 같은 까닭으로 보이지 않을 것이다 (시험하지 않았다).
+   */
+  static final String WRITE_PRIVILEGE_QUERY = writePrivilegeQueryText();
+
   private static final int MAX_CAUSE_DEPTH = 16;
 
   private final Driver driver = new org.mariadb.jdbc.Driver();
@@ -206,6 +261,30 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1";
+  }
+
+  /** {@link #WRITE_PRIVILEGE_QUERY} (P1-12c F16). */
+  @Override
+  public String writePrivilegeQuery() {
+    return WRITE_PRIVILEGE_QUERY;
+  }
+
+  private static String writePrivilegeQueryText() {
+    String types =
+        String.join(", ", WRITE_PRIVILEGE_TYPES.stream().map(t -> "'" + t + "'").toList());
+    String where = " WHERE " + GRANTEE_IS_THIS_ACCOUNT + " AND PRIVILEGE_TYPE IN (" + types + ")";
+    return "SELECT CASE WHEN d.n > 0 THEN d.n"
+        + " WHEN EXISTS (SELECT 1 FROM information_schema.APPLICABLE_ROLES WHERE ROLE_NAME IS NOT NULL)"
+        + " THEN -1 ELSE 0 END AS write_privileges"
+        + " FROM (SELECT (SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES"
+        + where
+        + ") + (SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES"
+        + where
+        + ") + (SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES"
+        + where
+        + ") + (SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE "
+        + GRANTEE_IS_THIS_ACCOUNT
+        + " AND PRIVILEGE_TYPE IN ('INSERT', 'UPDATE')) AS n) d";
   }
 
   /**

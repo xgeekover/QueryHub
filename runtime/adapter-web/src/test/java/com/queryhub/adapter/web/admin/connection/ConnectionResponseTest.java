@@ -9,6 +9,7 @@ import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionName;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.ConnectionTestWarning;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.StoredConnection;
 import java.lang.reflect.RecordComponent;
@@ -102,7 +103,12 @@ class ConnectionResponseTest {
 
   @ParameterizedTest
   @ValueSource(
-      classes = {ConnectionResponse.class, ConnectionListItem.class, ConnectionTestResponse.class})
+      classes = {
+        ConnectionResponse.class,
+        ConnectionListItem.class,
+        ConnectionTestResponse.class,
+        ConnectionTestResponse.Warning.class
+      })
   void responseTypesHaveNoSecretField(Class<?> type) {
     assertThat(Arrays.stream(type.getRecordComponents()).map(RecordComponent::getName))
         .isNotEmpty()
@@ -139,6 +145,19 @@ class ConnectionResponseTest {
     assertThat(json.path("id").stringValue()).isEqualTo("broken-1");
   }
 
+  /** P1-09 의 여덟 키 그대로에 P1-12c F19 의 warnings 를 더한 아홉 키 (순서 그대로). */
+  static final List<String> TEST_RESULT_KEYS =
+      List.of(
+          "succeeded",
+          "outcome",
+          "failureKind",
+          "message",
+          "productName",
+          "productVersion",
+          "elapsedMillis",
+          "rejectedOption",
+          "warnings");
+
   @Test
   void aSuccessfulTestHasProductInformationAndANullFailureKind() {
     JsonNode json =
@@ -146,16 +165,9 @@ class ConnectionResponseTest {
             ConnectionTestResponse.from(
                 ConnectionTestResult.success("PostgreSQL", "16.4", Duration.ofMillis(42))));
 
-    assertThat(json.propertyNames())
-        .containsExactly(
-            "succeeded",
-            "outcome",
-            "failureKind",
-            "message",
-            "productName",
-            "productVersion",
-            "elapsedMillis",
-            "rejectedOption");
+    assertThat(json.propertyNames()).containsExactlyElementsOf(TEST_RESULT_KEYS);
+    assertThat(json.path("warnings").isArray()).isTrue();
+    assertThat(json.path("warnings")).isEmpty();
     assertThat(json.path("succeeded").booleanValue()).isTrue();
     assertThat(json.path("outcome").stringValue()).isEqualTo("SUCCESS");
     assertThat(json.path("failureKind").isNull()).isTrue();
@@ -183,6 +195,79 @@ class ConnectionResponseTest {
     assertThat(unreachable.elapsedMillis()).isEqualTo(2000L);
     assertThat(rejected.failureKind()).isEqualTo("OPTION_REJECTED");
     assertThat(rejected.rejectedOption()).isEqualTo("socketFactory");
+    // P1-12c AC14: 실패의 warnings 는 빈 배열이다 (null 도 없는 키도 아니다).
+    for (ConnectionTestResponse failure : List.of(unreachable, rejected)) {
+      assertThat(failure.warnings()).isEmpty();
+      JsonNode json = JSON.valueToTree(failure);
+      assertThat(json.propertyNames()).containsExactlyElementsOf(TEST_RESULT_KEYS);
+      assertThat(json.path("warnings").isArray()).isTrue();
+      assertThat(json.path("warnings")).isEmpty();
+    }
+  }
+
+  /**
+   * P1-12c AC14: WRITE_PRIVILEGE 가 붙은 성공은 warnings 가 {@code [{code: WRITE_PRIVILEGE, message: 고정
+   * 문구}]} 다. 항목의 키는 code 와 message 둘뿐이고, 앞의 여덟 키는 경고 없는 성공과 같다 (더하기만 했다).
+   */
+  @Test
+  void aSuccessWithTheWritePrivilegeWarningSerialisesItAsCodeAndMessage() {
+    ConnectionTestResult plain =
+        ConnectionTestResult.success("MariaDB", "12.3", Duration.ofMillis(9));
+    ConnectionTestResult warned =
+        ConnectionTestResult.success(
+            "MariaDB",
+            "12.3",
+            Duration.ofMillis(9),
+            List.of(ConnectionTestWarning.WRITE_PRIVILEGE));
+
+    JsonNode json = JSON.valueToTree(ConnectionTestResponse.from(warned));
+    JsonNode without = JSON.valueToTree(ConnectionTestResponse.from(plain));
+
+    assertThat(json.propertyNames()).containsExactlyElementsOf(TEST_RESULT_KEYS);
+    assertThat(json.path("succeeded").booleanValue()).isTrue();
+    assertThat(json.path("message").stringValue()).isEqualTo("연결에 성공했습니다.");
+    JsonNode warnings = json.path("warnings");
+    assertThat(warnings.isArray()).isTrue();
+    assertThat(warnings).hasSize(1);
+    assertThat(warnings.get(0).propertyNames()).containsExactly("code", "message");
+    assertThat(warnings.get(0).path("code").stringValue()).isEqualTo("WRITE_PRIVILEGE");
+    assertThat(warnings.get(0).path("message").stringValue())
+        .isEqualTo("이 계정에는 쓰기 권한이 있습니다. 읽기 전용 계정을 쓰기를 권장합니다.");
+    for (String key : TEST_RESULT_KEYS.subList(0, 8)) {
+      assertThat(json.path(key)).as(key).isEqualTo(without.path(key));
+    }
+
+    JsonNode failed =
+        JSON.valueToTree(
+            ConnectionTestResponse.from(
+                ConnectionTestResult.success(
+                    "x",
+                    "y",
+                    Duration.ZERO,
+                    List.of(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED))));
+    assertThat(failed.path("warnings").get(0).path("code").stringValue())
+        .isEqualTo("PRIVILEGE_CHECK_FAILED");
+    assertThat(failed.path("warnings").get(0).path("message").stringValue())
+        .isEqualTo(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED.message());
+  }
+
+  /** P1-12c: 응답의 warnings 는 바꿀 수 없는 사본이고, null 로 만들어도 빈 목록이다. */
+  @Test
+  void theWarningListIsAnImmutableCopyAndNeverNull() {
+    List<ConnectionTestResponse.Warning> given =
+        new java.util.ArrayList<>(
+            List.of(new ConnectionTestResponse.Warning("WRITE_PRIVILEGE", "m")));
+    ConnectionTestResponse response =
+        new ConnectionTestResponse(true, "SUCCESS", null, "m", "p", "v", 1, null, given);
+    given.clear();
+
+    assertThat(response.warnings()).hasSize(1);
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> response.warnings().clear())
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThat(
+            new ConnectionTestResponse(false, "FAILURE", "TIMEOUT", "m", null, null, 1, null, null)
+                .warnings())
+        .isEmpty();
   }
 
   @Test

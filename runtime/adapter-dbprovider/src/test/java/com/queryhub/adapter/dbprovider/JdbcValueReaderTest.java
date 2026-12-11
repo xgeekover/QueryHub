@@ -469,6 +469,80 @@ class JdbcValueReaderTest {
     assertThat(results.gettersFor(3)).isEmpty();
   }
 
+  /**
+   * P1-12c AC9 (F11): SQL Server 의 열 (datetime -151, datetimeoffset -155, money -148,
+   * uniqueidentifier -145, sql_variant -156). 형식 훅은 SqlServerJdbcProvider 의 표와 같은 값을 주는 가짜다 (실제 표는
+   * SqlServerJdbcProviderTest 가 고정한다). getObject(i, LocalDateTime), getObject(i, OffsetDateTime),
+   * getBigDecimal, getString 으로만 읽고 UNSUPPORTED 열에는 getter 가 하나도 불리지 않는다 (getObject(int) 도). 훅이 없으면
+   * 공통 표는 이 번호들을 모두 UNSUPPORTED 로 둔다.
+   */
+  @Test
+  void sqlServerColumnsAreReadOnlyThroughTypedGettersAndSqlVariantIsAPlaceholder()
+      throws SQLException {
+    spi.valueKinds =
+        Map.of(
+            "datetime", ValueKind.TIMESTAMP,
+            "datetimeoffset", ValueKind.TIMESTAMP_TZ,
+            "money", ValueKind.DECIMAL,
+            "uniqueidentifier", ValueKind.TEXT,
+            "sql_variant", ValueKind.UNSUPPORTED);
+    List<Col> columns =
+        List.of(
+            Col.of("dt", -151, "datetime"),
+            Col.of("dto", -155, "datetimeoffset"),
+            Col.of("m", -148, "money"),
+            Col.of("u", -145, "uniqueidentifier"),
+            Col.of("v", -156, "sql_variant"));
+    String guid = "6F9619FF-8B86-D011-B42D-00C04FC964FF";
+    FakeResultSet results =
+        new FakeResultSet(
+            columns,
+            List.of(
+                List.of(TIMESTAMP, TIMESTAMP_TZ, new BigDecimal("12.3400"), guid, "variant"),
+                nulls(columns.size())));
+
+    JdbcValueReader.Columns read = reader.columns(results.proxy.getMetaData());
+    results.proxy.next();
+    List<QueryValue> first = reader.read(results.proxy, read);
+    results.proxy.next();
+    List<QueryValue> second = reader.read(results.proxy, read);
+
+    assertThat(read.infos())
+        .extracting(ColumnInfo::kind)
+        .containsExactly(
+            ValueKind.TIMESTAMP,
+            ValueKind.TIMESTAMP_TZ,
+            ValueKind.DECIMAL,
+            ValueKind.TEXT,
+            ValueKind.UNSUPPORTED);
+    assertThat(first)
+        .containsExactly(
+            new QueryValue.Timestamp(TIMESTAMP),
+            new QueryValue.TimestampTz(TIMESTAMP_TZ),
+            new QueryValue.Decimal(new BigDecimal("12.3400")),
+            new QueryValue.Text(guid, false),
+            new QueryValue.Unsupported("sql_variant"));
+    assertThat(second)
+        .containsExactly(
+            QueryValue.NULL,
+            QueryValue.NULL,
+            QueryValue.NULL,
+            QueryValue.NULL,
+            new QueryValue.Unsupported("sql_variant"));
+    assertThat(results.gettersFor(1)).containsOnly("getObject(1,LocalDateTime)");
+    assertThat(results.gettersFor(2)).containsOnly("getObject(2,OffsetDateTime)");
+    assertThat(results.gettersFor(3)).containsOnly("getBigDecimal(3)");
+    assertThat(results.gettersFor(4)).containsOnly("getString(4)");
+    assertThat(results.gettersFor(5)).as("sql_variant 에는 getter 가 불리지 않는다").isEmpty();
+    assertThat(results.calls).noneMatch(call -> call.matches("getObject\\(\\d+\\)"));
+
+    for (Col column : columns) {
+      assertThat(JdbcValueReader.standardKind(column.jdbcType(), 0))
+          .as("공통 표만으로는 %s 를 읽지 않는다", column.typeName())
+          .isEqualTo(ValueKind.UNSUPPORTED);
+    }
+  }
+
   @Test
   void aHookThatThrowsMakesTheColumnUnsupported() throws SQLException {
     spi.valueKindFailure = new IllegalStateException("provider bug");

@@ -74,7 +74,7 @@ public final class ConnectionCatalog {
    * @param cipher 비밀번호 암호기
    * @param providers Provider 등록부 (설정 검사, TLS 모드 순서, 접속 시험)
    * @param pools 업무 DB 풀. 고치거나 지운 뒤 닫고, 조회 경로를 위해 연다 ({@link #openPoolForQuery}, P1-12b. SQL Server
-   *     는 P1-12c)
+   *     는 P1-12c 부터)
    */
   public ConnectionCatalog(
       ConnectionRepository repository,
@@ -262,7 +262,7 @@ public final class ConnectionCatalog {
    * 조회 경로(P1-12b F3)를 위해 그 접속 정보의 풀이 지금 행 버전으로 열려 있게 한다. 복호화의 세 번째 자리다.
    *
    * <p>순서: 행 읽기(자동 커밋의 문장 하나)와 다시 검사(NOT_FOUND, STORED_CONNECTION_INVALID) → 꺼진 접속 정보 거부
-   * (CONNECTION_DISABLED) → 조회할 수 없는 DB 종류 거부 (UNSUPPORTED_DATABASE_TYPE, SQL Server 는 P1-12c 까지) →
+   * (CONNECTION_DISABLED) → 조회할 수 없는 DB 종류 거부 (UNSUPPORTED_DATABASE_TYPE, 조회 유스케이스가 준 목록 밖의 종류) →
    * 복호화 → {@link ConnectionPools#ensureOpen}(행 버전) → 지우기 → 행 다시 읽기. 거부는 모두 복호화 전이고 풀을 부르지 않는다. 복호화한
    * 배열과 카탈로그가 만든 {@link ConnectionPassword} 는 어느 경우에도 지운다 (풀은 새로 열 때 자기 사본을 둔다). 복호화는 풀이 이미 열려 있어도
    * 조회마다 한다: 키를 잃었거나 손상된 저장 값은 열린 풀이 있어도 조회를 막는다.
@@ -605,15 +605,21 @@ public final class ConnectionCatalog {
     }
   }
 
-  /** 조회 경로의 다시 읽기가 거부할 때: 그 버전으로 열린 풀만 닫는다. 닫지 못해도 거부는 그대로이고, 로그에는 접속 ID 와 예외 클래스 이름만 남긴다. */
+  /**
+   * 조회 경로가 그 버전으로 연 풀만 닫는다: 다시 읽기가 지워지거나 꺼진 행 또는 조회할 수 없는 종류를 보고 거부할 때와, 행 버전이 바뀐 살아 있는 행으로 다시 할 때
+   * (C2-R3). 닫지 못해도 거부나 다시 하기는 그대로이고, 로그에는 접속 ID, 닫으려던 버전, 예외 클래스 이름만 남긴다 (C3A-R2: 어느 경우인지 단정하지 않는
+   * 글).
+   */
   private void closePoolAt(ConnectionId id, long version) {
     try {
       pools.closeIfVersion(id, version);
     } catch (RuntimeException failure) {
       LOG.log(
           Level.WARNING,
-          "지워지거나 꺼진 접속 정보의 업무 DB 풀을 닫지 못했다: id="
+          "조회 경로가 연 그 버전의 업무 DB 풀을 닫지 못했다: id="
               + id.value()
+              + ", version="
+              + version
               + ", exception="
               + failure.getClass().getName());
     }

@@ -39,8 +39,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * P1-12b AC3 (F3): 메모리 저장소, 기록하는 암호기, 가짜 풀과 실행기로 조회 유스케이스를 시험한다. 거부(NOT_FOUND,
- * STORED_CONNECTION_INVALID, CONNECTION_DISABLED, SQL Server 의 UNSUPPORTED_DATABASE_TYPE)는 복호화 전이고,
- * 같은 버전의 조회 둘은 풀을 한 번 열며, 복호화한 배열과 비밀번호는 성공, 조회 실패, 소비자 예외 어느 경우에도 지워진다.
+ * STORED_CONNECTION_INVALID, CONNECTION_DISABLED)는 복호화 전이고, 같은 버전의 조회 둘은 풀을 한 번 열며, 복호화한 배열과 비밀번호는
+ * 성공, 조회 실패, 소비자 예외 어느 경우에도 지워진다. P1-12c AC10 (F13): SQL Server 도 복호화, 풀, 실행기로 간다 (P1-12b 의 SQL
+ * Server UNSUPPORTED_DATABASE_TYPE 거부 시험을 대신한다).
  *
  * <p>모든 테스트가 끝날 때 {@link #everyPlaintextIsGone()} 가 확인한다: 암호기가 돌려준 배열은 모두 0 으로 덮였고 풀이 받은 비밀번호는 모두
  * 지워졌다.
@@ -93,13 +94,51 @@ class RunReadOnlyQueryUseCaseTest {
     return catalog.create(input, password).id();
   }
 
+  /** P1-12c F13: SQL Server 도 조회한다 (P1-12b 의 「SQL Server 는 뺀다」 시험을 대신한다). 목록은 바꿀 수 없다. */
   @Test
-  void theQueryableTypesAreMariaDbPostgreSqlAndOracleNotSqlServer() {
+  void theQueryableTypesAreAllFourIncludingSqlServer() {
     assertThat(RunReadOnlyQueryUseCase.QUERYABLE_TYPES)
         .containsExactlyInAnyOrder(
-            DatabaseType.MARIADB, DatabaseType.POSTGRESQL, DatabaseType.ORACLE);
-    assertThatThrownBy(() -> RunReadOnlyQueryUseCase.QUERYABLE_TYPES.add(DatabaseType.MSSQL))
+            DatabaseType.MARIADB, DatabaseType.POSTGRESQL, DatabaseType.ORACLE, DatabaseType.MSSQL)
+        .containsExactlyInAnyOrder(DatabaseType.values());
+    assertThatThrownBy(() -> RunReadOnlyQueryUseCase.QUERYABLE_TYPES.remove(DatabaseType.MSSQL))
         .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  /**
+   * P1-12c AC10 (F13): SQL Server 의 행은 다른 DB 처럼 다시 검사한 뒤 복호화하고, 그 행 버전의 풀을 열고, 다시 읽은 다음 실행기를 부른다
+   * (종류 MSSQL). P1-12b 의 복호화 전 UNSUPPORTED_DATABASE_TYPE 거부는 없어졌다.
+   */
+  @Test
+  void aSqlServerRowIsDecryptedThePoolIsEnsuredAndTheExecutorIsCalled() {
+    ConnectionId id = create(DatabaseType.MSSQL, "mssql", true);
+    events.clear();
+    executor.behaviour =
+        consumer -> {
+          assertThat(pools.passwords)
+              .as("실행 전에 비밀번호는 이미 지웠다")
+              .allMatch(ConnectionPassword::isDestroyed);
+          consumer.columns(List.of(new ColumnInfo(1, "N", 4, "int", ValueKind.INTEGER, 10, 0)));
+          consumer.row(List.of(new QueryValue.Integer(7)));
+          return new QueryResultSummary(1, false, Duration.ofMillis(2));
+        };
+    List<List<QueryValue>> rows = new ArrayList<>();
+
+    QueryResultSummary summary = useCase.run(id, query, collecting(rows));
+
+    assertThat(summary.rowCount()).isEqualTo(1);
+    assertThat(rows).containsExactly(List.of(new QueryValue.Integer(7)));
+    assertThat(events)
+        .containsExactly(
+            "repository.FIND",
+            "cipher.decryptChars",
+            "pools.ensureOpen",
+            "repository.FIND",
+            "executor.execute");
+    assertThat(cipher.decryptContexts()).hasSize(1);
+    assertThat(pools.opened).containsExactly(id.value() + "@1");
+    assertThat(pools.received).containsExactly(secret);
+    assertThat(executor.calls).containsExactly(id.value() + ":MSSQL:" + query);
   }
 
   @Test
@@ -150,9 +189,13 @@ class RunReadOnlyQueryUseCaseTest {
     assertThat(executor.calls).hasSize(4);
   }
 
+  /**
+   * 거부는 복호화 전이다 (CONNECTION_DISABLED, STORED_CONNECTION_INVALID, NOT_FOUND). P1-12c 부터 SQL Server 의
+   * UNSUPPORTED_DATABASE_TYPE 은 이 목록에 없다 (위의 SQL Server 시험). 목록 밖 종류의 거부는 ConnectionCatalogTest 가
+   * 자기 목록으로 본다.
+   */
   @Test
   void refusalsComeBeforeDecryptionAndNeverReachThePoolOrTheExecutor() {
-    ConnectionId sqlServer = create(DatabaseType.MSSQL, "mssql", true);
     ConnectionId disabled = create(DatabaseType.POSTGRESQL, "off", false);
     ConnectionId broken = create(DatabaseType.POSTGRESQL, "broken", true);
     StoredConnectionRow row = repository.row(broken).orElseThrow();
@@ -174,7 +217,6 @@ class RunReadOnlyQueryUseCaseTest {
             values.encryptedPassword()));
     events.clear();
 
-    assertQueryRefusal(sqlServer, QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
     assertQueryRefusal(disabled, QueryFailureKind.CONNECTION_DISABLED);
     assertCatalogRefusal(broken, ConnectionCatalogException.Kind.STORED_CONNECTION_INVALID);
     assertCatalogRefusal(new ConnectionId("missing"), ConnectionCatalogException.Kind.NOT_FOUND);

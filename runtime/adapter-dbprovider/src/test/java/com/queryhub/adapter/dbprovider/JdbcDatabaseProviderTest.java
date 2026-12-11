@@ -4,19 +4,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import ch.qos.logback.classic.Level;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.ConnectionTestWarning;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException.ProviderFieldRule;
 import com.queryhub.domain.connection.TlsModeOrder;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,11 +30,16 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /** AC12: Driver.connect 경로, 옵션 허용 목록, 고정 속성, 비밀번호 없는 결과·예외·로그, 하드 제한 시간. */
 class JdbcDatabaseProviderTest {
@@ -82,7 +93,10 @@ class JdbcDatabaseProviderTest {
         .containsEntry("allowLocalInfile", "false")
         .hasSize(5);
     FakeDriver.FakeConnection connection = driver.connections.get(0);
-    assertThat(connection.executed).containsExactly("SELECT 1");
+    // P1-12c F17: 확인 쿼리 다음에 같은 연결에서 쓰기 권한 확인 쿼리 (FakeDriver 의 기본 답 0: 경고 없음).
+    assertThat(connection.executed)
+        .containsExactly("SELECT 1", FakeProviderSpi.WRITE_PRIVILEGE_QUERY);
+    assertThat(result.warnings()).isEmpty();
     assertThat(connection.closed).isTrue();
     // 호출한 쪽의 비밀번호는 그대로다 (Provider 는 사본을 쓰고 지운다).
     assertThat(new String(password.copyChars())).isEqualTo(SECRET);
@@ -687,6 +701,371 @@ class JdbcDatabaseProviderTest {
       }
     }
     assertThat(driver.connects).as("testConnection 세 번만 접속한다 (풀은 열 때 접속하지 않는다)").hasValue(3);
+  }
+
+  // ---- P1-12c F15-F20: 쓰기 권한 경고 (AC12, AC15) ----
+
+  /** P1-12c: 그 드라이버로 접속 테스트 한 번 (접속 제한 시간 5 초, 여유는 기본). */
+  private static ConnectionTestResult testWith(FakeDriver driver, Consumer<FakeProviderSpi> setup) {
+    FakeProviderSpi spi = new FakeProviderSpi(driver);
+    setup.accept(spi);
+    return new JdbcDatabaseProvider(spi).testConnection(settings(Map.of()), password());
+  }
+
+  /**
+   * 0 보다 큰 값: Long(MariaDB, PostgreSQL 의 bigint), Integer, Short, BigDecimal(Oracle 의 NUMBER), 소수,
+   * 실수. P1-12c A-R3: 모두 가짜 드라이버의 getBigDecimal 을 거쳐 읽는다. 수로 읽히는 글("2")은 드라이버가 바꿔 주므로 그 수로 센다.
+   */
+  static List<Object> positiveCounts() {
+    return List.of(1L, 7, (short) 1, new BigDecimal("3"), new BigDecimal("0.5"), 2.0d, "2");
+  }
+
+  /**
+   * AC12: 센 값이 0 보다 크면 성공 + WRITE_PRIVILEGE. 확인은 확인 쿼리와 제품 정보 다음에 같은 연결에서 새 문장으로 돌고, 그 문장에는 확인 쿼리와
+   * 같은 제한 시간(5 초)과 setMaxRows(1)이 걸린다. 값은 getBigDecimal(1) 로 읽고 날 getObject 는 부르지 않는다 (P1-12c
+   * A-R3). 문장, 결과 집합, 연결은 닫힌다.
+   */
+  @ParameterizedTest
+  @MethodSource("positiveCounts")
+  void aCountAboveZeroIsASuccessWithTheWritePrivilegeWarning(Object count) {
+    FakeDriver driver = new FakeDriver();
+    driver.privilegeCount = count;
+
+    ConnectionTestResult result = testWith(driver, spi -> {});
+
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.productName()).isEqualTo("FakeDB");
+    assertThat(result.warnings()).containsExactly(ConnectionTestWarning.WRITE_PRIVILEGE);
+    FakeDriver.FakeConnection connection = driver.connections.get(0);
+    assertThat(connection.executed)
+        .containsExactly("SELECT 1", FakeProviderSpi.WRITE_PRIVILEGE_QUERY);
+    assertThat(connection.calls)
+        .containsSubsequence("createStatement", "getMetaData", "createStatement", "close");
+    assertThat(connection.plainStatementCalls)
+        .containsExactly(
+            "Statement.setQueryTimeout=5",
+            "Statement.execute",
+            "Statement.close",
+            "Statement.setQueryTimeout=5",
+            "Statement.setMaxRows=1",
+            "Statement.executeQuery",
+            "ResultSet.next",
+            "ResultSet.getBigDecimal",
+            "ResultSet.close",
+            "Statement.close");
+    assertThat(connection.closed).isTrue();
+  }
+
+  /**
+   * 0: Long, Integer, BigDecimal(Oracle 의 NUMBER), 소수 자리가 있는 0, 실수 (P1-12c A-R3: getBigDecimal 을
+   * 거친다).
+   */
+  static List<Object> zeroCounts() {
+    return List.of(0L, 0, BigDecimal.ZERO, new BigDecimal("0.00"), 0.0d);
+  }
+
+  /** AC12: 센 값이 0 이면 경고 없는 성공. 값은 getBigDecimal 로 읽는다. */
+  @ParameterizedTest
+  @MethodSource("zeroCounts")
+  void aCountOfZeroIsASuccessWithoutWarnings(Object count) {
+    FakeDriver driver = new FakeDriver();
+    driver.privilegeCount = count;
+
+    ConnectionTestResult result = testWith(driver, spi -> {});
+
+    assertThat(result.succeeded()).isTrue();
+    assertThat(result.warnings()).isEmpty();
+    assertThat(result.message()).isEqualTo("연결에 성공했습니다.");
+  }
+
+  /** AC12 의 확인 실패 경우: 이름, 드라이버 설정, Provider 설정. */
+  record CheckFailure(String name, Consumer<FakeDriver> driver, Consumer<FakeProviderSpi> spi) {
+    @Override
+    public String toString() {
+      return name;
+    }
+  }
+
+  static List<CheckFailure> checkFailures() {
+    return List.of(
+        new CheckFailure(
+            "executeQuery 의 SQLException",
+            driver ->
+                driver.privilegeFailure =
+                    new SQLException("permission denied for view secret_grants", "42501", 1142),
+            spi -> {}),
+        new CheckFailure(
+            "executeQuery 의 RuntimeException",
+            driver ->
+                driver.callFailure =
+                    (type, method) ->
+                        type == Statement.class && method.equals("executeQuery")
+                            ? new IllegalStateException("runtime")
+                            : null,
+            spi -> {}),
+        new CheckFailure(
+            "setMaxRows 의 SQLException",
+            driver ->
+                driver.callFailure =
+                    (type, method) ->
+                        type == Statement.class && method.equals("setMaxRows")
+                            ? new SQLException("not supported", "0A000")
+                            : null,
+            spi -> {}),
+        new CheckFailure("행 없음", driver -> driver.privilegeRow = false, spi -> {}),
+        new CheckFailure("null 값", driver -> driver.privilegeCount = null, spi -> {}),
+        new CheckFailure(
+            "수로 바꿀 수 없는 글 (드라이버의 SQLException)",
+            driver -> driver.privilegeCount = "many",
+            spi -> {}),
+        new CheckFailure("음수", driver -> driver.privilegeCount = -1L, spi -> {}),
+        new CheckFailure(
+            "NaN (드라이버의 RuntimeException)",
+            driver -> driver.privilegeCount = Double.NaN,
+            spi -> {}),
+        new CheckFailure("null 쿼리", driver -> {}, spi -> spi.writePrivilegeQuery = null),
+        new CheckFailure("빈 쿼리", driver -> {}, spi -> spi.writePrivilegeQuery = " "));
+  }
+
+  /**
+   * AC12: 확인이 SQLException, RuntimeException 으로 실패하거나, 행이 없거나, 값이 NULL 이거나 음수이거나 드라이버가 수로 바꾸지 못하거나
+   * (getBigDecimal 의 SQLException, RuntimeException: P1-12c A-R3), 쿼리가 없으면 결과는 그대로 성공(제품 정보 그대로)이고
+   * 경고는 PRIVILEGE_CHECK_FAILED 하나다. 연결은 닫힌다.
+   */
+  @ParameterizedTest
+  @MethodSource("checkFailures")
+  void aFailingCheckKeepsTheSuccessAndWarnsThatTheCheckFailed(CheckFailure failure) {
+    FakeDriver driver = new FakeDriver();
+    failure.driver().accept(driver);
+
+    ConnectionTestResult result = testWith(driver, failure.spi());
+
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.failureKind()).isNull();
+    assertThat(result.productName()).isEqualTo("FakeDB");
+    assertThat(result.productVersion()).isEqualTo("1.2.3");
+    assertThat(result.warnings()).containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+    assertThat(driver.connections.get(0).closed).isTrue();
+  }
+
+  /**
+   * AC12, F18: 제한 시간(접속 제한 시간 1 초 + 여유 0.3 초)을 넘겨 멈춘 확인은 TIMEOUT 이 아닌 성공 + PRIVILEGE_CHECK_FAILED
+   * 다. 인터럽트를 무시하는 확인이라도 호출한 쪽은 제한 시간에 답하고, 확인이 돌아오면 작업 스레드가 끝나고 연결이 닫힌다.
+   */
+  @Test
+  void aCheckThatBlocksPastTheDeadlineIsASuccessWithPrivilegeCheckFailedNotATimeout() {
+    FakeDriver driver = new FakeDriver();
+    driver.privilegeBlock = new CountDownLatch(1);
+    driver.privilegeCount = 5L;
+    Duration connectTimeout = Duration.ofSeconds(1);
+    JdbcDatabaseProvider provider =
+        new JdbcDatabaseProvider(new FakeProviderSpi(driver), Duration.ofMillis(300));
+
+    long start = System.nanoTime();
+    ConnectionTestResult result =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(20),
+            () ->
+                provider.testConnection(
+                    settings("db.example.com", connectTimeout, Map.of()), password()));
+    Duration wall = Duration.ofNanos(System.nanoTime() - start);
+
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.failureKind()).isNull();
+    assertThat(result.productName()).isEqualTo("FakeDB");
+    assertThat(result.warnings()).containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+    assertThat(result.elapsed()).isGreaterThanOrEqualTo(connectTimeout);
+    assertThat(wall).isGreaterThanOrEqualTo(connectTimeout).isLessThan(Duration.ofSeconds(6));
+    long interruptDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!driver.interruptIgnored.get() && System.nanoTime() < interruptDeadline) {
+      Thread.onSpinWait();
+    }
+    assertThat(driver.interruptIgnored).as("제한 시간에 작업 스레드를 인터럽트했다").isTrue();
+
+    driver.privilegeBlock.countDown();
+    assertThat(awaitNoTestThread(Duration.ofSeconds(5))).isEmpty();
+    assertThat(driver.connections.get(0).closed).isTrue();
+  }
+
+  /** F18: 확인 중에 호출한 스레드가 인터럽트되어도 결과는 성공 + PRIVILEGE_CHECK_FAILED 이고 인터럽트 표시는 남는다. */
+  @Test
+  void anInterruptDuringTheCheckIsASuccessWithPrivilegeCheckFailed() throws Exception {
+    FakeDriver driver = new FakeDriver();
+    driver.privilegeBlock = new CountDownLatch(1);
+    JdbcDatabaseProvider provider = new JdbcDatabaseProvider(new FakeProviderSpi(driver));
+    AtomicReference<ConnectionTestResult> result = new AtomicReference<>();
+    AtomicReference<Boolean> stillInterrupted = new AtomicReference<>();
+    Thread caller =
+        new Thread(
+            () -> {
+              result.set(provider.testConnection(settings(Map.of()), password()));
+              stillInterrupted.set(Thread.currentThread().isInterrupted());
+            });
+    caller.start();
+    assertThat(driver.privilegeEntered.await(10, TimeUnit.SECONDS)).isTrue();
+    caller.interrupt();
+    caller.join(10_000);
+
+    assertThat(caller.isAlive()).isFalse();
+    assertThat(result.get().succeeded()).as("%s", result.get()).isTrue();
+    assertThat(result.get().warnings())
+        .containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+    assertThat(stillInterrupted.get()).isTrue();
+    driver.privilegeBlock.countDown();
+    assertThat(awaitNoTestThread(Duration.ofSeconds(5))).isEmpty();
+  }
+
+  /**
+   * F18: 확인이 Error 로 끝나도(작업이 예외로 끝남) 결과는 확인 전의 성공 + PRIVILEGE_CHECK_FAILED 다. 확인 전의 Error 는 예전처럼
+   * CONNECTION_FAILED 다.
+   */
+  @Test
+  void anErrorDuringTheCheckKeepsTheSuccessButAnErrorBeforeItIsStillAFailure() {
+    FakeDriver driver = new FakeDriver();
+    driver.callFailure =
+        (type, method) ->
+            type == Statement.class && method.equals("executeQuery")
+                ? new AssertionError("error-marker-5e1")
+                : null;
+    String logs;
+    ConnectionTestResult duringCheck;
+    try (LogCapture capture = new LogCapture()) {
+      duringCheck = testWith(driver, spi -> {});
+      logs = capture.text();
+    }
+    assertThat(duringCheck.succeeded()).as("%s", duringCheck).isTrue();
+    assertThat(duringCheck.warnings())
+        .containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+    assertThat(logs)
+        .contains("exception=java.lang.AssertionError")
+        .doesNotContain("error-marker-5e1");
+
+    FakeDriver before = new FakeDriver();
+    before.callFailure =
+        (type, method) ->
+            type == DatabaseMetaData.class && method.equals("getDatabaseProductName")
+                ? new AssertionError("metadata")
+                : null;
+    ConnectionTestResult beforeCheck = testWith(before, spi -> {});
+    assertThat(beforeCheck.failureKind()).isEqualTo(ConnectionFailureKind.CONNECTION_FAILED);
+    assertThat(beforeCheck.warnings()).isEmpty();
+    assertThat(before.connections.get(0).executed).containsExactly("SELECT 1");
+  }
+
+  /**
+   * AC12: 로그인, 확인 쿼리, 제품 정보 가운데 하나가 실패하면 쓰기 권한 확인은 돌지 않고 실패 결과에는 경고가 없다. 제한 시간 안에 접속하지 못한 TIMEOUT 도
+   * 그렇다.
+   */
+  @Test
+  void theCheckIsNotRunAfterAFailedLoginValidationOrMetadata() {
+    FakeDriver login = new FakeDriver();
+    login.mode = FakeDriver.Mode.THROW;
+    login.failure = () -> new SQLException("auth", "28P01", 1045);
+    ConnectionTestResult refused = testWith(login, spi -> {});
+    assertThat(refused.failureKind()).isEqualTo(ConnectionFailureKind.AUTHENTICATION_FAILED);
+    assertThat(refused.warnings()).isEmpty();
+    assertThat(login.privilegeEntered.getCount()).isEqualTo(1);
+
+    FakeDriver validation = new FakeDriver();
+    validation.validationFailure = new SQLException("syntax", "42601");
+    ConnectionTestResult invalid = testWith(validation, spi -> {});
+    assertThat(invalid.failureKind()).isEqualTo(ConnectionFailureKind.VALIDATION_FAILED);
+    assertThat(invalid.warnings()).isEmpty();
+    assertThat(validation.connections.get(0).executed).containsExactly("SELECT 1");
+    assertThat(validation.connections.get(0).plainStatementCalls)
+        .doesNotContain("Statement.executeQuery", "Statement.setMaxRows=1");
+
+    FakeDriver metadata = new FakeDriver();
+    metadata.callFailure =
+        (type, method) -> type == DatabaseMetaData.class ? new SQLException("meta", "HY000") : null;
+    ConnectionTestResult noMetadata = testWith(metadata, spi -> {});
+    assertThat(noMetadata.failureKind()).isEqualTo(ConnectionFailureKind.VALIDATION_FAILED);
+    assertThat(metadata.connections.get(0).executed).containsExactly("SELECT 1");
+
+    FakeDriver silent = new FakeDriver();
+    silent.mode = FakeDriver.Mode.BLOCK_INTERRUPTIBLY;
+    ConnectionTestResult timedOut =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(20),
+            () ->
+                new JdbcDatabaseProvider(new FakeProviderSpi(silent), Duration.ofMillis(200))
+                    .testConnection(
+                        settings("db.example.com", Duration.ofSeconds(1), Map.of()), password()));
+    assertThat(timedOut.failureKind()).isEqualTo(ConnectionFailureKind.TIMEOUT);
+    assertThat(timedOut.warnings()).isEmpty();
+    assertThat(silent.privilegeEntered.getCount()).isEqualTo(1);
+    assertThat(awaitNoTestThread(Duration.ofSeconds(5))).isEmpty();
+  }
+
+  /**
+   * AC15, F20: 접속 테스트의 INFO 줄에는 경고 코드만 있다. 확인이 돌려준 권한 이름(수가 아닌 값: 가짜 드라이버의 getBigDecimal 은 그 값을
+   * 메시지에 담은 SQLException 을 던진다)이나 드라이버 메시지의 권한 이름, SQL 은 로그(가장 낮은 수준까지)에도 결과에도 없다. 확인 실패의 DEBUG 줄에는
+   * 까닭, SQLState, 오류 코드, 예외 클래스만 있다.
+   */
+  @Test
+  void theLogCarriesOnlyWarningCodesAndNoGrantNameReachesTheLogOrTheResult() {
+    String grantText = "GRANT INSERT ON qh_secret_grant_7f3 TO app_user";
+    String driverText = "denied: SELECT * FROM qh_hidden_grants_9c1 (" + SECRET + ")";
+    FakeDriver writer = new FakeDriver();
+    writer.privilegeCount = 2L;
+    FakeDriver grantRow = new FakeDriver();
+    grantRow.privilegeCount = grantText;
+    FakeDriver denied = new FakeDriver();
+    denied.privilegeFailure = new SQLException(driverText, "42501", 1142);
+
+    ch.qos.logback.classic.Logger logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(JdbcDatabaseProvider.class);
+    Level level = logger.getLevel();
+    logger.setLevel(Level.TRACE);
+    List<ConnectionTestResult> results = new ArrayList<>();
+    String logs;
+    List<String> infoLines;
+    try (LogCapture capture = new LogCapture()) {
+      results.add(testWith(writer, spi -> {}));
+      results.add(testWith(grantRow, spi -> {}));
+      results.add(testWith(denied, spi -> {}));
+      logs = capture.text();
+      infoLines =
+          capture.events().stream()
+              .filter(event -> event.getLevel() == Level.INFO)
+              .map(event -> event.getFormattedMessage())
+              .toList();
+    } finally {
+      logger.setLevel(level);
+    }
+
+    assertThat(results.get(0).warnings()).containsExactly(ConnectionTestWarning.WRITE_PRIVILEGE);
+    assertThat(results.get(1).warnings())
+        .containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+    assertThat(results.get(2).warnings())
+        .containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+    assertThat(infoLines).hasSize(3);
+    assertThat(infoLines.get(0))
+        .matches(
+            "업무 DB 접속 테스트: type=POSTGRESQL, outcome=SUCCESS, kind=null,"
+                + " warnings=\\[WRITE_PRIVILEGE\\], elapsedMs=\\d+");
+    assertThat(infoLines.get(1)).contains("warnings=[PRIVILEGE_CHECK_FAILED]");
+    assertThat(infoLines.get(2)).contains("warnings=[PRIVILEGE_CHECK_FAILED]");
+    assertThat(logs)
+        .contains(
+            "업무 DB 쓰기 권한 확인 실패: type=POSTGRESQL, reason=exception, sqlState=22018,"
+                + " vendorCode=0, exception=java.sql.SQLException")
+        .contains(
+            "업무 DB 쓰기 권한 확인 실패: type=POSTGRESQL, reason=exception, sqlState=42501,"
+                + " vendorCode=1142, exception=java.sql.SQLException");
+    for (String hidden :
+        List.of(
+            "qh_secret_grant_7f3",
+            "qh_hidden_grants_9c1",
+            "GRANT",
+            "denied",
+            SECRET,
+            FakeProviderSpi.WRITE_PRIVILEGE_QUERY)) {
+      assertThat(logs).as("로그").doesNotContain(hidden);
+      assertThat(results).as("결과").noneMatch(result -> result.toString().contains(hidden));
+      assertThat(results).as("메시지").noneMatch(result -> result.message().contains(hidden));
+    }
   }
 
   static List<Thread> liveTestThreads() {

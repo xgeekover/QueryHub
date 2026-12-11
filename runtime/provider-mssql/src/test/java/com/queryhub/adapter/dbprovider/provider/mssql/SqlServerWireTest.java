@@ -630,6 +630,11 @@ class SqlServerWireTest {
     }
 
     @Override
+    public String writePrivilegeQuery() {
+      return delegate.writePrivilegeQuery();
+    }
+
+    @Override
     public ReadOnlyMode readOnlyMode() {
       return delegate.readOnlyMode();
     }

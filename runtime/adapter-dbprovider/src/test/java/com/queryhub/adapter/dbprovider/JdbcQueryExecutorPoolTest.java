@@ -107,7 +107,8 @@ class JdbcQueryExecutorPoolTest {
     FakeConnection connection = driver.connections.get(0);
     assertThat(connection.executed).containsExactly(JdbcQueryExecutor.SET_TRANSACTION_READ_ONLY);
     assertThat(connection.calls).doesNotContain("commit");
-    List<String> calls = connection.calls;
+    // 한 번 찍은 사본으로 본다: Hikari 의 스레드가 같은 목록에 더하는 동안 subList 는 ConcurrentModificationException 을 던진다.
+    List<String> calls = List.copyOf(connection.calls);
     int prepare = calls.indexOf("prepareStatement");
     assertThat(prepare).isPositive();
     assertThat(calls.subList(0, prepare)).contains("setAutoCommit", "rollback", "createStatement");
@@ -139,7 +140,7 @@ class JdbcQueryExecutorPoolTest {
     QueryFailedException failure = expectFailure();
 
     assertThat(failure.kind()).isEqualTo(QueryFailureKind.TIMEOUT);
-    List<String> calls = driver.connections.get(0).calls;
+    List<String> calls = List.copyOf(driver.connections.get(0).calls);
     assertThat(calls.subList(calls.indexOf("prepareStatement"), calls.size())).contains("rollback");
     assertThat(calls).doesNotContain("commit");
   }
@@ -237,7 +238,8 @@ class JdbcQueryExecutorPoolTest {
     assertThat(driver.connections).as("새 물리 연결").hasSize(2);
     FakeConnection first = driver.connections.get(0);
     FakeConnection second = driver.connections.get(1);
-    assertThat(first.calls.subList(first.calls.indexOf("prepareStatement"), first.calls.size()))
+    List<String> firstCalls = List.copyOf(first.calls);
+    assertThat(firstCalls.subList(firstCalls.indexOf("prepareStatement"), firstCalls.size()))
         .contains("rollback");
     assertThat(first.calls).doesNotContain("commit");
     assertThat(second.closed.get()).as("새 연결은 풀로 돌아갔다").isFalse();

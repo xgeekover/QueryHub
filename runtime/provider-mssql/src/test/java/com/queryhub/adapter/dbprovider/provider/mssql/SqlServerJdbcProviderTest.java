@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.entry;
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.adapter.dbprovider.MoreResultsCheck;
 import com.queryhub.adapter.dbprovider.QueryTimeouts;
 import com.queryhub.adapter.dbprovider.ReadOnlyMode;
 import com.queryhub.domain.connection.ConnectionFailureKind;
@@ -18,6 +19,7 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException;
 import com.queryhub.domain.connection.InvalidConnectionSettingsException.ProviderFieldRule;
 import com.queryhub.domain.connection.TlsModeOrder;
+import com.queryhub.domain.query.ValueKind;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -31,6 +33,7 @@ import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLInvalidAuthorizationSpecException;
+import java.sql.Types;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -56,6 +59,8 @@ import org.junit.jupiter.params.provider.ValueSource;
  * P1-11 AC4-AC9 (단위 수준): SQL Server Provider 의 URL, 고정 속성, 드라이버의 속성 병합(getPropertyInfo), 드라이버 enum
  * 상수 확인, 옵션 허용 목록, TLS 모드 순서, 사용자 이름 규칙, 오류 분류. 네트워크는 닫힌 127.0.0.1 포트만 쓴다 (실제 SQL Server 없음, 가짜 TDS
  * 서버 시험은 run C).
+ *
+ * <p>P1-12c AC8: 조회 경로의 값 (늘 되돌리는 트랜잭션, 행 뒤의 여러 결과 확인, SET NOCOUNT OFF), 형식 표, 형식 번호 상수.
  */
 class SqlServerJdbcProviderTest {
 
@@ -1070,6 +1075,11 @@ class SqlServerJdbcProviderTest {
       }
 
       @Override
+      public String writePrivilegeQuery() {
+        return provider.writePrivilegeQuery();
+      }
+
+      @Override
       public ReadOnlyMode readOnlyMode() {
         return provider.readOnlyMode();
       }
@@ -1088,18 +1098,181 @@ class SqlServerJdbcProviderTest {
     return capturing.captured;
   }
 
-  /** P1-12b T5: SQL Server 는 P1-12c 까지 읽기 전용 실행을 하지 않는다 (조회 경로가 빌리지 않고 거부한다). */
+  // ---- P1-12c AC8 (F8, F9, F11, F14): 조회 경로. 검증하지 않음: 실제 SQL Server 없이 값과 표만 고정한다 ----
+
+  /**
+   * P1-12c AC8 (P1-12b T5 의 「P1-12c 까지 NOT_AVAILABLE」 시험을 대신한다): 늘 되돌리는 트랜잭션(AR-8 Q2 「늘 롤백하는 트랜잭션
+   * (권장)」), 행 뒤의 여러 결과 확인(mssql-jdbc 13.4.0 은 KEEP_CURRENT_RESULT 를 지원하지 않는다), 조회마다 SET NOCOUNT OFF
+   * (사람의 결정 C2 「기록 + NOCOUNT 되돌리기 (권장)」). 오류 코드 집합은 비어 있다 (조회 제한 시간은 SQLState HY008 을 공통 분류기가 본다).
+   * JdbcQueryExecutorTest 의 SQL Server 시험은 이 세 값을 흉내 낸 가짜 Provider 로 호출 순서를 본다.
+   */
   @Test
-  void theQueryPathIsNotAvailableUntilP112c() {
-    SqlServerJdbcProvider spi = new SqlServerJdbcProvider();
-    assertThat(spi.readOnlyMode())
-        .isEqualTo(com.queryhub.adapter.dbprovider.ReadOnlyMode.NOT_AVAILABLE);
-    assertThat(spi.sessionResetStatements()).isEmpty();
-    // P1-12b F14: SPI 의 기본 (여러 결과는 행 전에).
-    assertThat(spi.moreResultsCheck())
-        .isEqualTo(com.queryhub.adapter.dbprovider.MoreResultsCheck.BEFORE_ROWS);
-    assertThat(spi.queryTimeoutVendorCodes()).isEmpty();
-    assertThat(spi.readOnlyViolationVendorCodes()).isEmpty();
-    assertThat(spi.valueKind(java.sql.Types.INTEGER, "int", 10, 0)).isEmpty();
+  void theQueryPathIsTheAlwaysRollbackTransactionWithTheAfterRowsCheckAndNocountOff() {
+    assertThat(provider.readOnlyMode()).isEqualTo(ReadOnlyMode.ROLLBACK_ONLY_TRANSACTION);
+    assertThat(provider.readOnlyMode()).isNotEqualTo(ReadOnlyMode.NOT_AVAILABLE);
+    assertThat(provider.moreResultsCheck()).isEqualTo(MoreResultsCheck.AFTER_ROWS);
+    assertThat(provider.sessionResetStatements())
+        .containsExactly("SET NOCOUNT OFF")
+        .containsExactly(SqlServerJdbcProvider.NOCOUNT_OFF);
+    assertThatThrownBy(() -> provider.sessionResetStatements().add("x"))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThat(provider.queryTimeoutVendorCodes()).isEmpty();
+    assertThat(provider.readOnlyViolationVendorCodes()).isEmpty();
+  }
+
+  /**
+   * P1-12c AC8 (F11): 형식 표. 번호로 맞추고(형식 이름이 비어도), 번호가 표에 없으면(여기서는 표준 번호 OTHER, VARBINARY) 소문자로 바꾼 형식
+   * 이름으로 맞춘다.
+   */
+  @ParameterizedTest(name = "{0} {1} -> {2}")
+  @CsvSource({
+    "-151, datetime, TIMESTAMP",
+    "-150, smalldatetime, TIMESTAMP",
+    "-155, datetimeoffset, TIMESTAMP_TZ",
+    "-148, money, DECIMAL",
+    "-146, smallmoney, DECIMAL",
+    "-145, uniqueidentifier, TEXT",
+    "-156, sql_variant, UNSUPPORTED",
+    "-157, geometry, UNSUPPORTED",
+    "-158, geography, UNSUPPORTED",
+    "-159, json, UNSUPPORTED",
+    "-160, vector, UNSUPPORTED"
+  })
+  void theValueKindTableMatchesByCodeWithATypeNameFallback(
+      int code, String typeName, ValueKind kind) {
+    assertThat(provider.valueKind(code, typeName, 0, 0)).contains(kind);
+    assertThat(provider.valueKind(code, "", 0, 0)).as("번호만").contains(kind);
+    assertThat(provider.valueKind(code, "nvarchar", 0, 0)).as("번호가 이름보다 먼저").contains(kind);
+    assertThat(provider.valueKind(Types.OTHER, typeName, 0, 0)).as("이름 대비").contains(kind);
+    assertThat(provider.valueKind(Types.VARBINARY, typeName.toUpperCase(Locale.ROOT), 0, 0))
+        .as("이름 대비, 대소문자 무시")
+        .contains(kind);
+  }
+
+  /**
+   * P1-12c F11: 표에 없는 형식은 빈 값이라 공통 표가 정한다 (datetime2 는 TIMESTAMP, xml 과 nvarchar(max) 는
+   * LONGNVARCHAR 의 TEXT, rowversion 은 BINARY, hierarchyid 같은 udt 는 VARBINARY 의 BINARY 등).
+   */
+  @ParameterizedTest(name = "{0} {1}")
+  @CsvSource({
+    "93, datetime2",
+    "-16, xml",
+    "-16, nvarchar",
+    "-2, timestamp",
+    "-3, hierarchyid",
+    "-4, image",
+    "91, date",
+    "92, time",
+    "-7, bit",
+    "4, int",
+    "-5, bigint",
+    "3, decimal",
+    "8, float",
+    "12, varchar",
+    "1111, unknown_type"
+  })
+  void otherTypesUseTheCommonTable(int code, String typeName) {
+    assertThat(provider.valueKind(code, typeName, 0, 0)).isEmpty();
+  }
+
+  /**
+   * P1-12c AC8: 형식 번호 상수는 드라이버의 microsoft.sql.Types 상수와 같은 이름, 같은 값이다 (리플렉션). 번호 표와 이름 표는 같은 열한
+   * 형식이다.
+   */
+  @Test
+  void theTypeCodeConstantsEqualTheDriverTypesConstants() throws Exception {
+    Map<String, Integer> codes =
+        Map.ofEntries(
+            Map.entry("DATETIMEOFFSET", SqlServerJdbcProvider.DATETIMEOFFSET),
+            Map.entry("DATETIME", SqlServerJdbcProvider.DATETIME),
+            Map.entry("SMALLDATETIME", SqlServerJdbcProvider.SMALLDATETIME),
+            Map.entry("MONEY", SqlServerJdbcProvider.MONEY),
+            Map.entry("SMALLMONEY", SqlServerJdbcProvider.SMALLMONEY),
+            Map.entry("GUID", SqlServerJdbcProvider.GUID),
+            Map.entry("SQL_VARIANT", SqlServerJdbcProvider.SQL_VARIANT),
+            Map.entry("GEOMETRY", SqlServerJdbcProvider.GEOMETRY),
+            Map.entry("GEOGRAPHY", SqlServerJdbcProvider.GEOGRAPHY),
+            Map.entry("JSON", SqlServerJdbcProvider.JSON),
+            Map.entry("VECTOR", SqlServerJdbcProvider.VECTOR));
+    Class<?> driverTypes = Class.forName("microsoft.sql.Types");
+    for (Map.Entry<String, Integer> code : codes.entrySet()) {
+      assertThat(driverTypes.getField(code.getKey()).getInt(null))
+          .as("microsoft.sql.Types.%s", code.getKey())
+          .isEqualTo(code.getValue());
+    }
+    assertThat(SqlServerJdbcProvider.KIND_BY_TYPE_CODE.keySet())
+        .containsExactlyInAnyOrderElementsOf(codes.values());
+    assertThat(SqlServerJdbcProvider.KIND_BY_TYPE_NAME).hasSameSizeAs(codes);
+    assertThat(SqlServerJdbcProvider.KIND_BY_TYPE_NAME.keySet())
+        .allMatch(name -> name.equals(name.toLowerCase(Locale.ROOT)));
+  }
+
+  /**
+   * P1-12c AC13: 쓰기 권한 확인 쿼리는 Provider 의 고정 상수다. 설정 값(호스트, 포트, 데이터베이스, 사용자, 옵션)이 들어가지 않고, 문장
+   * 하나(세미콜론 없음)의 SELECT 다.
+   */
+  @Test
+  void theWritePrivilegeQueryIsAFixedConstantWithoutSettingsValues() {
+    SqlServerJdbcProvider provider = new SqlServerJdbcProvider();
+    ConnectionSettings marker =
+        new ConnectionSettings(
+            DatabaseType.MSSQL,
+            "qh-marker-host.example",
+            4567,
+            "qhmarkerdb",
+            "qhmarkeruser",
+            Duration.ofSeconds(5),
+            2,
+            Map.of());
+    provider.checkFields(marker);
+
+    String query = provider.writePrivilegeQuery();
+
+    assertThat(query)
+        .isSameAs(SqlServerJdbcProvider.WRITE_PRIVILEGE_QUERY)
+        .isSameAs(new SqlServerJdbcProvider().writePrivilegeQuery())
+        .startsWith("SELECT ")
+        .endsWith("AS write_privileges")
+        .doesNotContain(";")
+        .doesNotContain(marker.host(), "4567", marker.databaseName(), marker.username());
+    // 검증하지 않음 (AR-3 「Oracle만, MSSQL은 테스트 생략」): 실제 SQL Server 에서 돌려 보지 않았다. 이 시험은 글을 고정할 뿐이다.
+    assertThat(query).isEqualTo(EXPECTED_WRITE_PRIVILEGE_QUERY);
+  }
+
+  /** P1-12c AC13: 고정한 SQL Server 쓰기 권한 확인 쿼리 (검증하지 않음). */
+  static final String EXPECTED_WRITE_PRIVILEGE_QUERY =
+      "SELECT ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0)"
+          + " + ISNULL(IS_SRVROLEMEMBER('dbcreator'), 0)"
+          + " + ISNULL(IS_SRVROLEMEMBER('securityadmin'), 0)"
+          + " + ISNULL(IS_ROLEMEMBER('db_owner'), 0)"
+          + " + ISNULL(IS_ROLEMEMBER('db_datawriter'), 0)"
+          + " + ISNULL(IS_ROLEMEMBER('db_ddladmin'), 0)"
+          + " + (SELECT COUNT(*) FROM fn_my_permissions(NULL, 'DATABASE') WHERE"
+          + " (permission_name IN ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'CONTROL',"
+          + " 'TAKE OWNERSHIP') OR permission_name LIKE 'CREATE %'"
+          + " OR permission_name LIKE 'ALTER ANY %'))"
+          + " + (SELECT COUNT(*) FROM sys.schemas s"
+          + " WHERE HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL') = 1)"
+          + " + CASE WHEN EXISTS (SELECT 1 FROM sys.objects o"
+          + " WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0"
+          + " AND (HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'INSERT') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'UPDATE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'DELETE') = 1"
+          + " OR HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name),"
+          + " 'OBJECT', 'ALTER') = 1)) THEN 1 ELSE 0 END AS write_privileges";
+
+  /** P1-12c: 쓰기 권한 확인 쿼리의 C1 범위 (검증하지 않음): EXECUTE, SELECT 는 세지 않는다. */
+  @Test
+  void theSqlServerWritePrivilegeQueryCountsNeitherExecuteNorSelect() {
+    assertThat(SqlServerJdbcProvider.WRITE_PRIVILEGE_QUERY)
+        .doesNotContain("EXECUTE", "'SELECT'")
+        .contains("IS_SRVROLEMEMBER('sysadmin')", "IS_ROLEMEMBER('db_datawriter')");
   }
 }

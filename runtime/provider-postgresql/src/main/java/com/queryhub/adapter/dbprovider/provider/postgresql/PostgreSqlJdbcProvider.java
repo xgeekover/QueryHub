@@ -98,6 +98,64 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
   static final Duration LOGIN_TIMEOUT_MARGIN =
       JdbcDatabaseProvider.DEADLINE_MARGIN.plus(Duration.ofSeconds(1));
 
+  /**
+   * 사용자 스키마 (P1-12c): pg_catalog, information_schema, pg_toast 와 임시 스키마(pg_temp_N,
+   * pg_toast_temp_N)가 아닌 스키마. 시스템 스키마는 슈퍼유저만 쓸 수 있고(슈퍼유저는 따로 센다), 임시 스키마의 CREATE 는 TEMP 권한이며 다른 세션의
+   * 임시 표는 그 세션의 것이다 (사람의 결정 C1 이 임시 표 권한을 뺐다). pg_catalog 를 빼야 하는 관찰 (postgres:16-alpine, P1-12c 통합
+   * 시험): 뷰 pg_catalog.pg_settings 는 PUBLIC 에 UPDATE 가 있어서 (SET 을 UPDATE 로 하는 길) 빼지 않으면 모든 계정이 경고를
+   * 받는다.
+   */
+  static final String USER_SCHEMA =
+      "n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')"
+          + " AND n.nspname NOT LIKE 'pg\\_temp\\_%' AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%'";
+
+  /**
+   * 쓰기 권한 확인 쿼리 (P1-12c F16, 사람의 결정 C1 「데이터·스키마 변경 (권장)」, cycle 2 의 Queen 의 C1 범위). 여섯 값을 더한 정수 하나:
+   *
+   * <ul>
+   *   <li>로그인한 역할의 속성 rolsuper, rolcreaterole, rolcreatedb 가운데 하나라도 있으면 1 (슈퍼유저와 관리 역할, CREATE
+   *       DATABASE). 이 속성은 상속되지 않는다.
+   *   <li>지금 데이터베이스의 CREATE (스키마를 만든다)가 있으면 1. TEMP 와 CONNECT 는 세지 않는다.
+   *   <li>CREATE 가 있는 사용자 스키마({@link #USER_SCHEMA})의 수. 가진 스키마도 들어간다. PostgreSQL 14 까지는 PUBLIC 이
+   *       public 스키마의 CREATE 를 가지므로 그 기본 설정의 모든 계정이 여기서 센다 (15 부터는 없다).
+   *   <li>사용자 스키마의 표, 분할 표, 뷰, 외부 표 가운데 INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER 나 열의 INSERT,
+   *       UPDATE 가 있는 것이 하나라도 있으면 1 ({@code has_table_privilege}, {@code has_any_column_privilege}:
+   *       직접 받은 권한, 상속하는 역할의 권한, PUBLIC, 가진 표, pg_write_all_data 를 모두 본다). 처음 하나에서 멈춘다.
+   *   <li>미리 정의된 역할 pg_execute_server_program 의 멤버이면 1, pg_write_server_files 의 멤버이면 1 (P1-12c
+   *       cycle 2, A-R1: Queen 이 C1 을 "실제로 읽기 전용이 아닌 계정" 으로 읽어 더했다). 읽기 전용 트랜잭션은 COPY FROM 만 막으므로
+   *       {@code COPY ... TO PROGRAM} (서버의 OS 명령)과 {@code COPY ... TO '<파일>'} (서버 파일 쓰기)은 조회 경로의 틀
+   *       안에서도 실행된다 (postgres:16-alpine 관찰: 읽기 전용 트랜잭션에서 둘 다 갱신 수 1 로 끝나고 파일이 생겼다).
+   * </ul>
+   *
+   * <p>두 역할은 {@code pg_has_role(..., 'MEMBER')} 로 본다 (USAGE 가 아니다). 관찰 (postgres:16-alpine):
+   * INHERIT 으로 받으면 MEMBER, USAGE, SET 이 모두 참이다. {@code WITH INHERIT FALSE} 로 받으면 USAGE 는 거짓이라 COPY
+   * 가 바로는 42501 로 거부되지만 SET 은 참이라 {@code SET ROLE} 다음에는 쓸 수 있다 (조회 경로는 한 호출 안의 여러 문장을 실행한 뒤에야
+   * 거부한다). MEMBER 는 이 둘을 모두 덮는다. 둘 다 거짓(INHERIT FALSE, SET FALSE)인 멤버도 MEMBER 는 참이라 경고하지만 드물고 더 안전한
+   * 쪽이다. 슈퍼유저는 모든 역할의 MEMBER 다 (rolsuper 로도 센다).
+   *
+   * <p>세지 않는 것: SELECT, REFERENCES, 시퀀스의 USAGE·UPDATE, 함수의 EXECUTE (C1), TEMP, 기본 권한(ALTER DEFAULT
+   * PRIVILEGES, 앞으로 만들 객체에만 걸린다), NOINHERIT 이나 SET ROLE 로만 쓸 수 있는 역할의 표·스키마 권한,
+   * pg_read_server_files (읽기다).
+   */
+  static final String WRITE_PRIVILEGE_QUERY =
+      "SELECT (SELECT CASE WHEN r.rolsuper OR r.rolcreaterole OR r.rolcreatedb THEN 1 ELSE 0 END"
+          + " FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)"
+          + " + CASE WHEN has_database_privilege(current_database(), 'CREATE') THEN 1 ELSE 0 END"
+          + " + (SELECT count(*) FROM pg_catalog.pg_namespace n WHERE "
+          + USER_SCHEMA
+          + " AND has_schema_privilege(n.oid, 'CREATE'))"
+          + " + CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_class c"
+          + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+          + " WHERE c.relkind IN ('r', 'p', 'v', 'f') AND "
+          + USER_SCHEMA
+          + " AND (has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')"
+          + " OR has_any_column_privilege(c.oid, 'INSERT, UPDATE'))) THEN 1 ELSE 0 END"
+          + " + CASE WHEN pg_has_role(current_user, 'pg_execute_server_program', 'MEMBER')"
+          + " THEN 1 ELSE 0 END"
+          + " + CASE WHEN pg_has_role(current_user, 'pg_write_server_files', 'MEMBER')"
+          + " THEN 1 ELSE 0 END"
+          + " AS write_privileges";
+
   private final Driver driver = new org.postgresql.Driver();
 
   @Override
@@ -154,6 +212,12 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1";
+  }
+
+  /** {@link #WRITE_PRIVILEGE_QUERY} (P1-12c F16). */
+  @Override
+  public String writePrivilegeQuery() {
+    return WRITE_PRIVILEGE_QUERY;
   }
 
   /**

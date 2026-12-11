@@ -15,6 +15,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.List;
@@ -30,13 +31,17 @@ import org.slf4j.LoggerFactory;
  * 풀에서 연결을 빌린다: 그 연결과 그 연결이 돌려준 JDBC 객체는 {@link SanitizingJdbcProxy} 로 감싸여 있어서 여기에 오는 드라이버 실패는 모두
  * 정리된 예외다.
  *
- * <p>실행 틀 ({@link ReadOnlyMode#READ_ONLY_TRANSACTION}, ADR-004 결정 2, BACKLOG P110-1), 이 순서로:
+ * <p>실행 틀 ({@link ReadOnlyMode#READ_ONLY_TRANSACTION}, ADR-004 결정 2, BACKLOG P110-1, 그리고 {@link
+ * ReadOnlyMode#ROLLBACK_ONLY_TRANSACTION}, P1-12c F8-F10), 이 순서로:
  *
  * <ol>
  *   <li>풀에서 빌리기.
  *   <li>{@code setAutoCommit(false)}, {@code rollback()} (앞에 남은 트랜잭션이 없게), Provider 의 세션 되돌리기
  *       문장({@link JdbcProviderSpi#sessionResetStatements()}, MariaDB 는 {@code SET SESSION
- *       TRANSACTION READ ONLY}, 사람의 결정 B4), {@code SET TRANSACTION READ ONLY}.
+ *       TRANSACTION READ ONLY}, 사람의 결정 B4. SQL Server 는 {@code SET NOCOUNT OFF}, 사람의 결정 C2 「기록 +
+ *       NOCOUNT 되돌리기 (권장)」), {@code SET TRANSACTION READ ONLY} (READ_ONLY_TRANSACTION 만. 늘 되돌리는
+ *       트랜잭션은 이 문장을 보내지 않는다: SQL Server 에는 읽기 전용 트랜잭션이 없다, AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」). 보낼 문장이 없으면
+ *       Statement 를 만들지 않는다.
  *   <li>{@code prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)}, {@code
  *       setQueryTimeout(제한 시간 초)}, {@code setMaxRows(최대 행 수 + 1)}, {@code setFetchSize(fetchSize)},
  *       {@code execute()}. 결과 집합이 없으면 NOT_A_QUERY.
@@ -48,9 +53,12 @@ import org.slf4j.LoggerFactory;
  *       MoreResultsCheck#AFTER_ROWS})는 행을 다 준 뒤 {@link Statement#CLOSE_CURRENT_RESULT} 로 본다:
  *       Connector/J 3.5.11 은 행 전의 확인에서 스트리밍 중인 첫 결과의 남은 행을 드라이버 안에 다 읽어 두기 때문이다 ({@code
  *       Result.fetchRemaining}, javap, ADR-005). MariaDB 는 한 호출에 여러 문장을 보내지
- *       않으므로(allowMultiQueries=false) 남는 경우는 결과 집합을 돌려주는 CALL 이다. 결과 집합이나 갱신 수가 더 있으면
- *       MULTIPLE_STATEMENTS 이고 요약을 돌려주지 않는다. 실행 전에 SQL 을 검사하지 않는다 (Phase 2 의 SQL 검사기). 뒤의 문장들은 이미
- *       실행되었으므로 그 안의 COMMIT 이 확정한 쓰기는 남는다 (남는 위험, 통합 시험이 DB 마다 고정한다).
+ *       않으므로(allowMultiQueries=false) 남는 경우는 결과 집합을 돌려주는 CALL 이다. SQL Server 도 행 뒤에 본다: mssql-jdbc
+ *       13.4.0 의 {@code getMoreResults(KEEP_CURRENT_RESULT)} 는 늘 지원하지 않는다고 던진다 (javap, P1-12c F9).
+ *       결과 집합이나 갱신 수가 더 있으면 MULTIPLE_STATEMENTS 이고 요약을 돌려주지 않는다. 실행 전에 SQL 을 검사하지 않는다 (Phase 2 의
+ *       SQL 검사기). 뒤의 문장들은 이미 실행되었으므로 그 안의 COMMIT 이 확정한 쓰기는 남는다 (남는 위험, 통합 시험이 DB 마다 고정한다. SQL
+ *       Server 는 갱신 수를 알리지 않는 문장(SET NOCOUNT ON 아래의 문장, SET, USE, COMMIT)을 이 확인이 보지 못한다: 사람의 결정 C2
+ *       의 남는 위험).
  *   <li>행을 하나씩 읽어 소비자에게 준다 (목록에 모으지 않는다, ADR-005). 행마다 읽기 전에 전체 기한(조회의 제한 시간, 실행을 시작한 때부터)을 보고 지났으면
  *       TIMEOUT. 최대 행 수 다음 행이 있으면 주지 않고 잘렸다고 표시한다 (오류가 아니다, 사람의 결정 B2 「1천/10만 행, 넘으면 잘림 (권장)」).
  *       소비자가 STOP 을 돌려주면 거기서 멈춘다.
@@ -61,10 +69,20 @@ import org.slf4j.LoggerFactory;
  *       문장(NOT_A_QUERY, F13, 사람의 결정 B4 「둘 다 적용 (권장)」), 여러 결과(MULTIPLE_STATEMENTS, F14), 여러 결과 확인의
  *       실패, 값 읽기의 실패, 기한의 TIMEOUT, 소비자의 예외, 성공한 조회의 마지막 rollback 의 실패. 그 문장이 실패 전에 바꾼 세션 설정(SET
  *       SESSION, USE, ALTER SESSION, SET search_path, PL/SQL 블록이나 CALL 안의 바꿈 등)이 다음 조회로 넘어가지 않는다.
- *       내보내지 못하면(풀이 이미 닫혔다) 보통처럼 닫는다. 빌리기의 실패는 내보낼 연결이 없다. {@code commit()} 은 부르지 않는다. 성공한 조회의 마지막
- *       rollback 이 실패하면 조회 실패다 (분류는 아래). 실패 뒤의 rollback, 내보내기, close 의 실패는 버린다 (먼저 난 실패를 던진다).
- *       내보내기는 실행기의 줄을 따로 남기지 않는다.
+ *       내보내지 못하면(풀이 이미 닫혔다) 보통처럼 닫는다. 빌리기의 실패는 내보낼 연결이 없다. {@code commit()} 과 {@code
+ *       setAutoCommit(true)} 는 부르지 않는다 (SQL Server 에서 둘 다 열린 트랜잭션을 COMMIT 한다). 성공한 조회의 마지막 rollback
+ *       이 실패하면 조회 실패다 (분류는 아래). 실패 뒤의 rollback(Error 까지), 내보내기, close 의 실패는 버린다 (먼저 난 실패를 던진다,
+ *       C3A-R1). 내보내기는 실행기의 줄을 따로 남기지 않는다.
  * </ol>
+ *
+ * <p>늘 되돌리는 트랜잭션 (SQL Server, P1-12c F8-F14, 검증하지 않음: 단위 시험과 javap 뿐): 성공한 조회의 끝에서 연결을 닫으면 HikariCP
+ * 7.0.2 가 풀의 기본값으로 {@code setAutoCommit(true)} 를 보낸다 (javap {@code PoolBase.resetConnectionState}).
+ * mssql-jdbc 는 그때 열린 트랜잭션이 있으면 COMMIT TRAN 하는 문장을 보내지만, 실행기의 마지막 rollback 이 먼저 성공했고 그 뒤에는 아무 문장도
+ * 없으므로 열린 트랜잭션이 없다. 마지막 rollback 이 실패하면 닫지 않고 내보낸다 (내보낸 연결은 Hikari 가 되돌리기 없이 물리 연결만 닫는다). 풀이 이미 닫혀
+ * 보통처럼 닫을 때에도 Hikari 의 close 는 커밋 상태가 더러우면 먼저 rollback 하고, 그 rollback 이 실패하면 상태 되돌리기에 가지 않는다 (javap
+ * {@code ProxyConnection.close}). mssql-jdbc 의 {@code setMaxRows} 는 실행할 때 세션 설정 {@code SET ROWCOUNT
+ * n} 을 따로 보낸다 (드라이버가 연결의 값을 기억해 바뀔 때만, javap {@code SQLServerConnection.setMaxRows}): 세션 되돌리기 문장의
+ * Statement 가 0 으로, 조회의 PreparedStatement 가 최대 행 수 + 1 로 조회마다 다시 맞춘다.
  *
  * <p>MariaDB 와 PostgreSQL 은 풀의 세션 읽기 전용(readOnly, readOnlyPropagatesToServer, ADR-027 결정 8)이 한 겹 더
  * 있다. PostgreSQL 은 자동 커밋을 끈 앞으로만 읽는 결과라서 fetchSize 만큼씩 가져온다. 드라이버 안에서 멈춘 fetch 는 풀의 읽기 제한({@link
@@ -73,7 +91,7 @@ import org.slf4j.LoggerFactory;
  * <p>실패는 {@link QueryFailedException} 이다 (분류, SQLState, 오류 코드만, 원인 없음, {@link
  * QueryFailureClassifier}). Provider 의 {@link JdbcProviderSpi#readOnlyMode()} 가 {@link
  * ReadOnlyMode#NOT_AVAILABLE} 이거나 Provider 가 없으면 연결을 빌리지 않고 UNSUPPORTED_DATABASE_TYPE 이다. 소비자의 예외는
- * 되돌리고 내보낸 뒤 그대로 던진다.
+ * (몰래 던진 checked 예외도, C3A-R1) 되돌리고 내보낸 뒤 바꾸지 않고 그대로 던진다.
  *
  * <p>로그 (사람의 결정 B3 「조회당 INFO 한 줄 (권장)」, BACKLOG P112A-3): 실패한 조회마다 INFO 한 줄 (DB 종류, 분류, SQLState,
  * 오류 코드, 걸린 시간). SQL, 값, 드라이버 메시지는 어떤 수준에도 남기지 않는다. Statement 계열과 ResultSet 의 호출 실패 줄은 {@link
@@ -165,12 +183,19 @@ public final class JdbcQueryExecutor implements QueryExecutor {
     Objects.requireNonNull(consumer, "consumer");
     long start = nanoTime.getAsLong();
     JdbcProviderSpi spi = providers.get(type);
-    if (spi == null || spi.readOnlyMode() != ReadOnlyMode.READ_ONLY_TRANSACTION) {
+    ReadOnlyMode mode = spi == null ? null : spi.readOnlyMode();
+    if (mode != ReadOnlyMode.READ_ONLY_TRANSACTION
+        && mode != ReadOnlyMode.ROLLBACK_ONLY_TRANSACTION) {
+      // Provider 가 없거나, NOT_AVAILABLE 이거나, 잘못 만든 Provider(null): 연결을 빌리지 않는다.
       throw logged(
           type, QueryFailedException.of(QueryFailureKind.UNSUPPORTED_DATABASE_TYPE), start);
     }
-    // Provider 의 고정 문장이다. 잘못 만든 Provider(null)는 빌리기 전에 드러난다.
-    List<String> sessionResets = List.copyOf(spi.sessionResetStatements());
+    // 틀의 문장: Provider 의 세션 되돌리기 문장(고정 글. 잘못 만든 Provider(null)는 빌리기 전에 드러난다), 그다음 읽기 전용
+    // 트랜잭션이면 SET TRANSACTION READ ONLY. 늘 되돌리는 트랜잭션(SQL Server)은 그 문장을 보내지 않는다 (P1-12c F8).
+    List<String> frameStatements = new ArrayList<>(List.copyOf(spi.sessionResetStatements()));
+    if (mode == ReadOnlyMode.READ_ONLY_TRANSACTION) {
+      frameStatements.add(SET_TRANSACTION_READ_ONLY);
+    }
     Borrowed borrowed;
     try {
       borrowed = Objects.requireNonNull(borrower.borrow(id), "borrower.borrow()");
@@ -181,15 +206,16 @@ public final class JdbcQueryExecutor implements QueryExecutor {
     // 여기서부터 틀이 시작된다: 실패는 모두 되돌린 다음 내보낸다 (C2-R1). 성공만 풀로 돌려준다.
     QueryResultSummary summary;
     try {
-      summary = run(connection, spi, sessionResets, query, consumer, start);
+      summary = run(connection, spi, frameStatements, query, consumer, start);
     } catch (Refusal refusal) {
       endAfterFailure(borrowed);
       throw logged(type, QueryFailedException.of(refusal.kind), start);
     } catch (SQLException failure) {
       endAfterFailure(borrowed);
       throw logged(type, QueryFailureClassifier.classify(failure, spi), start);
-    } catch (RuntimeException | Error failure) {
-      // 소비자의 예외 (또는 프로그램 오류): 되돌리고 내보낸 뒤 그대로 던진다.
+    } catch (Throwable failure) {
+      // 소비자의 예외, 프로그램 오류, 소비자가 몰래 던진 checked 예외 (C3A-R1: 어느 catch 에도 맞지 않던 갈래): 되돌리고 내보낸 뒤
+      // 바꾸지 않고 그대로 던진다. 정확한 다시 던지기라서 이 메서드의 throws 는 늘지 않는다.
       endAfterFailure(borrowed);
       throw failure;
     }
@@ -204,18 +230,19 @@ public final class JdbcQueryExecutor implements QueryExecutor {
   private QueryResultSummary run(
       Connection connection,
       JdbcProviderSpi spi,
-      List<String> sessionResets,
+      List<String> frameStatements,
       ReadOnlyQuery query,
       RowConsumer consumer,
       long start)
       throws SQLException {
     connection.setAutoCommit(false);
     connection.rollback();
-    try (Statement transaction = connection.createStatement()) {
-      for (String reset : sessionResets) {
-        transaction.execute(reset);
+    if (!frameStatements.isEmpty()) {
+      try (Statement transaction = connection.createStatement()) {
+        for (String statement : frameStatements) {
+          transaction.execute(statement);
+        }
       }
-      transaction.execute(SET_TRANSACTION_READ_ONLY);
     }
     try (PreparedStatement statement =
         connection.prepareStatement(
@@ -312,34 +339,49 @@ public final class JdbcQueryExecutor implements QueryExecutor {
   }
 
   /**
-   * 틀이 시작된 뒤의 실패 (P1-12b F13, F14, 사람의 결정 B4, B5, Queen 의 정함 C2-R1): 되돌린 다음 연결을 풀에서 내보낸다. 그 실패들은
-   * 버린다 (먼저 난 실패가 이긴다. 감싸개가 줄을 남겼다). 실행기의 로그를 따로 남기지 않는다.
+   * 틀이 시작된 뒤의 실패 (P1-12b F13, F14, 사람의 결정 B4, B5, Queen 의 정함 C2-R1): 되돌린 다음 연결을 풀에서 내보낸다. 되돌리기의 실패는
+   * Error 까지 모두 버린다 (먼저 난 실패가 이긴다. 감싸개가 줄을 남겼다). 내보내기는 finally 라서 되돌리기가 어떻게 끝나도 한다 (C3A-R1). 내보내기와
+   * 닫기의 실패도 Error 까지 버린다 (A-R4, {@link #evictOrClose}). 실행기의 로그를 따로 남기지 않는다.
    */
   private static void endAfterFailure(Borrowed borrowed) {
     try {
       borrowed.connection().rollback();
-    } catch (SQLException | RuntimeException ignored) {
-      // 먼저 난 실패를 던진다. 연결은 아래에서 내보내거나 닫는다.
+    } catch (Throwable ignored) {
+      // 먼저 난 실패를 던진다 (C3A-R1: 되돌리기의 Error 도 그 실패를 가리지 않는다).
+    } finally {
+      evictOrClose(borrowed);
     }
-    evictOrClose(borrowed);
   }
 
   /**
-   * 연결을 풀에서 내보낸다. 내보냈으면 닫지 않는다 (물리 연결은 풀이 닫는다, {@link Borrowed#evict()}). 내보내지 못하면(풀이 이미 닫혔거나 내보내기가
-   * 실패했다) 보통처럼 닫는다. 실패는 버린다.
+   * 실패 뒤에 연결을 풀에서 내보낸다 (부르는 곳은 둘뿐이고 둘 다 실패가 이미 났다: {@link #endAfterFailure} 와 성공 뒤의 되돌리기가 실패한
+   * {@link #endAfterSuccess}). 내보냈으면 닫지 않는다 (물리 연결은 풀이 닫는다, {@link Borrowed#evict()}). 내보내지 못하면(풀이
+   * 이미 닫혔거나 내보내기가 실패했다) 보통처럼 닫는다. 내보내기와 닫기의 실패는 Error 까지 모두 버린다 (P1-12c A-R4: 먼저 난 실패가 이긴다. 그 실패의
+   * INFO 줄도 그대로 남는다).
    */
   private static void evictOrClose(Borrowed borrowed) {
     boolean evicted;
     try {
       evicted = borrowed.evict();
-    } catch (RuntimeException failure) {
+    } catch (Throwable ignored) {
+      // 먼저 난 실패를 던진다 (A-R4: 내보내기의 Error 도 그 실패를 가리지 않는다). 내보내지 못했으니 닫는다.
       evicted = false;
     }
     if (!evicted) {
-      closeQuietly(borrowed.connection());
+      closeAfterFailure(borrowed.connection());
     }
   }
 
+  /** 실패 뒤의 닫기: Error 까지 모두 버린다 (A-R4: 먼저 난 실패가 이긴다. 닫기 실패는 풀이 연결을 버리는 것으로 끝난다). */
+  private static void closeAfterFailure(Connection connection) {
+    try {
+      connection.close();
+    } catch (Throwable ignored) {
+      // 먼저 난 실패를 던진다.
+    }
+  }
+
+  /** 성공 뒤의 닫기 (되돌리기가 끝났다). 닫기의 SQLException, RuntimeException 은 버린다 (풀이 연결을 버리는 것으로 끝난다). */
   private static void closeQuietly(Connection connection) {
     try {
       connection.close();

@@ -214,6 +214,61 @@ public final class OracleJdbcProvider implements JdbcProviderSpi {
 
   private static final int MAX_CAUSE_DEPTH = 16;
 
+  /**
+   * 쓰기 권한으로 세는 시스템 권한 (P1-12c F16, 사람의 결정 C1 「데이터·스키마 변경 (권장)」): 이름이 CREATE, ALTER, DROP 으로 시작하는 권한
+   * (CREATE SESSION, ALTER SESSION 은 빼고), INSERT/UPDATE/DELETE ANY, GRANT ANY, BECOME USER. 세지 않는
+   * 것: SELECT ANY, READ ANY, EXECUTE ANY (C1), LOCK ANY, FLASHBACK ANY, UNLIMITED TABLESPACE,
+   * ANALYZE ANY, DEBUG 같은 권한.
+   */
+  static final String WRITE_SYSTEM_PRIVILEGE =
+      "(privilege LIKE 'CREATE %' OR privilege LIKE 'ALTER %' OR privilege LIKE 'DROP %'"
+          + " OR privilege LIKE 'INSERT ANY %' OR privilege LIKE 'UPDATE ANY %'"
+          + " OR privilege LIKE 'DELETE ANY %' OR privilege LIKE 'GRANT ANY %'"
+          + " OR privilege = 'BECOME USER')"
+          + " AND privilege NOT IN ('CREATE SESSION', 'ALTER SESSION')";
+
+  /**
+   * 쓰기 권한으로 세는 객체 권한 (P1-12c): DML 과 ALTER, INDEX. SELECT, READ, REFERENCES, EXECUTE, DEBUG 는 세지
+   * 않는다.
+   */
+  static final String WRITE_OBJECT_PRIVILEGE =
+      "privilege IN ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'INDEX')";
+
+  /**
+   * 쓰기 권한 확인 쿼리 (P1-12c F16). 여섯 수를 더한 정수 하나: 세션의 시스템 권한({@code SESSION_PRIVS}: 직접, 켜진 역할, PUBLIC)
+   * 가운데 {@link #WRITE_SYSTEM_PRIVILEGE}, 이 사용자가 받은 역할의 시스템 권한({@code ROLE_SYS_PRIVS}) 가운데 {@link
+   * #WRITE_SYSTEM_PRIVILEGE} (cycle 2, A-R2), 이 사용자가 받은 객체 권한({@code USER_TAB_PRIVS}, grantee =
+   * USER) 가운데 {@link #WRITE_OBJECT_PRIVILEGE}, 이 사용자가 받은 열 권한({@code USER_COL_PRIVS})의 INSERT,
+   * UPDATE, 이 사용자가 받은 역할의 객체·열 권한({@code ROLE_TAB_PRIVS}), 가진 표({@code USER_TABLES}, 임시 표 빼고). 19c
+   * 부터 있는 뷰만 쓴다.
+   *
+   * <p>켜지 않은 역할 (cycle 2, A-R2, gvenzl/oracle-free:23-slim 관찰): {@code SESSION_PRIVS} 는 켜진 역할의 권한만
+   * 보여 주지만 기본 역할이 아닌 역할도 {@code SET ROLE} (익명 블록의 DBMS_SESSION.SET_ROLE 포함) 한 번이면 켤 수 있다. {@code
+   * ROLE_SYS_PRIVS} 와 {@code ROLE_TAB_PRIVS} 는 켜지 않은 역할({@code ALTER USER ... DEFAULT ROLE NONE},
+   * {@code SESSION_ROLES} 가 빈 세션)의 권한도 보여 주고, {@code ROLE_SYS_PRIVS} 는 역할이 받은 역할(한 단계 안긴 역할을 관찰했다)의
+   * 권한까지 보여 준다. 그래서 역할 이름으로 거르지 않고 그 뷰가 보여 주는 행을 모두 센다: 뷰가 따라가는 만큼(이 사용자가 받은 역할과 그 역할이 받은 역할) 간다.
+   * SELECT 전용 계정에게 이 뷰는 행이 없었다 (PUBLIC 에 준 역할이 없는 이미지).
+   *
+   * <p>PUBLIC 이 받은 객체 권한은 세지 않는다 (관찰, gvenzl/oracle-free:23-slim, P1-12c 통합 시험): PUBLIC 은 Oracle 이
+   * 관리하는 객체에 INSERT, UPDATE, DELETE 를 97 개 가진다 (SYS 60, SYSTEM 9, XDB 28. 임시 표나 뷰가 아닌 보통 표는 XDB 의
+   * 내부 표 14 개뿐이다). 세면 모든 계정이 경고를 받는다. 그래서 운영자가 PUBLIC 에 직접 준 쓰기 권한도 보지 못한다. 세션의 시스템 권한에는 PUBLIC 의
+   * 시스템 권한이 들어가지만 이 이미지에서는 쓰기 권한이 없었다 (SELECT 전용 계정의 값 0). Oracle 23 의 스키마 권한(GRANT ... ON SCHEMA)은
+   * 19c 에 없는 뷰라 세지 않는다.
+   */
+  static final String WRITE_PRIVILEGE_QUERY =
+      "SELECT (SELECT COUNT(*) FROM session_privs WHERE "
+          + WRITE_SYSTEM_PRIVILEGE
+          + ") + (SELECT COUNT(*) FROM role_sys_privs WHERE "
+          + WRITE_SYSTEM_PRIVILEGE
+          + ") + (SELECT COUNT(*) FROM user_tab_privs WHERE grantee = USER AND "
+          + WRITE_OBJECT_PRIVILEGE
+          + ") + (SELECT COUNT(*) FROM user_col_privs WHERE grantee = USER"
+          + " AND privilege IN ('INSERT', 'UPDATE'))"
+          + " + (SELECT COUNT(*) FROM role_tab_privs WHERE "
+          + WRITE_OBJECT_PRIVILEGE
+          + ") + (SELECT COUNT(*) FROM user_tables WHERE temporary = 'N')"
+          + " AS write_privileges FROM DUAL";
+
   private final Driver driver = new oracle.jdbc.OracleDriver();
 
   @Override
@@ -307,6 +362,12 @@ public final class OracleJdbcProvider implements JdbcProviderSpi {
   @Override
   public String validationQuery() {
     return "SELECT 1 FROM DUAL";
+  }
+
+  /** {@link #WRITE_PRIVILEGE_QUERY} (P1-12c F16). */
+  @Override
+  public String writePrivilegeQuery() {
+    return WRITE_PRIVILEGE_QUERY;
   }
 
   /**

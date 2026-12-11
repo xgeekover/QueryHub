@@ -12,6 +12,7 @@ import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.ConnectionTestWarning;
 import com.queryhub.domain.query.QueryFailedException;
 import com.queryhub.domain.query.QueryValue;
 import com.queryhub.domain.query.ReadOnlyQuery;
@@ -149,6 +150,90 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
     sql.add("CREATE USER " + LOCKED + " IDENTIFIED BY \"" + LOCKED_PASSWORD + "\" ACCOUNT LOCK");
     sql.add("GRANT CREATE SESSION TO " + LOCKED);
     return sql;
+  }
+
+  /** P1-12c cycle 2 (A-R2): 시스템 권한 CREATE ANY TABLE 만 가진 역할. */
+  static final String DDL_ROLE = "qh_ddl_role";
+
+  /** P1-12c cycle 2 (A-R2): 역할 {@value #DDL_ROLE} 하나만 받은 역할 (안긴 역할 시험). */
+  static final String OUTER_ROLE = "qh_outer_role";
+
+  /**
+   * P1-12c cycle 2 (A-R2): CREATE SESSION 과 역할 {@value #DDL_ROLE} 을 받았지만 기본 역할이 없는 계정 ({@code
+   * DEFAULT ROLE NONE}: 로그인한 세션에서 그 역할은 꺼져 있고 SET ROLE 로 켤 수 있다).
+   */
+  static final String DDL_HOLDER = "qh_ddl_holder";
+
+  /** P1-12c cycle 2 (A-R2): CREATE SESSION 과 역할 {@value #OUTER_ROLE} 을 받았지만 기본 역할이 없는 계정. */
+  static final String NESTED_DDL_HOLDER = "qh_nested_ddl_holder";
+
+  /**
+   * P1-12c AC16: {@value #SELECT_ONLY} 는 CREATE SESSION, 시험 표의 SELECT, 시스템 권한 SELECT ANY TABLE 을
+   * 받는다. {@value #ROLE_WRITER} 는 CREATE SESSION 과 역할 {@value #WRITER_ROLE} (시험 표의 INSERT, 기본 역할)을
+   * 받는다. cycle 2 (A-R2): {@value #DDL_HOLDER} 와 {@value #NESTED_DDL_HOLDER} 는 CREATE SESSION 과,
+   * CREATE ANY TABLE 을 바로 또는 한 단계 안긴 역할로 가진 역할을 받고 {@code DEFAULT ROLE NONE} 이다.
+   */
+  @Override
+  List<String> privilegeAccountsSetupSql(String password) {
+    return List.of(
+        "CREATE USER " + SELECT_ONLY + " IDENTIFIED BY \"" + password + "\" PROFILE " + PROFILE,
+        "GRANT CREATE SESSION TO " + SELECT_ONLY,
+        "GRANT SELECT ON " + TABLE + " TO " + SELECT_ONLY,
+        "GRANT SELECT ANY TABLE TO " + SELECT_ONLY,
+        "CREATE ROLE " + WRITER_ROLE,
+        "GRANT INSERT ON " + TABLE + " TO " + WRITER_ROLE,
+        "CREATE USER " + ROLE_WRITER + " IDENTIFIED BY \"" + password + "\" PROFILE " + PROFILE,
+        "GRANT CREATE SESSION TO " + ROLE_WRITER,
+        "GRANT " + WRITER_ROLE + " TO " + ROLE_WRITER,
+        "CREATE ROLE " + DDL_ROLE,
+        "GRANT CREATE ANY TABLE TO " + DDL_ROLE,
+        "CREATE ROLE " + OUTER_ROLE,
+        "GRANT " + DDL_ROLE + " TO " + OUTER_ROLE,
+        "CREATE USER " + DDL_HOLDER + " IDENTIFIED BY \"" + password + "\" PROFILE " + PROFILE,
+        "GRANT CREATE SESSION TO " + DDL_HOLDER,
+        "GRANT " + DDL_ROLE + " TO " + DDL_HOLDER,
+        "ALTER USER " + DDL_HOLDER + " DEFAULT ROLE NONE",
+        "CREATE USER "
+            + NESTED_DDL_HOLDER
+            + " IDENTIFIED BY \""
+            + password
+            + "\" PROFILE "
+            + PROFILE,
+        "GRANT CREATE SESSION TO " + NESTED_DDL_HOLDER,
+        "GRANT " + OUTER_ROLE + " TO " + NESTED_DDL_HOLDER,
+        "ALTER USER " + NESTED_DDL_HOLDER + " DEFAULT ROLE NONE");
+  }
+
+  @Override
+  List<ConnectionTestWarning> expectedRoleWriterWarnings() {
+    return List.of(ConnectionTestWarning.WRITE_PRIVILEGE);
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R2, 관찰해 고정): 쓰기 시스템 권한(CREATE ANY TABLE)을 받았지만 켜지 않은 역할로만 가진 계정도 성공 +
+   * WRITE_PRIVILEGE 다. 그 역할을 바로 받은 계정({@value #DDL_HOLDER})과 한 단계 안긴 역할로 받은 계정({@value
+   * #NESTED_DDL_HOLDER}) 모두. SESSION_PRIVS 에는 없지만 ROLE_SYS_PRIVS 가 켜지 않은 역할과 안긴 역할의 시스템 권한을 보여 준다.
+   * 센 값은 그 권한 하나의 1 이다 (관찰: cycle 1 에서는 0 이었다).
+   */
+  @Test
+  void anAccountWhoseDdlRoleIsGrantedButNotEnabledGetsTheWritePrivilegeWarning()
+      throws SQLException {
+    createPrivilegeAccountsOnce();
+    long direct = writePrivilegeCount(DDL_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD);
+    long nested = writePrivilegeCount(NESTED_DDL_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD);
+    System.out.printf(
+        "[P1-12c] ORACLE write-privilege count: %s=%d, %s=%d%n",
+        DDL_HOLDER, direct, NESTED_DDL_HOLDER, nested);
+
+    assertThat(direct).isEqualTo(1);
+    assertThat(nested).isEqualTo(1);
+    for (String account : List.of(DDL_HOLDER, NESTED_DDL_HOLDER)) {
+      ConnectionTestResult result = testAs(account, PRIVILEGE_ACCOUNT_PASSWORD);
+      assertThat(result.succeeded()).as("%s: %s", account, result).isTrue();
+      assertThat(result.warnings())
+          .as(account)
+          .containsExactly(ConnectionTestWarning.WRITE_PRIVILEGE);
+    }
   }
 
   /** TIMESTAMP WITH LOCAL TIME ZONE 의 값: 세션 시간대(ojdbc 는 JVM 기본 시간대로 연다)의 시각. */

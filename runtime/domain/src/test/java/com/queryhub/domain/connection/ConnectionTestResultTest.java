@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class ConnectionTestResultTest {
@@ -99,6 +102,111 @@ class ConnectionTestResultTest {
     assertThatThrownBy(
             () ->
                 ConnectionTestResult.failure(ConnectionFailureKind.TIMEOUT, Duration.ofMillis(-1)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /** P1-12c AC11: 경고 코드는 둘이고 고정 문구는 F15 의 글 그대로다. */
+  @Test
+  void theWarningsAreTwoCodesWithTheFixedF15Messages() {
+    assertThat(ConnectionTestWarning.values())
+        .containsExactly(
+            ConnectionTestWarning.WRITE_PRIVILEGE, ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+    assertThat(ConnectionTestWarning.WRITE_PRIVILEGE.message())
+        .isEqualTo("이 계정에는 쓰기 권한이 있습니다. 읽기 전용 계정을 쓰기를 권장합니다.");
+    assertThat(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED.message())
+        .isEqualTo("계정의 쓰기 권한을 확인하지 못했습니다. 읽기 전용 계정을 쓰기를 권장합니다.");
+  }
+
+  /** P1-12c AC11: 경고 없는 기존 팩토리와 생성자(인자 6 개)는 빈 목록이다. 목록은 null 이 아니고 바꿀 수 없다. */
+  @Test
+  void existingFactoriesAndTheSixArgumentConstructorHaveAnEmptyImmutableWarningList() {
+    List<ConnectionTestResult> results =
+        List.of(
+            ConnectionTestResult.success("PostgreSQL", "16.4", Duration.ZERO),
+            ConnectionTestResult.failure(ConnectionFailureKind.TIMEOUT, Duration.ZERO),
+            ConnectionTestResult.optionRejected("socketFactory", Duration.ZERO),
+            new ConnectionTestResult(
+                ConnectionTestOutcome.SUCCESS, null, "x", "y", Duration.ZERO, null));
+    for (ConnectionTestResult result : results) {
+      assertThat(result.warnings()).as("%s", result).isNotNull().isEmpty();
+      assertThatThrownBy(() -> result.warnings().add(ConnectionTestWarning.WRITE_PRIVILEGE))
+          .isInstanceOf(UnsupportedOperationException.class);
+    }
+    assertThat(ConnectionTestResult.success("PostgreSQL", "16.4", Duration.ZERO))
+        .isEqualTo(ConnectionTestResult.success("PostgreSQL", "16.4", Duration.ZERO, List.of()));
+  }
+
+  /**
+   * P1-12c AC11: 경고가 붙은 성공은 여전히 성공이고 메시지도 성공의 고정 문구다. 목록은 사본이라 넘긴 목록을 바꿔도 결과는 그대로이고, 결과의 목록은 바꿀 수
+   * 없다.
+   */
+  @Test
+  void aSuccessWithWarningsStaysASuccessAndKeepsAnImmutableCopy() {
+    List<ConnectionTestWarning> given =
+        new ArrayList<>(List.of(ConnectionTestWarning.WRITE_PRIVILEGE));
+    ConnectionTestResult result =
+        ConnectionTestResult.success("MariaDB", "12.3", Duration.ofMillis(7), given);
+    given.add(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+
+    assertThat(result.succeeded()).isTrue();
+    assertThat(result.failureKind()).isNull();
+    assertThat(result.message()).isEqualTo("연결에 성공했습니다.");
+    assertThat(result.warnings()).containsExactly(ConnectionTestWarning.WRITE_PRIVILEGE);
+    assertThatThrownBy(() -> result.warnings().clear())
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThat(
+            ConnectionTestResult.success(
+                    "x",
+                    "y",
+                    Duration.ZERO,
+                    List.of(
+                        ConnectionTestWarning.PRIVILEGE_CHECK_FAILED,
+                        ConnectionTestWarning.WRITE_PRIVILEGE))
+                .warnings())
+        .as("나온 순서 그대로")
+        .containsExactly(
+            ConnectionTestWarning.PRIVILEGE_CHECK_FAILED, ConnectionTestWarning.WRITE_PRIVILEGE);
+  }
+
+  /** P1-12c AC11: 실패에 경고를 붙이거나, null 목록, null 경고, 같은 경고 두 번은 거부한다. */
+  @Test
+  void warningsOnAFailureNullsAndDuplicatesAreRefused() {
+    for (ConnectionTestWarning warning : ConnectionTestWarning.values()) {
+      assertThatThrownBy(
+              () ->
+                  new ConnectionTestResult(
+                      ConnectionTestOutcome.FAILURE,
+                      ConnectionFailureKind.TIMEOUT,
+                      null,
+                      null,
+                      Duration.ZERO,
+                      null,
+                      List.of(warning)))
+          .as("%s", warning)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThatThrownBy(
+            () ->
+                new ConnectionTestResult(
+                    ConnectionTestOutcome.SUCCESS, null, "x", "y", Duration.ZERO, null, null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(
+            () ->
+                ConnectionTestResult.success(
+                    "x",
+                    "y",
+                    Duration.ZERO,
+                    Arrays.asList(ConnectionTestWarning.WRITE_PRIVILEGE, null)))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(
+            () ->
+                ConnectionTestResult.success(
+                    "x",
+                    "y",
+                    Duration.ZERO,
+                    List.of(
+                        ConnectionTestWarning.WRITE_PRIVILEGE,
+                        ConnectionTestWarning.WRITE_PRIVILEGE)))
         .isInstanceOf(IllegalArgumentException.class);
   }
 

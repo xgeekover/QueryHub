@@ -115,11 +115,12 @@ class PoolNetworkTimeoutTest {
 
     assertThat(driver.connections).hasSize(2);
     FakeConnection firstDriver = driver.connections.get(0);
-    assertThat(firstDriver.calls.subList(0, 2))
+    // 한 번 찍은 사본으로 본다 (Hikari 의 스레드가 같은 목록에 더할 수 있다).
+    assertThat(List.copyOf(firstDriver.calls).subList(0, 2))
         .as("우리 호출, 그다음 Hikari 의 첫 호출")
         .containsExactly(RAISED, "getNetworkTimeout=330000");
     for (FakeConnection connection : driver.connections) {
-      List<String> calls = connection.calls;
+      List<String> calls = List.copyOf(connection.calls);
       assertThat(calls.get(0)).isEqualTo(RAISED);
       assertThat(calls.subList(1, calls.size()))
           .as("Hikari 의 연결 준비: validationTimeout 으로 바꿨다가 되돌린다")

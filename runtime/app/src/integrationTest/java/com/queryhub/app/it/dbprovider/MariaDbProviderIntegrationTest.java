@@ -13,6 +13,7 @@ import com.queryhub.application.query.RunReadOnlyQueryUseCase;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.ConnectionTestWarning;
 import com.queryhub.domain.query.QueryFailedException;
 import com.queryhub.domain.query.QueryValue;
 import com.queryhub.domain.query.ReadOnlyQuery;
@@ -24,6 +25,7 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -157,6 +159,120 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     // AC14: 이 데이터베이스에 표를 만들 권한 (다른 데이터베이스의 권한은 그대로 없다).
     sql.add("GRANT CREATE ON " + DATABASE + ".* TO '" + READER + "'@'%'");
     return sql;
+  }
+
+  /** P1-12c cycle 2 (A-R1): 시험 표의 SELECT 와 전역 FILE (서버 파일 읽기·쓰기)만 가진 계정. */
+  static final String FILE_HOLDER = "qh_file_holder";
+
+  /**
+   * P1-12c cycle 2 (B-R1): 시험 표의 SELECT 와 역할 {@value #WRITER_ROLE} 을 받았지만 기본 역할로 켜지 않은 계정 (SET
+   * DEFAULT ROLE 없음: 로그인한 세션에서 그 역할은 꺼져 있고 SET ROLE 로 켤 수 있다).
+   */
+  static final String ROLE_HOLDER = "qh_role_holder";
+
+  /**
+   * P1-12c AC16: {@value #SELECT_ONLY} 는 전역 SELECT ({@code *.*}) 를 받는다. 이 계정은 mysql 데이터베이스를 읽을 수
+   * 있어서 information_schema 의 권한 표가 모든 계정의 행을 보여 준다: Provider 의 쿼리가 GRANTEE 로 거르지 않으면 root 의 권한을 세어
+   * 경고했을 것이다. {@value #ROLE_WRITER} 는 역할 {@value #WRITER_ROLE} (시험 표의 INSERT)을 기본 역할로 켠다. cycle 2:
+   * {@value #FILE_HOLDER} 는 시험 표의 SELECT 와 전역 FILE 을, {@value #ROLE_HOLDER} 는 시험 표의 SELECT 와 켜지 않은
+   * 역할 {@value #WRITER_ROLE} 을 받는다.
+   */
+  @Override
+  List<String> privilegeAccountsSetupSql(String password) {
+    return List.of(
+        "CREATE USER '" + SELECT_ONLY + "'@'%' IDENTIFIED BY '" + password + "'",
+        "GRANT SELECT ON *.* TO '" + SELECT_ONLY + "'@'%'",
+        "CREATE ROLE " + WRITER_ROLE,
+        "GRANT INSERT ON " + DATABASE + "." + TABLE + " TO " + WRITER_ROLE,
+        "CREATE USER '" + ROLE_WRITER + "'@'%' IDENTIFIED BY '" + password + "'",
+        "GRANT SELECT ON " + DATABASE + "." + TABLE + " TO '" + ROLE_WRITER + "'@'%'",
+        "GRANT " + WRITER_ROLE + " TO '" + ROLE_WRITER + "'@'%'",
+        "SET DEFAULT ROLE " + WRITER_ROLE + " FOR '" + ROLE_WRITER + "'@'%'",
+        "CREATE USER '" + FILE_HOLDER + "'@'%' IDENTIFIED BY '" + password + "'",
+        "GRANT SELECT ON " + DATABASE + "." + TABLE + " TO '" + FILE_HOLDER + "'@'%'",
+        "GRANT FILE ON *.* TO '" + FILE_HOLDER + "'@'%'",
+        "CREATE USER '" + ROLE_HOLDER + "'@'%' IDENTIFIED BY '" + password + "'",
+        "GRANT SELECT ON " + DATABASE + "." + TABLE + " TO '" + ROLE_HOLDER + "'@'%'",
+        "GRANT " + WRITER_ROLE + " TO '" + ROLE_HOLDER + "'@'%'");
+  }
+
+  /**
+   * P1-12c (관찰): 권한 표는 이 계정에게 역할의 행을 보여 주지 않아서 역할의 INSERT 를 셀 수 없다. 직접 받은 쓰기 권한이 없고 쓸 수 있는
+   * 역할(APPLICABLE_ROLES)이 있으므로 Provider 의 쿼리는 -1 이고 경고는 PRIVILEGE_CHECK_FAILED 다.
+   */
+  @Override
+  List<ConnectionTestWarning> expectedRoleWriterWarnings() {
+    return List.of(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R1, Queen 의 C1 범위): SELECT 에 더해 전역 FILE 만 가진 계정의 접속 테스트는 성공 + WRITE_PRIVILEGE
+   * 다. 센 값은 USER_PRIVILEGES 의 FILE 행 하나의 1 이다 (관찰: 이 변경 전에는 0 이었다).
+   */
+  @Test
+  void anAccountWithFileGetsTheWritePrivilegeWarning() throws SQLException {
+    createPrivilegeAccountsOnce();
+    long count = writePrivilegeCount(FILE_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD);
+    System.out.printf("[P1-12c] MARIADB write-privilege count: %s=%d%n", FILE_HOLDER, count);
+
+    ConnectionTestResult result = testAs(FILE_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD);
+
+    assertThat(count).isEqualTo(1);
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.warnings()).containsExactly(ConnectionTestWarning.WRITE_PRIVILEGE);
+  }
+
+  /**
+   * P1-12c cycle 2 (B-R1, 관찰해 고정): 쓰기 권한을 받았지만 켜지 않은 역할로만 가진 계정({@value #ROLE_HOLDER})도
+   * PRIVILEGE_CHECK_FAILED 다. APPLICABLE_ROLES 는 그 역할을 보여 주고(IS_DEFAULT 가 NO) 권한 표는 역할의 행을 보여 주지
+   * 않으므로 Provider 의 쿼리는 -1 이다. ENABLED_ROLES 로 보던 cycle 1 에서는 0 이라 경고가 없었다.
+   */
+  @Test
+  void anAccountWhoseWriteRoleIsGrantedButNotEnabledGetsPrivilegeCheckFailed() throws SQLException {
+    createPrivilegeAccountsOnce();
+    long count = writePrivilegeCount(ROLE_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD);
+    System.out.printf("[P1-12c] MARIADB write-privilege count: %s=%d%n", ROLE_HOLDER, count);
+
+    ConnectionTestResult result = testAs(ROLE_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD);
+
+    assertThat(count).isEqualTo(-1);
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.warnings()).containsExactly(ConnectionTestWarning.PRIVILEGE_CHECK_FAILED);
+  }
+
+  /**
+   * P1-12c cycle 2 (A-R1, 조회 경로 자체의 남는 위험, 관찰해 고정): FILE 을 가진 계정이 실제 RunReadOnlyQueryUseCase 로 보낸
+   * {@code SELECT ... INTO OUTFILE} 은 읽기 전용 트랜잭션 안에서도 서버에 파일을 쓴 다음 NOT_A_QUERY 로 끝난다 (결과 집합이 아닌 갱신
+   * 수가 온다). 이 이미지(mariadb:12.3)는 secure_file_priv 가 비어 있어 막지 않는다. 파일은 데이터베이스 컨테이너의 /tmp 에만 쓴다. 관리자가
+   * LOAD_FILE 로 파일(내용 "1\n", 2 바이트)이 생겼음을 본다.
+   */
+  @Test
+  void selectIntoOutfileRunsInsideTheReadOnlyQueryPathThenEndsAsNotAQuery(@TempDir Path storeDir)
+      throws SQLException {
+    createPrivilegeAccountsOnce();
+    String file = "/tmp/qh_outfile_" + System.nanoTime() + ".txt";
+
+    QueryFailedException outfile;
+    try (QueryRuntime runtime =
+        new QueryRuntime(storeDir, FILE_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD)) {
+      outfile = runtime.failure(ReadOnlyQuery.of("SELECT 1 INTO OUTFILE '" + file + "'"));
+    }
+    Long bytes;
+    try (Connection admin = adminConnection();
+        PreparedStatement statement = admin.prepareStatement("SELECT LENGTH(LOAD_FILE(?))")) {
+      statement.setString(1, file);
+      try (ResultSet rows = statement.executeQuery()) {
+        assertThat(rows.next()).isTrue();
+        long length = rows.getLong(1);
+        bytes = rows.wasNull() ? null : length;
+      }
+    }
+    System.out.printf(
+        "[P1-12c] MARIADB query path: SELECT INTO OUTFILE=%s (file %s bytes)%n",
+        describe(outfile), bytes);
+
+    assertThat(describe(outfile)).isEqualTo("NOT_A_QUERY null/0");
+    assertThat(bytes).as("서버 파일이 쓰였다").isEqualTo(2L);
   }
 
   /**

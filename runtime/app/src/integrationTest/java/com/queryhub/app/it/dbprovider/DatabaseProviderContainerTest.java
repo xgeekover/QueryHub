@@ -21,6 +21,7 @@ import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
+import com.queryhub.domain.connection.ConnectionTestWarning;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.StoredConnection;
 import com.queryhub.domain.connection.TlsModeOrder;
@@ -623,6 +624,13 @@ abstract class DatabaseProviderContainerTest {
       JsonNode result = IntegrationHttp.json(tested).path("data");
       assertThat(result.path("succeeded").booleanValue()).as("body=%s", tested.body()).isTrue();
       assertThat(result.path("productName").stringValue()).contains(productNameFragment());
+      // P1-12c F19, AC16: 읽기 사용자는 쓰기 권한이 있으므로 data.warnings 는 WRITE_PRIVILEGE 항목 하나다.
+      JsonNode warnings = result.path("warnings");
+      assertThat(warnings.isArray()).as("body=%s", tested.body()).isTrue();
+      assertThat(warnings).hasSize(1);
+      assertThat(warnings.get(0).path("code").stringValue()).isEqualTo("WRITE_PRIVILEGE");
+      assertThat(warnings.get(0).path("message").stringValue())
+          .isEqualTo(ConnectionTestWarning.WRITE_PRIVILEGE.message());
 
       HttpResponse<String> explicit =
           IntegrationHttp.adminPut(port, path, versioned(name, Map.of(option, standard), 1));
@@ -754,13 +762,18 @@ abstract class DatabaseProviderContainerTest {
   }
 
   ConnectionInput catalogInput(Map<String, String> options) {
+    return catalogInput(READER, options);
+  }
+
+  /** P1-12c cycle 2: 그 계정의 저장소 입력 (권한 시험 계정의 조회 경로, {@link QueryRuntime}). */
+  ConnectionInput catalogInput(String username, Map<String, String> options) {
     return new ConnectionInput(
         "e2e-" + spi().type(),
         spi().type(),
         LoopbackPorts.LOOPBACK,
         mappedPort(),
         databaseName(),
-        READER,
+        username,
         CONNECT_TIMEOUT,
         1,
         options,
@@ -813,6 +826,143 @@ abstract class DatabaseProviderContainerTest {
       current = sessions();
     }
     return current;
+  }
+
+  // ---- P1-12c 쓰기 권한 경고 (AC16, F15-F20) ----
+
+  /** P1-12c AC16: SELECT 만 가진 계정 ({@link #privilegeAccountsSetupSql}). */
+  static final String SELECT_ONLY = "qh_select_only";
+
+  /** P1-12c: 쓰기 권한(시험 표의 INSERT)을 역할 {@value #WRITER_ROLE} 로만 받은 계정. */
+  static final String ROLE_WRITER = "qh_role_writer";
+
+  /** P1-12c: {@value #ROLE_WRITER} 에게 준 역할. 시험 표 {@value #TABLE} 의 INSERT 만 가진다. */
+  static final String WRITER_ROLE = "qh_writer_role";
+
+  /** {@value #SELECT_ONLY} 와 {@value #ROLE_WRITER} 의 비밀번호 (실행마다 새 버리는 값). */
+  static final String PRIVILEGE_ACCOUNT_PASSWORD = throwawayPassword();
+
+  /**
+   * P1-12c AC16: 관리자로 한 번 실행해 {@value #SELECT_ONLY} (로그인과 읽기 권한만, DB 마다 넓은 읽기 권한 하나를 더해 그것이 경고를 만들지
+   * 않음을 본다)와 {@value #ROLE_WRITER} (로그인, 시험 표의 SELECT, 역할 {@value #WRITER_ROLE} 을 기본으로 켠다)를 만드는
+   * SQL.
+   */
+  abstract List<String> privilegeAccountsSetupSql(String password);
+
+  /** P1-12c: 역할로만 쓰기 권한을 받은 계정의 경고 (DB 마다 관찰해 고정한 값). */
+  abstract List<ConnectionTestWarning> expectedRoleWriterWarnings();
+
+  private static final Set<Class<?>> PRIVILEGE_ACCOUNTS_CREATED = ConcurrentHashMap.newKeySet();
+
+  void createPrivilegeAccountsOnce() throws SQLException {
+    if (PRIVILEGE_ACCOUNTS_CREATED.contains(getClass())) {
+      return;
+    }
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement()) {
+      for (String sql : privilegeAccountsSetupSql(PRIVILEGE_ACCOUNT_PASSWORD)) {
+        statement.execute(sql);
+      }
+    }
+    PRIVILEGE_ACCOUNTS_CREATED.add(getClass());
+  }
+
+  ConnectionSettings accountSettings(String username) {
+    return new ConnectionSettings(
+        spi().type(),
+        LoopbackPorts.LOOPBACK,
+        mappedPort(),
+        databaseName(),
+        username,
+        CONNECT_TIMEOUT,
+        1,
+        Map.of());
+  }
+
+  /**
+   * 그 계정으로 Provider 의 쓰기 권한 확인 쿼리를 직접 돌린 값 (관찰을 출력하려고). 연결은 Provider 의 드라이버, URL, 고정 속성으로 연다 (접속
+   * 테스트와 같다).
+   */
+  long writePrivilegeCount(String username, String password) throws SQLException {
+    ConnectionSettings settings = accountSettings(username);
+    Properties properties = new Properties();
+    properties.putAll(spi().fixedProperties(settings));
+    properties.setProperty("user", username);
+    properties.setProperty("password", password);
+    try (Connection connection = spi().driver().connect(spi().jdbcUrl(settings), properties);
+        Statement statement = connection.createStatement();
+        ResultSet rows = statement.executeQuery(spi().writePrivilegeQuery())) {
+      assertThat(rows.next()).as("쓰기 권한 확인 쿼리의 행").isTrue();
+      long count = rows.getLong(1);
+      assertThat(rows.wasNull()).as("쓰기 권한 확인 쿼리의 값이 NULL").isFalse();
+      assertThat(rows.next()).as("행은 하나").isFalse();
+      return count;
+    }
+  }
+
+  ConnectionTestResult testAs(String username, String password) {
+    return provider().testConnection(accountSettings(username), password(password));
+  }
+
+  /**
+   * P1-12c AC16: 시험 표에 INSERT, UPDATE, DELETE 와 표를 만들 권한이 있는 읽기 사용자({@value #READER})의 접속 테스트는 성공 +
+   * WRITE_PRIVILEGE 다. 세 계정의 센 값을 출력한다 (관찰, ADR-033 의 표).
+   */
+  @Test
+  void theWriteCapableReaderGetsTheWritePrivilegeWarning() throws SQLException {
+    createPrivilegeAccountsOnce();
+    long reader = writePrivilegeCount(READER, readerPassword());
+    long selectOnly = writePrivilegeCount(SELECT_ONLY, PRIVILEGE_ACCOUNT_PASSWORD);
+    long roleWriter = writePrivilegeCount(ROLE_WRITER, PRIVILEGE_ACCOUNT_PASSWORD);
+    System.out.printf(
+        "[P1-12c] %s write-privilege count: %s=%d, %s=%d, %s=%d%n",
+        spi().type(), READER, reader, SELECT_ONLY, selectOnly, ROLE_WRITER, roleWriter);
+
+    ConnectionTestResult result;
+    String logs;
+    try (SecretCapture capture = new SecretCapture()) {
+      result = testAs(READER, readerPassword());
+      logs = capture.text();
+    }
+
+    assertThat(reader).isPositive();
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.productName()).containsIgnoringCase(productNameFragment());
+    assertThat(result.warnings()).containsExactly(ConnectionTestWarning.WRITE_PRIVILEGE);
+    assertThat(logs)
+        .contains("outcome=SUCCESS, kind=null, warnings=[WRITE_PRIVILEGE]")
+        .doesNotContain(readerPassword());
+  }
+
+  /** P1-12c AC16: SELECT 만 가진 계정({@value #SELECT_ONLY}, 관리자가 만든다)의 접속 테스트는 경고 없는 성공이다. */
+  @Test
+  void aSelectOnlyAccountGetsASuccessWithoutWarnings() throws SQLException {
+    createPrivilegeAccountsOnce();
+
+    ConnectionTestResult result = testAs(SELECT_ONLY, PRIVILEGE_ACCOUNT_PASSWORD);
+
+    assertThat(writePrivilegeCount(SELECT_ONLY, PRIVILEGE_ACCOUNT_PASSWORD)).isZero();
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.warnings()).isEmpty();
+  }
+
+  /** P1-12c: 쓰기 권한을 역할로만 받은 계정({@value #ROLE_WRITER})의 결과는 DB 마다 관찰한 값이다. */
+  @Test
+  void anAccountWithWritePrivilegeOnlyThroughARoleHasThePinnedOutcome() {
+    createPrivilegeAccountsOnceUnchecked();
+
+    ConnectionTestResult result = testAs(ROLE_WRITER, PRIVILEGE_ACCOUNT_PASSWORD);
+
+    assertThat(result.succeeded()).as("%s", result).isTrue();
+    assertThat(result.warnings()).isEqualTo(expectedRoleWriterWarnings());
+  }
+
+  private void createPrivilegeAccountsOnceUnchecked() {
+    try {
+      createPrivilegeAccountsOnce();
+    } catch (SQLException failure) {
+      throw new IllegalStateException("권한 시험 계정을 만들지 못했다", failure);
+    }
   }
 
   // ---- P1-12b 조회 경로 (AC9-AC15): 실제 런타임의 RunReadOnlyQueryUseCase ----
@@ -1009,6 +1159,18 @@ abstract class DatabaseProviderContainerTest {
           context
               .getBean(ConnectionCatalog.class)
               .create(catalogInput(Map.of()), password(readerPassword()))
+              .id();
+    }
+
+    /** P1-12c cycle 2: 읽기 사용자 대신 그 계정(관리자가 만든 권한 시험 계정)의 접속 정보로 연다. */
+    QueryRuntime(Path storeDir, String username, String accountPassword) {
+      dataDir = storeDir.resolve("data");
+      context = IntegrationRuntime.start(dataDir);
+      queries = context.getBean(RunReadOnlyQueryUseCase.class);
+      id =
+          context
+              .getBean(ConnectionCatalog.class)
+              .create(catalogInput(username, Map.of()), password(accountPassword))
               .id();
     }
 

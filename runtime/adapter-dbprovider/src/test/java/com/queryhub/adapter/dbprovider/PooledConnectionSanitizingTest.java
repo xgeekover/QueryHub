@@ -171,7 +171,8 @@ class PooledConnectionSanitizingTest {
     }
 
     assertThat(driver.connections).hasSize(1);
-    List<String> calls = driver.connections.get(0).calls;
+    // 한 번 찍은 사본으로 본다 (Hikari 의 스레드가 같은 목록에 더할 수 있다).
+    List<String> calls = List.copyOf(driver.connections.get(0).calls);
     assertThat(calls.get(0)).isEqualTo("setNetworkTimeout=330000");
     assertThat(calls.subList(1, calls.size()))
         .as("Hikari 가 부른 %s", method)
