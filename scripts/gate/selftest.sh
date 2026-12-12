@@ -26,8 +26,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 CHECK="$SCRIPT_DIR/junit-check.sh"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/queryhub-junit-selftest.XXXXXX")"
-# 읽기 권한을 뺀 픽스처가 있으므로 지우기 전에 권한을 되돌린다.
-trap 'chmod -R u+rwX "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+# 읽기 권한을 뺀 픽스처(chmod 000)가 있으므로 지우기 전에 권한을 되돌린다. chmod 는 그 픽스처를 지울 수 있게 돕기만 하므로
+#   실패해도 trap 을 멈추지 않는다(P1-12e3): chmod 의 오류와 경고 한 줄을 표준 오류에 남기고 rm -rf 는 늘 돈다. rm 이 실패하면
+#   set -e 때문에 selftest 는 그대로 0 이 아닌 값으로 끝난다. CI 실행 48908786281 의 Windows(이미지 windows-2025-vs2026
+#   20261207.335.1, Git 2.56.1.windows.2)에서 이 trap 이 「selftest: PASS」 뒤에 실패했고 rm: 줄이 없어 chmod 가 실패했다고
+#   추론한다(확인하지 않은 추론이다. 후보는 i6 의 네이티브 깨진 심볼릭 링크, chmod 000 픽스처, adr-link). 다음 CI 의 경고 줄이 보여 준다.
+trap 'chmod -R u+rwX "$WORK" || echo "selftest: 경고: 정리 전 권한 되돌리기(chmod -R u+rwX)가 실패했다. 정리(rm -rf)는 계속한다" >&2; rm -rf "$WORK"' EXIT
 
 # write_xml DIR NAME TESTS SKIPPED FAILURES ERRORS
 write_xml() {
