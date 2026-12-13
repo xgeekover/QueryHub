@@ -59,14 +59,22 @@ class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
 
   private static final String READER_PASSWORD = throwawayPassword();
 
+  /** P1-12f: 샌드박스 이름, 라벨, 한도, 포트 바인딩, 바인딩 충돌 때 다시 띄우기 ({@link SandboxContainers}). */
+  private static final SandboxContainers.Sandbox SANDBOX =
+      SandboxContainers.sandbox("postgresql", PORT);
+
   @Container
   static final PostgreSQLContainer POSTGRES =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine"))
-          .withImagePullPolicy(ImagePolicies.pullOnlyOnCi())
+      new PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine")) {
+        @Override
+        protected void doStart() {
+          SANDBOX.start(super::doStart);
+        }
+      }.withImagePullPolicy(ImagePolicies.pullOnlyOnCi())
           .withDatabaseName(DATABASE)
           .withUsername("qh_admin")
           .withPassword(ADMIN_PASSWORD)
-          .withCreateContainerCmdModifier(LoopbackPorts.only(PORT))
+          .withCreateContainerCmdModifier(SANDBOX.modifier())
           .withStartupTimeout(Duration.ofMinutes(3));
 
   @TempDir Path tmp;
@@ -93,7 +101,14 @@ class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
     properties.setProperty("password", ADMIN_PASSWORD);
     return POSTGRES
         .getJdbcDriverInstance()
-        .connect("jdbc:postgresql://127.0.0.1:" + mappedPort() + "/" + DATABASE, properties);
+        .connect(
+            "jdbc:postgresql://"
+                + SandboxContainers.connectHost()
+                + ":"
+                + mappedPort()
+                + "/"
+                + DATABASE,
+            properties);
   }
 
   @Override
@@ -783,7 +798,9 @@ class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
     Path services =
         Files.writeString(
             tmp.resolve("pg_service.conf"),
-            "[qh_it_service]\nhost=127.0.0.1\nport="
+            "[qh_it_service]\nhost="
+                + SandboxContainers.connectHost()
+                + "\nport="
                 + mappedPort()
                 + "\ndbname="
                 + DATABASE
@@ -805,7 +822,7 @@ class PostgreSqlProviderIntegrationTest extends DatabaseProviderContainerTest {
       ConnectionSettings service =
           new ConnectionSettings(
               spi().type(),
-              LoopbackPorts.LOOPBACK,
+              SandboxContainers.connectHost(),
               mappedPort(),
               DATABASE,
               READER,

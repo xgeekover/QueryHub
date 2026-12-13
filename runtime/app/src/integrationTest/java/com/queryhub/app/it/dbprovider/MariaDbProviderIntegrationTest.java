@@ -71,16 +71,37 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
    */
   private static final String SESSION_SIGNAL_PROCEDURE = "qh_session_then_signal";
 
+  /** P1-12f: 샌드박스 이름, 라벨, 한도, 포트 바인딩, 바인딩 충돌 때 다시 띄우기 ({@link SandboxContainers}). */
+  private static final SandboxContainers.Sandbox SANDBOX =
+      SandboxContainers.sandbox("mariadb", PORT);
+
   @Container
   static final MariaDBContainer MARIADB =
-      new MariaDBContainer(DockerImageName.parse("mariadb:12.3"))
+      new MariaDBContainer(DockerImageName.parse("mariadb:12.3")) {
+        /**
+         * P1-12f (Queen 의 결정, 리뷰 B-R2/A-R9): Testcontainers 자신의 기동 시도를 1 번으로 둔다. MariaDBContainer 의
+         * configure() 가 매 기동 startupAttempts 를 3 으로 덮어쓰므로 (Testcontainers 2.0.5, javap)
+         * withStartupAttempts(1) 만으로는 소용이 없어 그 뒤에 1 로 되돌린다. 그러면 세 DB 모두 바인딩 충돌만 다시 띄우는
+         * SandboxContainers 의 재시도가 유일한 재시도다.
+         */
+        @Override
+        protected void configure() {
+          super.configure();
+          setStartupAttempts(1);
+        }
+
+        @Override
+        protected void doStart() {
+          SANDBOX.start(super::doStart);
+        }
+      }.withStartupAttempts(1)
           .withImagePullPolicy(ImagePolicies.pullOnlyOnCi())
           .withDatabaseName(DATABASE)
           .withUsername("qh_owner")
           .withPassword(ADMIN_PASSWORD)
           // LOCAL INFILE 거부 시험이 클라이언트 쪽 거부를 보도록 서버는 허용해 둔다.
           .withCommand("--local-infile=1")
-          .withCreateContainerCmdModifier(LoopbackPorts.only(PORT))
+          .withCreateContainerCmdModifier(SANDBOX.modifier())
           .withStartupTimeout(Duration.ofMinutes(3));
 
   @TempDir Path tmp;
@@ -107,7 +128,14 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     properties.setProperty("password", ADMIN_PASSWORD);
     return MARIADB
         .getJdbcDriverInstance()
-        .connect("jdbc:mariadb://127.0.0.1:" + mappedPort() + "/" + DATABASE, properties);
+        .connect(
+            "jdbc:mariadb://"
+                + SandboxContainers.connectHost()
+                + ":"
+                + mappedPort()
+                + "/"
+                + DATABASE,
+            properties);
   }
 
   @Override
@@ -855,7 +883,7 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     ConnectionSettings root =
         new ConnectionSettings(
             spi().type(),
-            LoopbackPorts.LOOPBACK,
+            SandboxContainers.connectHost(),
             mappedPort(),
             "qh_no_such_db",
             "root",

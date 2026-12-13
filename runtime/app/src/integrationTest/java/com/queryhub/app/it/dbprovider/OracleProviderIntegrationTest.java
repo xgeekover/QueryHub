@@ -80,13 +80,23 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
   /** 함정 ojdbc.properties 가 읽히면 세션의 program 이 이 값이 된다. */
   private static final String TRAP_PROGRAM = "qh-trap-ojdbc";
 
+  /** P1-12f: 샌드박스 이름, 라벨, 한도, 포트 바인딩, 바인딩 충돌 때 다시 띄우기 ({@link SandboxContainers}). */
+  private static final SandboxContainers.Sandbox SANDBOX =
+      SandboxContainers.sandbox("oracle", PORT);
+
   @Container
   static final OracleContainer ORACLE =
-      new OracleContainer(DockerImageName.parse("gvenzl/oracle-free:23-slim"))
-          .withPassword(ADMIN_PASSWORD)
+      new OracleContainer(DockerImageName.parse("gvenzl/oracle-free:23-slim")) {
+        @Override
+        protected void doStart() {
+          SANDBOX.start(super::doStart);
+        }
+      }.withPassword(ADMIN_PASSWORD)
           .withImagePullPolicy(ImagePolicies.pullOnlyOnCi())
-          .withCreateContainerCmdModifier(LoopbackPorts.only(PORT))
-          .withStartupTimeout(Duration.ofMinutes(5));
+          .withCreateContainerCmdModifier(SANDBOX.modifier())
+          // P1-12f (Queen 의 결정): 원격 데몬에서 2 GiB/CPU 2 개 한도로 기동이 3분 48초 걸렸다(5 분 제한에 72 초 여유).
+          // 바쁜 서버에서도 넘지 않도록 8 분으로 늘린다. integrationTest 태스크 제한(13 분, build.gradle)도 함께 늘렸다.
+          .withStartupTimeout(Duration.ofMinutes(8));
 
   @TempDir Path tmp;
 
@@ -125,7 +135,14 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
     properties.setProperty("oracle.jdbc.config.file", "");
     return ORACLE
         .getJdbcDriverInstance()
-        .connect("jdbc:oracle:thin:@//127.0.0.1:" + mappedPort() + "/" + SERVICE, properties);
+        .connect(
+            "jdbc:oracle:thin:@//"
+                + SandboxContainers.connectHost()
+                + ":"
+                + mappedPort()
+                + "/"
+                + SERVICE,
+            properties);
   }
 
   @Override
@@ -665,7 +682,8 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
             + "\n");
     Files.writeString(
         trap.resolve("tnsnames.ora"),
-        tnsEntry(SERVICE, closedPort) + tnsEntry("QH_TRAP_ALIAS", mappedPort()));
+        tnsEntry(SERVICE, LoopbackPorts.LOOPBACK, closedPort)
+            + tnsEntry("QH_TRAP_ALIAS", SandboxContainers.connectHost(), mappedPort()));
     Files.writeString(
         trap.resolve("sqlnet.ora"),
         "SQLNET.ENCRYPTION_CLIENT = REQUIRED\n"
@@ -806,7 +824,7 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
       ConnectionSettings settings =
           new ConnectionSettings(
               spi().type(),
-              LoopbackPorts.LOOPBACK,
+              SandboxContainers.connectHost(),
               mappedPort(),
               c.service(),
               c.user(),
@@ -1065,9 +1083,12 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
     return properties;
   }
 
-  private static String tnsEntry(String alias, int port) {
+  /** tnsnames.ora 의 항목. FREEPDB1 은 닫힌 로컬 포트(127.0.0.1)로, 함정 별칭은 컨테이너(connectHost)로 돌린다. */
+  private static String tnsEntry(String alias, String host, int port) {
     return alias
-        + " = (DESCRIPTION = (ADDRESS = (PROTOCOL = TCP)(HOST = 127.0.0.1)(PORT = "
+        + " = (DESCRIPTION = (ADDRESS = (PROTOCOL = TCP)(HOST = "
+        + host
+        + ")(PORT = "
         + port
         + "))(CONNECT_DATA = (SERVICE_NAME = "
         + SERVICE

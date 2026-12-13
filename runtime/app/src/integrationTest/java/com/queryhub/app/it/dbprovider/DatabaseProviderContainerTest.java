@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
 import ch.qos.logback.classic.Level;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcDatabaseProvider;
 import com.queryhub.adapter.dbprovider.JdbcProviderSpi;
+import com.queryhub.app.it.support.DockerSandbox;
 import com.queryhub.app.it.support.IntegrationHttp;
 import com.queryhub.app.it.support.IntegrationRuntime;
 import com.queryhub.application.connection.ConnectionCatalog;
@@ -97,7 +99,10 @@ abstract class DatabaseProviderContainerTest {
     return "it-" + UUID.randomUUID();
   }
 
-  /** 클래스의 컨테이너 (127.0.0.1 에만 포트를 연다). */
+  /**
+   * 클래스의 컨테이너. 포트는 {@link SandboxContainers} 가 묶는다: 로컬 Docker 데몬은 127.0.0.1, 원격 데몬은 그 LAN 주소의
+   * 18000-18999 (P1-12f).
+   */
   abstract JdbcDatabaseContainer<?> container();
 
   abstract int containerPort();
@@ -165,7 +170,7 @@ abstract class DatabaseProviderContainerTest {
   ConnectionSettings readerSettings(String database, Duration timeout, int maxPoolSize) {
     return new ConnectionSettings(
         spi().type(),
-        LoopbackPorts.LOOPBACK,
+        SandboxContainers.connectHost(),
         mappedPort(),
         database,
         READER,
@@ -187,23 +192,55 @@ abstract class DatabaseProviderContainerTest {
     return new JdbcDatabaseProvider(spi());
   }
 
+  /**
+   * P1-07 AC19, P1-12f F7: 클래스 컨테이너의 포트는 이 JVM 의 묶는 주소({@link SandboxContainers#decision()})에만 열린다.
+   * 로컬 Docker 데몬은 127.0.0.1 (Docker 가 고른 포트), 원격 데몬은 그 LAN 주소의 18000-18999 포트다 (0.0.0.0, ::,
+   * 127.0.0.1 이 아니다). 두 방식 모두 샌드박스 이름, 라벨 {@code sandbox=claude}, 2 GiB/CPU 2 개 한도가 있다.
+   */
   @Test
-  void containerPortsArePublishedOnLoopbackOnly() {
-    assertThat(LoopbackPorts.publishedHostIps(container()))
-        .as("docker inspect NetworkSettings.Ports 의 HostIp")
+  void containerPortsArePublishedOnTheBindAddressOnly() {
+    DockerSandbox.Decision decision = SandboxContainers.decision();
+    InspectContainerResponse info = container().getContainerInfo();
+
+    assertThat(SandboxContainers.publishedHostIps(info))
+        .as("docker inspect NetworkSettings.Ports 의 HostIp (%s)", decision.mode())
         .isNotEmpty()
-        .containsOnly(LoopbackPorts.LOOPBACK);
-    assertThat(container().getContainerInfo().getHostConfig().getPublishAllPorts()).isFalse();
+        .containsOnly(decision.bindIp())
+        .doesNotContain("0.0.0.0", "::");
+    assertThat(info.getHostConfig().getPublishAllPorts()).isFalse();
+    if (decision.mode() == DockerSandbox.Mode.REMOTE) {
+      assertThat(decision.bindIp()).isNotEqualTo(LoopbackPorts.LOOPBACK);
+      assertThat(SandboxContainers.publishedHostPorts(info))
+          .as("REMOTE 의 HostPort")
+          .isNotEmpty()
+          .allSatisfy(
+              port ->
+                  assertThat(Integer.parseInt(port))
+                      .isBetween(DockerSandbox.PORT_MIN, DockerSandbox.PORT_MAX));
+    }
+    assertThat(info.getName())
+        .matches("^/sbx-queryhub-it-(mariadb|postgresql|oracle)-[0-9a-f]{8}$");
+    assertThat(info.getConfig().getLabels())
+        .containsEntry(DockerSandbox.SANDBOX_LABEL, DockerSandbox.SANDBOX_VALUE)
+        .containsEntry(DockerSandbox.PROJECT_LABEL, DockerSandbox.PROJECT_VALUE)
+        .containsKey(DockerSandbox.OWNER_LABEL)
+        .containsEntry(
+            DockerClientFactory.TESTCONTAINERS_SESSION_ID_LABEL, DockerClientFactory.SESSION_ID);
+    assertThat(info.getHostConfig().getMemory()).isEqualTo(DockerSandbox.MEMORY_BYTES);
+    assertThat(info.getHostConfig().getNanoCPUs()).isEqualTo(DockerSandbox.NANO_CPUS);
   }
 
   /**
-   * P1-08a A-AC5, A-AC6: 이 시험 세션의 모든 컨테이너({@link LoopbackPorts#sessionContainerHostIps()})가
-   * 127.0.0.1 에만 포트를 열고, Ryuk 컨테이너는 없다. Ryuk 는 포트를 0.0.0.0 과 :: 에 열기 때문에 integrationTest 태스크가
-   * TESTCONTAINERS_RYUK_DISABLED=true 로 끈다 (runtime/app/build.gradle).
+   * P1-08a A-AC5, A-AC6, P1-12f F7: 이 시험 세션의 모든 컨테이너({@link
+   * SandboxContainers#sessionContainers()})가 묶는 주소(로컬 데몬 127.0.0.1, 원격 데몬 그 LAN 주소)에만 포트를 열고, 모두
+   * 샌드박스 이름과 라벨이 있으며 (Testcontainers 의 도우미 컨테이너가 생겨도 잡는다), Ryuk 컨테이너는 없다. Ryuk 는 포트를 0.0.0.0 과 :: 에
+   * 열기 때문에 integrationTest 태스크가 TESTCONTAINERS_RYUK_DISABLED=true 로 끈다 (runtime/app/build.gradle).
    */
   @Test
-  void everyContainerOfTheSessionPublishesOnLoopbackOnlyAndRyukIsOff() {
-    Map<String, List<String>> published = LoopbackPorts.sessionContainerHostIps();
+  void everyContainerOfTheSessionIsASandboxOnTheBindAddressAndRyukIsOff() {
+    DockerSandbox.Decision decision = SandboxContainers.decision();
+    List<InspectContainerResponse> session = SandboxContainers.sessionContainers();
+    Map<String, List<String>> published = SandboxContainers.hostIpsByName(session);
     System.out.printf(
         "[P1-08a] %s session %s containers (name=HostIps): %s%n",
         spi().type(), DockerClientFactory.SESSION_ID, published);
@@ -213,9 +250,17 @@ abstract class DatabaseProviderContainerTest {
         .as("Ryuk 컨테이너 (integrationTest 태스크의 TESTCONTAINERS_RYUK_DISABLED=true 가 끈다)")
         .noneMatch(name -> name.contains("testcontainers-ryuk-"));
     assertThat(published.values().stream().flatMap(List::stream).toList())
-        .as("이 세션의 모든 컨테이너가 연 HostIp")
+        .as("이 세션의 모든 컨테이너가 연 HostIp (%s)", decision.mode())
         .isNotEmpty()
-        .containsOnly(LoopbackPorts.LOOPBACK);
+        .containsOnly(decision.bindIp());
+    assertThat(session)
+        .as("이 세션의 모든 컨테이너가 샌드박스다")
+        .allSatisfy(
+            info -> {
+              assertThat(info.getName()).startsWith("/" + DockerSandbox.NAME_PREFIX);
+              assertThat(info.getConfig().getLabels())
+                  .containsEntry(DockerSandbox.SANDBOX_LABEL, DockerSandbox.SANDBOX_VALUE);
+            });
   }
 
   @Test
@@ -714,7 +759,7 @@ abstract class DatabaseProviderContainerTest {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("name", name);
     body.put("type", spi().type().name());
-    body.put("host", LoopbackPorts.LOOPBACK);
+    body.put("host", SandboxContainers.connectHost());
     body.put("port", mappedPort());
     body.put("databaseName", databaseName());
     body.put("username", READER);
@@ -770,7 +815,7 @@ abstract class DatabaseProviderContainerTest {
     return new ConnectionInput(
         "e2e-" + spi().type(),
         spi().type(),
-        LoopbackPorts.LOOPBACK,
+        SandboxContainers.connectHost(),
         mappedPort(),
         databaseName(),
         username,
@@ -870,7 +915,7 @@ abstract class DatabaseProviderContainerTest {
   ConnectionSettings accountSettings(String username) {
     return new ConnectionSettings(
         spi().type(),
-        LoopbackPorts.LOOPBACK,
+        SandboxContainers.connectHost(),
         mappedPort(),
         databaseName(),
         username,
