@@ -138,6 +138,10 @@ class MetadataFlywayConnectionTest {
                   .hasMessageNotContaining(flywayUrl);
             });
     assertThat(tmp.resolve("other.db")).as("Flyway 의 URL 이 가리키는 파일은 생기지 않는다").doesNotExist();
+    // P1-12e 리뷰 B2-R5: tables() 의 연결은 없는 파일을 새로 만들므로, 저장소 파일이 있는지 먼저 본다(없으면 아래 단언이 헛되이 통과한다).
+    assertThat(Files.isRegularFile(dataDir().resolve("queryhub.db")))
+        .as("저장소는 풀보다 먼저 열렸다")
+        .isTrue();
     assertThat(tables(dataDir().resolve("queryhub.db")))
         .as("Flyway 는 마이그레이션하지 않았다")
         .doesNotContain("flyway_schema_history", "app_setting");
@@ -202,13 +206,21 @@ class MetadataFlywayConnectionTest {
     assertThat(tmp.resolve("other.db")).as("Flyway 의 URL 이 가리키는 파일은 생기지 않는다").doesNotExist();
   }
 
-  /** 대조: 그 설정이 없으면 자동 구성 전체가 풀 검사를 지나 검사한 저장소의 주 풀로 마이그레이션한다. */
+  /**
+   * 대조: 그 설정이 없으면 자동 구성 전체가 풀 검사를 지나 검사한 저장소의 주 풀로 마이그레이션한다. 자동 구성 전체는 세 번째 방어선인 ADR-012 의 Flyway
+   * 접속 정보 빈도 등록한다(P1-12e 리뷰 A2-R1: 그 빈의 메서드를 지우면 이 시험이 실패한다).
+   */
   @Test
   void withoutTheFlywayKeysTheFullAutoConfigurationMigratesTheCheckedStore() throws SQLException {
     runner()
         .run(
             context -> {
               assertThat(context).hasNotFailed();
+              assertThat(context.getBeanNamesForType(FlywayConnectionDetails.class))
+                  .as("자동 구성의 ADR-012 고정 빈 하나뿐이다")
+                  .containsExactly("metadataFlywayConnectionDetails");
+              assertThat(context.getBean(FlywayConnectionDetails.class))
+                  .isInstanceOf(MetadataFlywayConnectionDetails.class);
               DataSource main = context.getBean(DataSource.class);
               assertThat((String) new BeanWrapperImpl(main).getPropertyValue("jdbcUrl"))
                   .isEqualTo(storeUrl());

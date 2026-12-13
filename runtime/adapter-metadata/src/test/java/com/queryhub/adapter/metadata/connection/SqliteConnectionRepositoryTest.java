@@ -23,8 +23,10 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.flywaydb.core.Flyway;
@@ -38,6 +40,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -351,6 +354,167 @@ class SqliteConnectionRepositoryTest {
     assertThat(optionRows(jdbcClient, id)).containsExactly(List.of("o", "1"));
   }
 
+  // --- P1-08c AC6, AC7: 비밀번호만 바꾸기 (키 교체의 다시 암호화) ---
+
+  /** CHECK 를 통과하는 다른 암호문 모양 값 (실제 암호문이 아니다). */
+  static final String REENCRYPTED = "qh1.k2.bmV3LWtleQ";
+
+  @Test
+  void replaceEncryptedPasswordChangesOnlyThePasswordAndTheVersionInOneTransaction() {
+    AtomicInteger transactionsRun = new AtomicInteger();
+    TransactionOperations base = transactions(dataSource);
+    JdbcConnectionRepository counted =
+        new JdbcConnectionRepository(
+            jdbcClient,
+            new TransactionOperations() {
+              @Override
+              public <T> T execute(TransactionCallback<T> action) {
+                transactionsRun.incrementAndGet();
+                return base.execute(action);
+              }
+            },
+            clock);
+    ConnectionId id = new ConnectionId("rot");
+    ConnectionId other = new ConnectionId("other");
+    counted.insert(id, values("r", "r", Map.of("sslmode", "require", "app", "qh")));
+    counted.insert(other, values("o", "o", Map.of("x", "1")));
+    Map<String, Object> before = rawRow(jdbcClient, id);
+    Map<String, Object> otherBefore = rawRow(jdbcClient, other);
+    clock.set(T0.plus(Duration.ofHours(5)));
+    transactionsRun.set(0);
+
+    assertThat(counted.replaceEncryptedPassword(id, 1, CIPHERTEXT, REENCRYPTED)).isTrue();
+
+    assertThat(transactionsRun).as("짧은 트랜잭션 하나").hasValue(1);
+    Map<String, Object> after = rawRow(jdbcClient, id);
+    assertThat(after.get("encrypted_password")).isEqualTo(REENCRYPTED);
+    assertThat(((Number) after.get("row_version")).longValue()).isEqualTo(2);
+    Map<String, Object> rest = new LinkedHashMap<>(after);
+    Map<String, Object> restBefore = new LinkedHashMap<>(before);
+    for (String changed : List.of("encrypted_password", "row_version")) {
+      rest.remove(changed);
+      restBefore.remove(changed);
+    }
+    assertThat(rest).as("updated_at, created_at 과 다른 열은 그대로다").isEqualTo(restBefore);
+    assertThat(after.get("updated_at")).isEqualTo(T0_TEXT);
+    assertThat(optionRows(jdbcClient, id))
+        .containsExactly(List.of("app", "qh"), List.of("sslmode", "require"));
+    assertThat(rawRow(jdbcClient, other)).as("다른 행은 그대로다").isEqualTo(otherBefore);
+    StoredConnectionRow read = counted.find(id).orElseThrow();
+    assertThat(read.version()).isEqualTo(2);
+    assertThat(read.updatedAt()).isEqualTo(Instant.parse(T0_TEXT));
+    assertThat(read.values().encryptedPassword()).isEqualTo(REENCRYPTED);
+
+    assertStoreFailure(() -> counted.update(id, 1, values("x", "x", Map.of())))
+        .as("버전이 늘었으므로 옛 버전의 수정은 충돌이다")
+        .isEqualTo(Kind.VERSION_CONFLICT);
+    assertThat(counted.update(id, 2, values("x", "x", Map.of())).version()).isEqualTo(3);
+  }
+
+  @Test
+  void aMismatchingVersionValueOrIdIsNotAppliedAndWritesNothing() {
+    ConnectionId id = new ConnectionId("cas");
+    repository.insert(id, values("c", "c", Map.of("o", "1")));
+    repository.update(id, 1, values("c", "c", Map.of("o", "2")));
+    Map<String, Object> before = rawRow(jdbcClient, id);
+
+    assertThat(repository.replaceEncryptedPassword(id, 1, CIPHERTEXT, REENCRYPTED))
+        .as("옛 버전")
+        .isFalse();
+    assertThat(repository.replaceEncryptedPassword(id, 3, CIPHERTEXT, REENCRYPTED))
+        .as("없는 버전")
+        .isFalse();
+    assertThat(repository.replaceEncryptedPassword(id, 2, "qh1.k1.b3RoZXI", REENCRYPTED))
+        .as("다른 저장 값")
+        .isFalse();
+    assertThat(
+            repository.replaceEncryptedPassword(
+                id, 2, CIPHERTEXT.toUpperCase(Locale.ROOT), REENCRYPTED))
+        .as("저장 값은 바이트로 비교한다")
+        .isFalse();
+    assertThat(
+            repository.replaceEncryptedPassword(
+                new ConnectionId("nope"), 2, CIPHERTEXT, REENCRYPTED))
+        .as("없는 행")
+        .isFalse();
+
+    assertThat(rawRow(jdbcClient, id)).isEqualTo(before);
+    assertThat(optionRows(jdbcClient, id)).containsExactly(List.of("o", "2"));
+    assertThat(count(jdbcClient, "database_connection")).isEqualTo(1);
+  }
+
+  @Test
+  void aForcedFailureDuringTheReplaceLeavesNothingAndTheNextReplaceCommits() throws Exception {
+    ConnectionId id = new ConnectionId("forced");
+    repository.insert(id, values("f", "f", Map.of("o", "1")));
+    Map<String, Object> before = rawRow(jdbcClient, id);
+    // 시험 전용 트리거: 이 값으로 바꾸면 옵션 행을 하나 쓴 다음 문장이 실패한다.
+    jdbcClient
+        .sql(
+            "CREATE TRIGGER boom AFTER UPDATE OF encrypted_password ON database_connection"
+                + " WHEN NEW.encrypted_password = 'qh1.k9.Ym9vbQ' BEGIN"
+                + " INSERT INTO database_connection_option VALUES (NEW.connection_id, 'trace', 'x');"
+                + " SELECT RAISE(ABORT, 'boom'); END")
+        .update();
+
+    assertStoreFailure(
+            () -> repository.replaceEncryptedPassword(id, 1, CIPHERTEXT, "qh1.k9.Ym9vbQ"))
+        .isEqualTo(Kind.FAILED);
+    assertStoreFailure(() -> repository.replaceEncryptedPassword(id, 1, CIPHERTEXT, "plaintext"))
+        .as("저장 형식의 CHECK 를 어기는 값")
+        .isEqualTo(Kind.FAILED);
+    assertThat(rawRow(jdbcClient, id)).as("아무것도 남지 않는다").isEqualTo(before);
+    assertThat(optionRows(jdbcClient, id)).containsExactly(List.of("o", "1"));
+
+    for (int i = 0; i < POOL_SIZE; i++) {
+      // 풀의 모든 연결을 한 번씩 쓴다: 실패한 쓰기가 연결을 트랜잭션 안에 남기지 않았다.
+      String next = i % 2 == 0 ? REENCRYPTED : CIPHERTEXT;
+      String expected = i % 2 == 0 ? CIPHERTEXT : REENCRYPTED;
+      assertThat(repository.replaceEncryptedPassword(id, 1 + i, expected, next)).isTrue();
+    }
+    try (Connection plain = DriverManager.getConnection(store.layout().plainJdbcUrl());
+        Statement statement = plain.createStatement();
+        var rows =
+            statement.executeQuery(
+                "SELECT encrypted_password, row_version FROM database_connection"
+                    + " WHERE connection_id = 'forced'")) {
+      assertThat(rows.next()).isTrue();
+      assertThat(rows.getString(1)).as("다른 연결에서도 보인다 (커밋했다)").isEqualTo(CIPHERTEXT);
+      assertThat(rows.getLong(2)).isEqualTo(1 + POOL_SIZE);
+    }
+  }
+
+  /**
+   * AC7 (저장소): 다시 암호화가 행을 읽은 뒤 수정(저장 값을 그대로 두는 KEEP 이라도)이 커밋되면 바꾸지 않는다. 다시 암호화가 먼저 커밋되면 그 전에 읽은 버전의
+   * 수정은 VERSION_CONFLICT 다.
+   */
+  @Test
+  void anUpdateCommittedAfterTheReadWinsAndAReplaceCommittedFirstMakesTheStaleUpdateAConflict() {
+    ConnectionId id = new ConnectionId("race");
+    repository.insert(id, values("r", "r", Map.of()));
+    StoredConnectionRow readForReencryption = repository.find(id).orElseThrow();
+
+    StoredConnectionRow updated = repository.update(id, 1, values("renamed", "renamed", Map.of()));
+    assertThat(
+            repository.replaceEncryptedPassword(
+                id,
+                readForReencryption.version(),
+                readForReencryption.values().encryptedPassword(),
+                REENCRYPTED))
+        .isFalse();
+    assertThat(repository.find(id)).contains(updated);
+
+    StoredConnectionRow readByTheAdmin = repository.find(id).orElseThrow();
+    assertThat(repository.replaceEncryptedPassword(id, 2, CIPHERTEXT, REENCRYPTED)).isTrue();
+    assertStoreFailure(
+            () -> repository.update(id, readByTheAdmin.version(), values("x", "x", Map.of())))
+        .isEqualTo(Kind.VERSION_CONFLICT);
+    StoredConnectionRow now = repository.find(id).orElseThrow();
+    assertThat(now.values().encryptedPassword()).isEqualTo(REENCRYPTED);
+    assertThat(now.values().name()).isEqualTo("renamed");
+    assertThat(now.version()).isEqualTo(3);
+  }
+
   // --- AC4: delete, 외래 키 ---
 
   @Test
@@ -603,6 +767,12 @@ class SqliteConnectionRepositoryTest {
     assertThatThrownBy(() -> repository.update(id, 1, null))
         .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> repository.delete(null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> repository.replaceEncryptedPassword(null, 1, CIPHERTEXT, REENCRYPTED))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> repository.replaceEncryptedPassword(id, 1, null, REENCRYPTED))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> repository.replaceEncryptedPassword(id, 1, CIPHERTEXT, null))
+        .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> new JdbcConnectionRepository(null, transactions(dataSource), clock))
         .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> new JdbcConnectionRepository(jdbcClient, null, clock))

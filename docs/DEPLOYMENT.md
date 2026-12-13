@@ -19,7 +19,7 @@
 - **실행**: 실행 JAR 은 Java 17 용으로 컴파일된다(클래스 파일 주 버전 61). `java -jar` 에는 **Java 17 이상 런타임**이 필요하다. 게이트의 단위·통합 테스트와 통합 테스트가 띄우는 실행 JAR 은 Java 17 에서 돈다(`BootJarIntegrationTest` 가 기동 줄의 `using Java 17 with` 또는 `using Java 17.0.x with` 를 확인한다). 더 높은 Java 버전에서는 P1-05 뒤에 다시 시험하지 않았다.
 - **Metadata 저장소**: 외부 DB 가 필요 없다. 런타임은 데이터 디렉터리 안의 내장 SQLite 파일 `queryhub.db` 를 쓴다(아래 「데이터 디렉터리」, [ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md)). 데이터 디렉터리는 두 프로파일 모두 필수다. desktop 앱은 셸이 정해 준다.
 - **Docker**: 통합 테스트 게이트(`integration.sh`)에만 필요하다: 사전 점검(`docker info`)과 업무 DB 통합 시험(P1-07 부터 MariaDB·PostgreSQL, P1-10 부터 Oracle 컨테이너를 Testcontainers 2.0.5 로 띄운다). Docker 가 없으면 게이트는 건너뛰지 않고 실패한다. 이미지(`mariadb:12.3`, `postgres:16-alpine`, `gvenzl/oracle-free:23-slim`)는 CI(GitHub Actions) 밖에서는 받지 않으므로 데몬에 미리 있어야 한다. `build.sh`, `test.sh`, `lint.sh` 와 런타임 실행에는 Docker 가 필요 없다.
-  - **원격 Docker 데몬 (P1-12f (커밋 전), 사람의 결정 K3 「서버 LAN 주소로 열기」):** 통합 시험을 다른 작업과 함께 쓰는 원격 Docker 데몬에서 돌릴 수 있다. Testcontainers 가 그 데몬에 닿도록 `~/.testcontainers.properties` 에 `docker.host=<원격 Docker 데몬의 주소>` 를 둔다. 원격 방식은 Testcontainers 의 호스트 주소가 사설 IPv4 리터럴일 때다: `docker.host` 가 `tcp://<사설 IPv4 리터럴>:<포트>` 이면 그것만으로 되고, 호스트 이름이나 unix 소켓, 전달된 소켓이면 게이트를 띄우는 셸에 `TESTCONTAINERS_HOST_OVERRIDE=<서버 LAN 주소>`(사설 IPv4 리터럴)도 둔다(없으면 로컬 방식으로 떨어져 시험이 닿지 못하고 실패한다). docker CLI(사전 점검)도 그 데몬을 가리키게 하고(`DOCKER_HOST` 나 `docker context`), 세 이미지를 원격 데몬에 미리 두며, 클라이언트에서 `<서버 LAN 주소>:18000-18999` 에 닿아야 한다. 그러면 DB 컨테이너는 그 LAN 주소의 18000-18999 무작위 포트에 열리고(0.0.0.0, `::` 아님) 시험이 도는 동안 같은 LAN 의 누구나, 그리고 공용 Docker 호스트에 접근할 수 있는 누구나 시험 DB 에 닿을 수 있다(권장안이 아니었다, [SECURITY.md](SECURITY.md) 「시험 컨테이너」, [BACKLOG.md](BACKLOG.md) P112F-1). 로컬 데몬은 그대로 127.0.0.1 이다. 두 방식 모두 컨테이너는 이름 `sbx-queryhub-it-<db>-<16진 8 자>`, 라벨 `sandbox=claude`, 2 GiB/CPU 2 개 한도로 뜨고, 새 컨테이너의 2 GiB 와 실행 중인 `sandbox=claude` 컨테이너의 한도 합이 4 GiB 이하일 때만 만들고(넘으면 3 분까지 기다린 뒤 실패하고, JVM 에서 한 번 그렇게 실패한 뒤로는 예산이 넘으면 기다리지 않고 바로 실패한다), 실행을 시작할 때 이 프로젝트가 남긴 샌드박스 컨테이너만 지운다. 게이트 출력의 `[it-docker] mode=…` 줄 하나가 방식을 보인다. 자세한 것은 [TEST_PLAN.md](TEST_PLAN.md) 「integration.sh」의 「원격 Docker 데몬」이다.
+  - **원격 Docker 데몬 (P1-12f (10144eb (2026-12-13)), 사람의 결정 K3 「서버 LAN 주소로 열기」):** 통합 시험을 다른 작업과 함께 쓰는 원격 Docker 데몬에서 돌릴 수 있다. Testcontainers 가 그 데몬에 닿도록 `~/.testcontainers.properties` 에 `docker.host=<원격 Docker 데몬의 주소>` 를 둔다. 원격 방식은 Testcontainers 의 호스트 주소가 사설 IPv4 리터럴일 때다: `docker.host` 가 `tcp://<사설 IPv4 리터럴>:<포트>` 이면 그것만으로 되고, 호스트 이름이나 unix 소켓, 전달된 소켓이면 게이트를 띄우는 셸에 `TESTCONTAINERS_HOST_OVERRIDE=<서버 LAN 주소>`(사설 IPv4 리터럴)도 둔다(없으면 로컬 방식으로 떨어져 시험이 닿지 못하고 실패한다). docker CLI(사전 점검)도 그 데몬을 가리키게 하고(`DOCKER_HOST` 나 `docker context`), 세 이미지를 원격 데몬에 미리 두며, 클라이언트에서 `<서버 LAN 주소>:18000-18999` 에 닿아야 한다. 그러면 DB 컨테이너는 그 LAN 주소의 18000-18999 무작위 포트에 열리고(0.0.0.0, `::` 아님) 시험이 도는 동안 같은 LAN 의 누구나, 그리고 공용 Docker 호스트에 접근할 수 있는 누구나 시험 DB 에 닿을 수 있다(권장안이 아니었다, [SECURITY.md](SECURITY.md) 「시험 컨테이너」, [BACKLOG.md](BACKLOG.md) P112F-1). 로컬 데몬은 그대로 127.0.0.1 이다. 두 방식 모두 컨테이너는 이름 `sbx-queryhub-it-<db>-<16진 8 자>`, 라벨 `sandbox=claude`, 2 GiB/CPU 2 개 한도로 뜨고, 새 컨테이너의 2 GiB 와 실행 중인 `sandbox=claude` 컨테이너의 한도 합이 4 GiB 이하일 때만 만들고(넘으면 3 분까지 기다린 뒤 실패하고, JVM 에서 한 번 그렇게 실패한 뒤로는 예산이 넘으면 기다리지 않고 바로 실패한다), 실행을 시작할 때 이 프로젝트가 남긴 샌드박스 컨테이너만 지운다. 게이트 출력의 `[it-docker] mode=…` 줄 하나가 방식을 보인다. 자세한 것은 [TEST_PLAN.md](TEST_PLAN.md) 「integration.sh」의 「원격 Docker 데몬」이다.
 - **네트워크**: 첫 빌드에는 Maven Central 접근이 필요하다(또는 사내 미러). sqlite-jdbc 도 그때 한 번 받는 의존성이고, SQLite 네이티브 라이브러리는 그 JAR 안에 있어 따로 받을 것이 없다. 실행 JAR 하나를 닫힌 사내망의 장비로 옮기면 네이티브까지 함께 간다. JDK 는 내려받지 않는다(위 「빌드」). 닫힌 사내망에서 빌드하거나 실행해 보지는 않았다.
 - **셸**: 게이트 스크립트는 bash 3.2(macOS 기본) 이상과 POSIX 도구(find, awk, grep, mktemp)만 쓴다. 게이트 명령과 판정은 [TEST_PLAN.md](TEST_PLAN.md)에 있다.
 
@@ -202,7 +202,7 @@ bash scripts/gate/build.sh
 - 프로파일을 지정하지 않으면 `desktop` 이다. 실수로 프로파일 없이 실행해도 루프백에만 열린다. 바인딩 주소의 공통 기본값(`application.yml`)도 `127.0.0.1` 이고, 모든 인터페이스로 넓히는 것은 `server` 프로파일뿐이다.
 - `desktop` 과 `server` 를 함께 켜거나, 다른 프로파일만 켜서 둘 다 없으면 기동 단계에서 포트를 열기 전에 실패한다. `spring.main.lazy-initialization=true` 여도 마찬가지다(모드 검사 빈은 `@Lazy(false)`).
 - 런타임은 데이터 디렉터리 없이는 포트를 열기 전에 기동을 거부한다(위 「데이터 디렉터리」).
-- 기동 설정 검사(P1-12e, [ADR-034](ADR/ADR-034-startup-configuration-guard.md))는 설정을 모두 읽은 뒤 저장소와 포트를 열기 전에 다음을 거부하고 1 로 끝난다: 운영 설정(명령행, `-D`, 환경변수, `SPRING_APPLICATION_JSON`, 설정 파일)의 `spring.autoconfigure.exclude`, 런타임이 쓰지 않는 `spring.datasource.url`·`username`·`password`·`spring.flyway.url`·`user`·`password`, 허용 목록 밖의 `spring.datasource.hikari.*`(환경변수는 `SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE` 처럼 대시를 빼고 쓴다), desktop 프로파일의 루프백이 아닌 `server.address`. 메시지는 표준 출력에 나오고 설정 이름과 출처를 말한다.
+- 기동 설정 검사(P1-12e, [ADR-034](ADR/ADR-034-startup-configuration-guard.md))는 설정을 모두 읽은 뒤 저장소와 포트를 열기 전에 다음을 거부하고 1 로 끝난다: 운영 설정(명령행, `-D`, 환경변수, `SPRING_APPLICATION_JSON`, 설정 파일)의 `spring.autoconfigure.exclude`, 런타임이 쓰지 않는 `spring.datasource.url`·`username`·`password`·`spring.flyway.url`·`user`·`password`, 허용 목록 밖의 `spring.datasource.hikari.*`(환경변수는 `SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE` 처럼 대시를 빼고 쓴다), desktop 프로파일의 루프백이 아닌 `server.address`. 메시지는 표준 출력에 나오고 설정 이름과 출처를 말한다. 같은 키를 `server.servlet.context-parameters.<키>` 로 넘겨도 거부하고, 기동 설정 검사 뒤에 들어온 설정은 풀을 쓰기 전에 다시 보아 거부한다(그 메시지는 「Metadata 풀을 쓰기 전에 기동 설정을 다시 보니 받지 않는 설정이 있어 런타임을 시작하지 않는다」로 시작한다).
 - 런타임은 관리자 토큰 없이는 포트를 열기 전에 기동을 거부한다. 아래 「관리자 토큰」을 본다. `server` 프로파일은 모든 인터페이스에 바인딩하고 다른 호스트의 관리 요청도 받으므로(토큰은 필요하다) 신뢰할 수 있는 네트워크에서만 실행하고 토큰을 비밀 값으로 다룬다. API Key 는 Phase 4 다([SECURITY.md](SECURITY.md)).
 - P1-04 부터 런타임은 마스터 키(`QUERYHUB_MASTER_KEY` 나 `QUERYHUB_MASTER_KEY_FILE`) 없이도 포트를 열기 전에 기동을 거부한다. 관리자 토큰과 다른 값이어야 한다. 아래 「마스터 키」를 본다.
 - 손으로 실행한 `java -jar` 에는 `QUERYHUB_DESKTOP_PARENT_PID` 가 없으므로 부모 감시가 동작하지 않는다([ADR-014](ADR/ADR-014-runtime-parent-watch.md)).
@@ -273,11 +273,20 @@ QUERYHUB_MASTER_KEY_FILE=/secure/path/queryhub-master-key java -jar queryhub-run
 - 값이 정확히 16진수 64 자가 아니거나, 32 바이트가 모두 같거나, 관리자 토큰과 같다(대소문자 무관).
 - 키가 명령행 인자(`--queryhub.master-key=...`), `-D`, 또는 그 두 곳으로 넘긴 `spring.application.json` 에서 온다. 프로세스 목록에 보이기 때문이다.
 
+**이전 키 (키 교체 동안만, P1-08c (커밋 전)):** 아래 「키 교체」 동안에만 바꾸기 전의 키를 복호화 전용으로 준다. 둘 다 없는 것이 보통이고, 있으면 **하나만** 준다.
+
+| 변수 | 설명 |
+|---|---|
+| `QUERYHUB_MASTER_KEY_PREVIOUS` | 바꾸기 전의 키 값. 형식은 `QUERYHUB_MASTER_KEY` 와 같다 |
+| `QUERYHUB_MASTER_KEY_PREVIOUS_FILE` | 바꾸기 전의 키 한 줄이 든 시크릿 파일의 경로. 규칙은 `QUERYHUB_MASTER_KEY_FILE` 과 같다 |
+
+이전 키는 위 거부 규칙을 모두 똑같이 거친다(둘 다 있음, 파일, 형식, 모든 바이트가 같음, 관리자 토큰과 같음, 명령행 인자 `--queryhub.master-key-previous=...`·`-D`·`spring.application.json`). 더해서 현재 키와 같으면(대소문자 무관) 거부한다. 거부는 포트를 열기 전이고 메시지는 변수와 속성 이름만 말한다. 이전 키는 복호화에만 쓰고 새 값은 늘 현재 키로 암호화한다. 이전 키가 있으면 기동 로그의 INFO 줄이 두 키 ID 를 보인다: 「마스터 키를 읽었다 (키 ID <현재>, 복호화 전용 이전 키 ID <이전>).」
+
 개발용으로는 `deploy/.env` 에 `QUERYHUB_MASTER_KEY=<openssl rand -hex 32 의 출력>` 한 줄을 더한다(`deploy/env.example` 의 주석 줄). 관리자 토큰과 다른 값이어야 한다. 키 값은 그 키로 암호화한 저장소(`queryhub.db`)의 백업과 짝을 지어 함께 백업한다(위 「백업·복구」).
 
 ### desktop 의 키 파일
 
-셸이 첫 실행에 키 파일을 만들고, 그다음부터는 시작할 때마다 읽기만 한다. 따로 설정할 것은 없다. 셸 자신의 환경에 있는 `QUERYHUB_MASTER_KEY` 와 `QUERYHUB_MASTER_KEY_FILE` 은 런타임에 넘어가지 않는다.
+셸이 첫 실행에 키 파일을 만들고, 그다음부터는 시작할 때마다 읽기만 한다. 따로 설정할 것은 없다. 셸 자신의 환경에 있는 `QUERYHUB_MASTER_KEY`, `QUERYHUB_MASTER_KEY_FILE`, `QUERYHUB_MASTER_KEY_PREVIOUS`, `QUERYHUB_MASTER_KEY_PREVIOUS_FILE` 은 런타임에 넘어가지 않는다.
 
 | OS | 키 파일 | 확인 |
 |---|---|---|
@@ -311,15 +320,27 @@ Windows(미검증)에서는 `%LOCALAPPDATA%\com.queryhub.desktop\secrets\master.
 
 ### 키 교체
 
-- server·desktop: 지금은 복호화 전용 이전 키를 넣는 방법이 없다(BACKLOG P104-4, 사람의 결정 Q2 「나중에 (권장)」, 목표는 Phase 1 마무리 전). 저장소와 그 백업에는 접속 비밀번호의 암호문만 있고 마스터 키는 따로 있다. 키가 맞지 않으면(키를 바꿨거나, 다른 키와 짝지은 저장소를 되살렸다) 그 행을 열 때 `PASSWORD_KEY_UNKNOWN`(「저장된 비밀번호를 다른 마스터 키로 암호화했습니다. 비밀번호를 다시 입력해 저장하세요.」)이고, 기동 때 키 보고가 WARN 한 줄을 남긴다: 「저장된 접속 비밀번호의 키 보고: 전체 N, 현재 마스터 키 N, 다른 키 M {kid=개수}, 읽지 못함 N - 다른 키나 읽지 못한 값의 비밀번호는 다시 입력해 저장해야 한다」. 기동은 멈추지 않는다. 그래서 P104-4 가 생길 때까지 키를 바꾸면 저장된 접속 비밀번호를 모두 다시 입력해야 한다.
-- P104-4 가 생긴 뒤의 절차([ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md) 결정 8):
-  1. 새 키를 만든다.
-  2. 새 키를 `QUERYHUB_MASTER_KEY` 로, 옛 키를 이전 키로 둔다.
-  3. 재시작한다.
-  4. 모든 행을 다시 암호화한다.
-  5. 옛 kid 를 쓰는 행이 남지 않았는지 확인한다.
-  6. 옛 키를 빼고 재시작한다.
-- desktop: 키 파일 교체는 후속이다(P104-5). 그때까지 키 파일을 바꾸거나 지우지 않는다.
+server 는 P1-08c (커밋 전)부터 저장된 접속 비밀번호를 다시 입력하지 않고 마스터 키를 바꿀 수 있다([ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md) 결정 8, 사람의 결정 K1 「기동 때 자동 (권장)」과 K4 「기동은 막지 않음 (권장)」, [REQUIREMENTS.md](REQUIREMENTS.md) AR-12). 다시 암호화는 이전 키가 있는 기동에서 포트를 열기 전에 저절로 돈다. 관리 API 명령은 없다.
+
+1. **먼저 백업한다.** 저장소와 지금의 키를 함께 백업한다(위 「백업·복구」). 이전 키를 둔 기동은 저장소에 쓴다.
+2. 새 키를 만든다(`umask 077; openssl rand -hex 32 > <새 키 파일>`).
+3. 새 키를 `QUERYHUB_MASTER_KEY`(또는 `QUERYHUB_MASTER_KEY_FILE`)로, 지금까지의 키를 `QUERYHUB_MASTER_KEY_PREVIOUS`(또는 `QUERYHUB_MASTER_KEY_PREVIOUS_FILE`)로 둔다(위 「server 의 키」의 「이전 키」). 환경변수보다 `_FILE` 이 프로세스 환경에 키를 남기지 않는다. 빈 값도 설정한 것으로 본다: `QUERYHUB_MASTER_KEY_PREVIOUS=`(예: compose 의 `${OLD_KEY:-}` 가 빈 문자열로 풀린 경우)나 빈 `QUERYHUB_MASTER_KEY_PREVIOUS_FILE=` 도 포트를 열기 전에 기동을 거부한다(빈 키는 64 자리 16진수가 아니고, 빈 파일 경로는 「비어 있다」 거부다). 이전 키를 주지 않을 때는 변수 자체를 두지 않는다(P1-08c 리뷰 A-R4).
+4. 런타임을 재시작한다.
+5. 기동 로그의 재암호화 줄을 본다. 수와 키 ID 만 있다:
+
+   ```text
+   저장된 접속 비밀번호 재암호화 (현재 키 ID <새 kid>, 이전 키 ID <옛 kid>): 전체 N, 대상 N, 다시 암호화 N, 모르는 키 N, 손상 N, 규칙 위반 N, 동시 변경으로 건너뜀 N, 저장소 실패 N
+   ```
+
+   「대상」은 현재 키가 아닌 행의 수다. INFO 이고 끝에 「 - 모든 행이 현재 키다. 이전 키 설정을 지우고 다시 시작해도 된다」가 붙으면 남은 행이 없다. 그다음 줄의 키 보고(「저장된 접속 비밀번호의 키 보고: …, 다른 키 0 {}, 읽지 못함 0」)도 같은 것을 보인다. 행이 남아 키 보고가 WARN 이면, 이전 키를 둔 기동에서는 그 끝이 「 (이전 키를 둔 이번 기동은 재암호화를 이미 시도했다. 이전 키의 행이 남은 까닭은 바로 앞 재암호화 줄의 수를 본다)」다: 다시 시작하라는 뜻이 아니고, 재암호화 줄의 수가 무엇을 할지 정한다(아래 「WARN 의 뜻」). 이전 키 없이 띄운 기동의 키 보고만 「 (이전 키의 행은 이전 키를 설정하고 다시 시작하면 현재 키로 옮겨진다)」로 끝난다(P1-08c 리뷰 A-R2).
+6. 남은 행이 없으면 이전 키 설정을 지우고 다시 시작한다. 옛 키는 그 키로 만든 백업을 되살릴 때를 위해 백업과 함께 보관한다.
+
+- **WARN 의 뜻.** 현재 키로 옮기지 못한 행이 있으면 재암호화 줄이 WARN 이고 「 - 현재 키로 옮기지 못한 N 행의 비밀번호는 다시 입력해 저장해야 한다 (저장소 실패나 동시 변경으로 건너뛴 행은 이전 키를 둔 채 다시 시작하면 다시 시도한다)」가 붙는다. 「저장소 실패」와 「동시 변경으로 건너뜀」의 행은 이전 키를 둔 채 다시 시작하면 다시 시도한다. 다른 프로세스가 저장소의 쓰기 잠금을 쥐고 있으면 다시 암호화는 첫 기다림(busy_timeout) 뒤에 쓰기를 멈추고, 옮기지 못한 나머지 행을 「저장소 실패」로 세어 다음 기동에서 다시 시도한다(행마다 기다리지 않는다, P1-08c 리뷰 A-R1). 「모르는 키」(이전 키도 아닌 세 번째 키, 예: 이전 키를 잘못 주었다)와 「손상」의 행은 그대로 남고, 다시 입력할 때까지 그 행을 열면 `PASSWORD_KEY_UNKNOWN` 이나 `PASSWORD_DAMAGED` 다. 그 비밀번호는 관리 API 로 다시 입력해 저장한다([API_SPECIFICATION.md](API_SPECIFICATION.md) 「연결 리소스」). 「규칙 위반」의 행은 `STORED_CONNECTION_INVALID` 이고 다시 암호화가 옮기지 않는다. [ADR-028](ADR/ADR-028-connection-storage.md) 결정 7 의 길로 고치거나 지운다: 고칠 때는 규칙에 맞는 값과 새 비밀번호를 함께 보내는 수정(PUT)이고, 그러면 비밀번호도 현재 키로 저장된다(새 비밀번호 없는 수정은 409 다, P1-08c 리뷰 A-R3). 줄에는 연결 id 가 없으므로 어느 연결인지는 연결마다 시험해 본다([BACKLOG.md](BACKLOG.md) P108C-2). 현재 키가 아닌 행이 없으면 이전 키가 어느 행과도 맞지 않아도 INFO 이고, 어느 경우에도 기동은 멈추지 않는다(K4). 다시 암호화를 하지 못하면(저장소 BUSY 등) WARN 「저장된 접속 비밀번호 재암호화 (…)를 하지 못했다 (기동은 계속한다): <종류>」이다.
+- **이전 키를 너무 일찍 지웠으면** 남은 행은 `PASSWORD_KEY_UNKNOWN` 이다. 옛 키가 있으면 3–6 을 다시 하면 옮겨지고, 없으면 그 비밀번호를 다시 입력해야 한다. 이전 키는 하나뿐이므로 다음 교체 전에 이 교체를 끝낸다.
+- **수정과 겹칠 때.** 다시 암호화는 행의 `row_version` 을 하나 올리고 `updated_at` 은 그대로 둔다. 재시작 전에 읽은 버전으로 보낸 수정은 한 번 `VERSION_CONFLICT` 이니 다시 읽고 보낸다.
+- **이전 키 없이 키만 바꾸면**(이전 키를 주지 않았거나, 다른 키와 짝지은 저장소를 되살렸다) 다시 암호화는 돌지 않는다. 그 행을 열 때 `PASSWORD_KEY_UNKNOWN`(「저장된 비밀번호를 다른 마스터 키로 암호화했습니다. 비밀번호를 다시 입력해 저장하세요.」)이고, 기동 때 키 보고가 WARN 한 줄을 남긴다: 「저장된 접속 비밀번호의 키 보고: 전체 N, 현재 마스터 키 N, 다른 키 M {kid=개수}, 읽지 못함 N - 키 목록에 없는 키나 읽지 못한 값의 비밀번호는 다시 입력해 저장해야 한다 (이전 키의 행은 이전 키를 설정하고 다시 시작하면 현재 키로 옮겨진다)」. 기동은 멈추지 않는다. 옛 키가 있으면 위 절차로 옮긴다.
+- **교체 동안의 이전 키.** 이전 키도 현재 키처럼 런타임 프로세스에 있다. `QUERYHUB_MASTER_KEY_PREVIOUS` 로 주면 같은 사용자의 프로세스와 root 가 프로세스 환경에서 읽을 수 있다([SECURITY.md](SECURITY.md) 「마스터 키」, [BACKLOG.md](BACKLOG.md) P108C-1). 교체가 끝나면 지운다.
+- **desktop:** 키 파일 교체는 후속이다([BACKLOG.md](BACKLOG.md) P104-5). 셸은 이전 키 변수를 런타임에 넘기지 않으므로 desktop 에는 이전 키를 주는 길이 없다. 그때까지 키 파일을 바꾸거나 지우지 않는다.
 
 ## Desktop 셸 (구현됨, P0-C 스파이크)
 

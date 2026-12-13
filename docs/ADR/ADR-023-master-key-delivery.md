@@ -2,7 +2,7 @@
 
 - 상태: 제안 (키체인을 쓰지 않는다는 결정은 사용자가 2026-11-23 에 내렸다. 키 파일의 세부는 P1-04 계획이 정했다)
 - 날짜: 2026-11-23
-- 구현: 구현됨 (P1-04, 037385b (2026-11-23)) — Windows·Linux 의 셸은 미검증(PLAT-1, CI-1)
+- 구현: 구현됨 (P1-04, 037385b (2026-11-23)) — Windows·Linux 의 셸은 미검증(PLAT-1, CI-1). server 의 복호화 전용 이전 키(결정 2 의 「이전 키」)는 P1-08c (커밋 전)
 
 ## 맥락
 
@@ -23,6 +23,8 @@
    - `queryhub.master-key` 가 명령행 인자, JVM 시스템 속성, 또는 그 두 곳의 `spring.application.json` 에서 온다(`ProcessVisibleSources`).
 
    메시지는 변수와 속성 이름만 말하고 값과 파일 경로는 말하지 않는다. 키는 설정 속성 클래스에 바인딩하지 않는다. 구현은 `MasterKeySource` 와 `SecretCipherConfiguration` 이다. 빈은 `@Lazy(false)` 라서 지연 초기화를 켜도 기동할 때 만든다. desktop 프로파일의 런타임도 같은 규칙을 따른다.
+
+   **이전 키 (server, 키 교체 동안만, P1-08c (커밋 전), [BACKLOG](../BACKLOG.md) P104-4 완료):** 복호화에만 쓰는 이전 키를 `QUERYHUB_MASTER_KEY_PREVIOUS`(속성 `queryhub.master-key-previous`)와 `QUERYHUB_MASTER_KEY_PREVIOUS_FILE`(`queryhub.master-key-previous-file`) 중 **없거나 하나**로 받는다(`MasterKeySource.loadPrevious`). 둘 다 없으면 이전 키가 없고 지금과 같다. 있으면 현재 키와 같은 규칙을 거친다: 파일 규칙(읽을 수 있는 일반 파일, 비어 있지 않음, 4096 바이트 이하, 끝의 LF 나 CRLF 하나는 지운다), 형식(16진수 64 자, 대소문자 무관), 32 바이트가 모두 같은 키와 관리자 토큰과 같은 값의 거부, 명령행 인자·JVM 시스템 속성·그 두 곳의 `spring.application.json` 의 거부(`ProcessVisibleSources`). 더해서 **현재 키와 같은 이전 키**(같은 kid 라서 대소문자만 달라도 같다)도 거부한다. 두 출처가 함께 있거나 위 규칙을 어기면 포트를 열기 전에 기동을 거부하고, 메시지는 현재 키와 같은 머리글 뒤에 변수와 속성 이름과 이전 키의 설정 안내만 말한다(값과 파일 경로는 말하지 않는다). 현재 키의 거부 메시지 글은 그대로다. Spring 의 느슨한 바인딩에서 `QUERYHUB_MASTER_KEY` 와 `QUERYHUB_MASTER_KEY_PREVIOUS` 는 서로 다른 속성으로 묶인다(`MasterKeySourceTest.relaxedBindingKeepsTheCurrentAndThePreviousKeyApart` 가 고정한다). 암호기는 현재 키와 이전 키 0 또는 1 개의 목록이다(`MasterKeyRing` 빈, `@Lazy(false)`). 암호화는 늘 현재 키로 하고, 이전 키는 그 kid 의 값을 풀 때만 쓴다([ADR-024](ADR-024-secret-cipher-format-and-rotation.md) 결정 8). 기동 로그의 INFO 한 줄은 이전 키가 있으면 「마스터 키를 읽었다 (키 ID <현재 kid>, 복호화 전용 이전 키 ID <이전 kid>).」, 없으면 전과 같은 「마스터 키를 읽었다 (키 ID <kid>).」다. 이전 키가 있으면 기동 때 저장된 비밀번호를 현재 키로 다시 암호화한다([ADR-028](ADR-028-connection-storage.md) 결정 9). desktop 셸은 이전 키 변수를 런타임에 넘기지 않으므로(결정 5) desktop 의 교체는 P104-5 다.
 3. **desktop 의 키 파일 위치:** 셸(Tauri)이 앱 로컬 데이터 디렉터리 아래의 `secrets/master.key` 를 쓴다. 경로는 `desktop/src-tauri/src/lib.rs` 만 계산하고, 시험은 임시 디렉터리를 준다. 기준 디렉터리는 셸이 런타임의 작업 디렉터리로 쓰는 것과 같다. Tauri 2 의 `app_local_data_dir` 에 식별자 `com.queryhub.desktop` 을 붙인 디렉터리다. 예상 경로는 다음과 같다.
    - macOS: `~/Library/Application Support/com.queryhub.desktop/secrets/master.key` (Queen 의 수동 확인 대상, AC28)
    - Linux: `$XDG_DATA_HOME/com.queryhub.desktop/secrets/master.key`, 변수가 없으면 `~/.local/share/com.queryhub.desktop/secrets/master.key` (미검증)
@@ -66,8 +68,8 @@
 
   [SECURITY.md](../SECURITY.md) 「마스터 키」가 이 차이를 적는다.
 - 키 파일을 잃거나 지우면 그 키로 암호화한 비밀번호는 되살릴 수 없다. 이때 셸은 다음 시작에서 새 키를 만든다. 지금은 암호화한 데이터가 없다. 연결 저장 태스크가 `UNKNOWN_KEY` 를 화면에 보여야 한다(BACKLOG P104-3).
-- 런타임 JVM 의 Environment 에 키 문자열이 남으므로 힙 덤프에 들어 있다. 노출하는 actuator 엔드포인트는 health 뿐이고, 관리 체인이 `/actuator/**` 를 지킨다.
-- desktop 의 키 교체(이전 키를 남겨 두고 키 파일을 바꾸기)는 후속이다([ADR-024](ADR-024-secret-cipher-format-and-rotation.md), BACKLOG P104-5).
+- 런타임 JVM 의 Environment 에 키 문자열이 남으므로 힙 덤프에 들어 있다. 노출하는 actuator 엔드포인트는 health 뿐이고, 관리 체인이 `/actuator/**` 를 지킨다. 키 교체 동안(P1-08c (커밋 전))은 이전 키도 같다: `QUERYHUB_MASTER_KEY_PREVIOUS` 로 주면 프로세스 환경과 Environment 에 있고, `_FILE` 로 주면 환경에는 경로만 있다. 어느 쪽이든 JVM 메모리에는 키가 있다. 교체가 끝나면 이전 키 설정을 지우고 다시 시작한다([BACKLOG](../BACKLOG.md) P108C-1).
+- desktop 의 키 교체(이전 키를 남겨 두고 키 파일을 바꾸기)는 후속이다([ADR-024](ADR-024-secret-cipher-format-and-rotation.md), BACKLOG P104-5). server 의 교체는 P1-08c (커밋 전)부터 위 결정 2 의 이전 키로 한다.
 - 첫 실행을 두 셸이 동시에 하면, `create_new` 에서 진 쪽이 반쯤 쓴 파일을 읽고 그 시작만 실패할 수 있다. 드물고 다음 시작에서 풀린다. 고정 포트 때문에 둘째 인스턴스는 어차피 실패한다.
 
 ## 근거
@@ -75,4 +77,5 @@
 - 키체인을 쓰지 않고 세 OS 에서 동작한다: 사용자 결정, 2026-11-23(위 「맥락」의 인용).
 - 키는 필수, Linux·Windows 는 미검증: 같은 날 사용자가 선호를 말하지 않아 Queen 이 권장안을 유지했다.
 - 키 파일의 위치, 형식, 만들기·읽기 규칙, 권한, 미리 배치: P1-04 수정 계획(T-20261122-234625-5340). 이 부분은 제안이다.
+- 이전 키의 입력 규칙: P1-08c(T-20261212-171619-e389)의 계획. 기동 때 자동으로 다시 암호화하는 것은 사람의 결정 K1 「기동 때 자동 (권장)」(2026-12-13, [REQUIREMENTS.md](../REQUIREMENTS.md) AR-12)이다. 입력 규칙 자체는 사람의 결정이 아니므로 제안이다.
 - 설계 §1.2·§7 과의 차이는 [ARCHITECTURE.md](../ARCHITECTURE.md) 「설계와 다른 구현」 11 행에 있다. 이 ADR 은 [ADR-006](ADR-006-password-aes-gcm-api-key-hmac.md)이 가리키던 desktop 키 출처(키체인)를 대신한다.

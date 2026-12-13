@@ -15,8 +15,8 @@ import java.util.function.Consumer;
 
 /**
  * 메모리 안의 {@link ConnectionRepository} (테스트용). 포트의 Javadoc 이 정한 실패 분류를 그대로 따른다: 이름 키가 겹치면
- * NAME_TAKEN, 같은 ID 를 다시 넣으면 FAILED, 없는 행은 NOT_FOUND, 버전이 다르면 VERSION_CONFLICT. 값은 검사하지 않으므로 {@link
- * #putRaw} 로 저장소 밖에서 고친 행(도메인 규칙을 어긴 행)을 둘 수 있다.
+ * NAME_TAKEN, 같은 ID 를 다시 넣으면 FAILED, 없는 행은 NOT_FOUND, 버전이 다르면 VERSION_CONFLICT, 비밀번호만 바꾸기는 버전이나 저장
+ * 값이 다르면 false. 값은 검사하지 않으므로 {@link #putRaw} 로 저장소 밖에서 고친 행(도메인 규칙을 어긴 행)을 둘 수 있다.
  *
  * <p>호출은 모두 {@link #calls()} 와 함께 쓰는 사건 기록({@code events})에 남는다. {@link #failNext} 로 다음 호출 하나를 정한
  * 분류로 실패시킨다. 실패한 쓰기는 아무것도 바꾸지 않는다.
@@ -31,6 +31,7 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
     FIND,
     FIND_ALL,
     UPDATE,
+    REPLACE_PASSWORD,
     DELETE
   }
 
@@ -38,6 +39,7 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
   private final List<Method> calls = new ArrayList<>();
   private final Map<Method, ConnectionStoreException.Kind> failures = new EnumMap<>(Method.class);
   private final Consumer<String> events;
+  private Runnable beforeReplace = () -> {};
   private Instant now = Instant.parse("2026-11-28T00:00:00Z");
 
   public InMemoryConnectionRepository(Consumer<String> events) {
@@ -97,6 +99,43 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
   }
 
   @Override
+  public boolean replaceEncryptedPassword(
+      ConnectionId id, long expectedVersion, String expectedEncrypted, String newEncrypted) {
+    Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(expectedEncrypted, "expectedEncrypted");
+    Objects.requireNonNull(newEncrypted, "newEncrypted");
+    enter(Method.REPLACE_PASSWORD);
+    beforeReplace.run();
+    StoredConnectionRow current = rows.get(id);
+    if (current == null
+        || current.version() != expectedVersion
+        || !current.values().encryptedPassword().equals(expectedEncrypted)) {
+      return false;
+    }
+    StoredConnectionRow.Values v = current.values();
+    StoredConnectionRow.Values replaced =
+        new StoredConnectionRow.Values(
+            v.name(),
+            v.nameKey(),
+            v.databaseType(),
+            v.host(),
+            v.port(),
+            v.databaseName(),
+            v.username(),
+            v.connectTimeoutMillis(),
+            v.maxPoolSize(),
+            v.enabled(),
+            v.options(),
+            newEncrypted);
+    // JdbcConnectionRepository 와 같다: 버전만 늘고 updated_at 은 그대로다.
+    rows.put(
+        id,
+        new StoredConnectionRow(
+            id, replaced, current.version() + 1, current.createdAt(), current.updatedAt()));
+    return true;
+  }
+
+  @Override
   public void delete(ConnectionId id) {
     Objects.requireNonNull(id, "id");
     enter(Method.DELETE);
@@ -129,6 +168,14 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
     return rows.size();
   }
 
+  /**
+   * replaceEncryptedPassword 를 부를 때마다 행을 보기 전에 이것을 돌린다 (호출 기록과 failNext 다음). 다시 암호화가 행을 읽은 뒤와 쓰기 전
+   * 사이의 다른 쓰기, 또는 중간에 멈춘 실행(예외)을 흉내 낸다.
+   */
+  void beforeReplace(Runnable action) {
+    beforeReplace = Objects.requireNonNull(action, "action");
+  }
+
   /** 다음 그 메서드 호출 하나를 이 분류로 실패시킨다 (아무것도 바꾸지 않고). */
   void failNext(Method method, ConnectionStoreException.Kind kind) {
     failures.put(method, kind);
@@ -139,10 +186,15 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
     return List.copyOf(calls);
   }
 
-  /** 쓰기 호출(insert, update, delete) 수. 실패한 호출도 센다. */
+  /** 쓰기 호출(insert, update, replaceEncryptedPassword, delete) 수. 실패한 호출도 센다. */
   long writes() {
     return calls.stream()
-        .filter(call -> call == Method.INSERT || call == Method.UPDATE || call == Method.DELETE)
+        .filter(
+            call ->
+                call == Method.INSERT
+                    || call == Method.UPDATE
+                    || call == Method.REPLACE_PASSWORD
+                    || call == Method.DELETE)
         .count();
   }
 

@@ -27,10 +27,9 @@ CHECK="$SCRIPT_DIR/junit-check.sh"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/queryhub-junit-selftest.XXXXXX")"
 # 읽기 권한을 뺀 픽스처(chmod 000)가 있으므로 지우기 전에 권한을 되돌린다. chmod 는 그 픽스처를 지울 수 있게 돕기만 하므로
-#   실패해도 trap 을 멈추지 않는다(P1-12e3): chmod 의 오류와 경고 한 줄을 표준 오류에 남기고 rm -rf 는 늘 돈다. rm 이 실패하면
-#   set -e 때문에 selftest 는 그대로 0 이 아닌 값으로 끝난다. CI 실행 48908786281 의 Windows(이미지 windows-2025-vs2026
-#   20261207.335.1, Git 2.56.1.windows.2)에서 이 trap 이 「selftest: PASS」 뒤에 실패했고 rm: 줄이 없어 chmod 가 실패했다고
-#   추론한다(확인하지 않은 추론이다. 후보는 i6 의 네이티브 깨진 심볼릭 링크, chmod 000 픽스처, adr-link). 다음 CI 의 경고 줄이 보여 준다.
+#   best effort 다: 실패해도 trap 을 멈추지 않고 chmod 의 오류와 경고 한 줄을 표준 오류에 남기며 rm -rf 는 늘 돈다. rm 은 엄격하다:
+#   rm 이 실패하면 set -e 때문에 selftest 는 그대로 0 이 아닌 값으로 끝난다. Windows CI 의 러너에서 chmod -R 이 실패하고 rm -rf 는
+#   성공한 것을 확인했다(실행 기록은 docs/TEST_PLAN.md 「CI」).
 trap 'chmod -R u+rwX "$WORK" || echo "selftest: 경고: 정리 전 권한 되돌리기(chmod -R u+rwX)가 실패했다. 정리(rm -rf)는 계속한다" >&2; rm -rf "$WORK"' EXIT
 
 # write_xml DIR NAME TESTS SKIPPED FAILURES ERRORS
@@ -570,9 +569,8 @@ mkdir -p "$NO_SHA_BIN"
 #   find -exec, awk 의 system(), env 를 거치지 않는다). CI 실행 48815485289(2026-12-11)의 Windows 에서 d11 이 이 심으로 통과했다.
 # P1-12e1 은 원인을 보려고 d11 전에 진단 줄을 출력했고, 그 진단은 CI 실행 48815485289 의 Windows 에서 한 번 돌았다. P1-07b 의
 #   방식으로 복사한 dirname 은 PATH 가 그 디렉터리뿐일 때 exit 127 이고 표준 출력과 표준 오류가 비어 있었으며, ldd 와 cygcheck 는
-#   찾지 못한 DLL 을 보고하지 않았다(복사한 도구가 시작하지 못하는 까닭은 여전히 모른다). 같은 실행의 selftest 는 PASS 를 찍은
-#   뒤 exit 1 로 끝났다. 진단이 $WORK 아래에 만든 디렉터리(복사한 dirname 과 msys-*.dll, ldd·cygcheck 실행) 때문에 EXIT trap 이
-#   실패했을 가능성이 크다고 보고(확인하지 않은 추론이다) P1-12e2 에서 진단을 뺐다. 실행 기록은 docs/TEST_PLAN.md 「CI」에 있다.
+#   찾지 못한 DLL 을 보고하지 않았다(복사한 도구가 시작하지 못하는 까닭은 여전히 모른다). P1-12e2 에서 진단을 뺐다. 그 무렵 Windows 의
+#   selftest 가 PASS 뒤 exit 1 로 끝난 원인은 진단이 아니라 EXIT trap 의 chmod 였다(위 trap 주석). 실행 기록은 docs/TEST_PLAN.md 「CI」에 있다.
 case "$(uname -s)" in
   MINGW* | MSYS*)
     # 심은 '/' 로 시작하는 경로(진짜 파일)만 받는다. 찾지 못했거나 같은 이름의 함수·내장 명령이라 이름만 나오면 심을 만들지 않고,

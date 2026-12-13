@@ -14,6 +14,7 @@ import com.queryhub.application.connection.DatabaseProvider;
 import com.queryhub.application.connection.StoredConnectionRow;
 import com.queryhub.application.connection.TestConnectionUseCase;
 import com.queryhub.application.secret.SecretCipher;
+import com.queryhub.application.secret.SecretCipherException;
 import com.queryhub.application.secret.SecretContext;
 import com.queryhub.domain.connection.ConnectionCatalogException;
 import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
@@ -374,6 +375,12 @@ class ConnectionAdminControllerTest {
     }
 
     @Override
+    public boolean replaceEncryptedPassword(
+        ConnectionId id, long expectedVersion, String expectedEncrypted, String newEncrypted) {
+      throw new UnsupportedOperationException("관리 API 는 다시 암호화를 부르지 않는다");
+    }
+
+    @Override
     public void delete(ConnectionId id) {
       if (rows.remove(id) == null) {
         throw new ConnectionStoreException(ConnectionStoreException.Kind.NOT_FOUND);
@@ -408,7 +415,17 @@ class ConnectionAdminControllerTest {
 
     @Override
     public boolean needsReencryption(String stored) {
+      keyId(stored);
       return false;
+    }
+
+    /** 이 가짜가 만든 값({@code qh1.test.…})의 키 ID 는 {@code test} 다. 다른 값은 진짜 암호기처럼 MALFORMED 다. */
+    @Override
+    public String keyId(String stored) {
+      if (stored == null || !stored.startsWith("qh1.test.")) {
+        throw new SecretCipherException(SecretCipherException.Reason.MALFORMED);
+      }
+      return "test";
     }
 
     @Override

@@ -41,6 +41,7 @@ import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy;
 
 /**
  * P1-06 AC5, AC9, AC11, AC14 (단위, Docker 없이): Metadata 저장소(SQLite) 문제는 기동을 웹 서버가 포트를 열기 전에 멈춘다.
@@ -55,6 +56,8 @@ import org.springframework.context.ConfigurableApplicationContext;
  *   <li>기동 설정 검사 다음의 방어선 (P1-12e 리뷰 A-R1 (b), A-R2, ADR-034 결정 4): 기동 설정 검사 뒤에 들어온 서블릿 컨텍스트 매개변수의
  *       설정은 풀을 쓰기 전의 다시 보기(두 번째 방어선)가, 설정이 아닌 길(코드)로 약해진 풀 연결은 풀 연결 검사(MetadataPoolCheck 의 PRAGMA
  *       검사)가 Flyway 전에 거부한다.
+ *   <li>{@code spring.datasource.connection-fetch=lazy} 로 Boot 가 감싼 풀에서도 데이터 소스 속성의 거부와 최대 풀 크기만큼의
+ *       연결 검사가 그대로다 (P1-12e 리뷰 A2-R2).
  *   <li>V1 의 체크섬이 다른 저장소는 Flyway 검증이 거부한다.
  * </ul>
  *
@@ -135,6 +138,9 @@ class MetadataStartupFailureTest {
   /** P1-07: 거부 메시지는 런타임이 정하는 설정을 모두(open_mode 포함) 이름으로만 든다. 넘긴 값은 메시지에 없다. */
   private static final String MANAGED_KEY_LIST =
       "(런타임이 정하는 설정: journal_mode, synchronous, foreign_keys, busy_timeout, transaction_mode, open_mode)";
+
+  /** P1-12e 리뷰 A2-R2: Boot 가 dataSource 빈을 LazyConnectionDataSourceProxy 로 감싸게 하는 설정. */
+  private static final String LAZY_CONNECTION_FETCH = "--spring.datasource.connection-fetch=lazy";
 
   @Test
   void managedKeyListInTheRefusalMessageIsTheManagedKeySet() {
@@ -282,7 +288,83 @@ class MetadataStartupFailureTest {
         .hasMessageContaining("풀 연결 1/4 (Flyway 전)")
         .hasMessageContaining("synchronous=0");
     assertThat(attempt.webServerStarted()).isFalse();
+    assertStoreFileExists(dataDir);
     assertThat(tables(dataDir)).as("약해진 연결로는 마이그레이션하지 않는다").doesNotContain("app_setting");
+  }
+
+  /**
+   * P1-12e 리뷰 A2-R2: {@code spring.datasource.connection-fetch=lazy} 면 Boot 가 dataSource 빈을
+   * LazyConnectionDataSourceProxy 로 감싸고, 풀 검사는 감싼 것을 받는다. 데이터 소스 속성으로 넘긴 SQLite 설정은 그래도 이름으로
+   * 거부된다(고치기 전에는 이 거부를 건너뛰고 연결 하나의 PRAGMA 검사가 「풀 연결 1/1」로 잡았다).
+   */
+  @Test
+  void withLazyConnectionFetchManagedDataSourcePropertiesAreStillRefusedByName() {
+    Path dataDir = tmp.resolve("data");
+
+    StartupAttempt attempt =
+        start(
+            false,
+            "desktop",
+            withDataDir(
+                dataDir,
+                LAZY_CONNECTION_FETCH,
+                "--spring.datasource.hikari.data-source-properties.journal_mode=OFF"));
+
+    assertThat(attempt.failure())
+        .rootCause()
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("spring.datasource.hikari.data-source-properties.journal_mode")
+        .hasMessageContaining("런타임이 정하는 값")
+        .hasMessageContaining(MANAGED_KEY_LIST)
+        .hasMessageNotContaining("journal_mode=OFF");
+    assertThat(attempt.webServerStarted()).isFalse();
+  }
+
+  /**
+   * P1-12e 리뷰 A2-R2: 감싼 풀에서도 풀 연결 검사는 최대 풀 크기(desktop 4)만큼 본다. 설정 밖의 길로 약해진 풀은 Flyway 전에 「풀 연결
+   * 1/4」로 거부되고(고치기 전에는 1/1), 약해지지 않은 풀은 기동하며 Flyway 뒤의 검사가 연결 4 개를 확인했다고 남긴다.
+   */
+  @Test
+  void withLazyConnectionFetchThePoolCheckStillBorrowsTheMaximumPoolSize(CapturedOutput output)
+      throws Exception {
+    Path weakDataDir = tmp.resolve("weak");
+    BeanPostProcessor weakenThePool =
+        new BeanPostProcessor() {
+          @Override
+          public Object postProcessBeforeInitialization(Object bean, String beanName) {
+            if ("dataSource".equals(beanName) && bean instanceof HikariDataSource pool) {
+              pool.setConnectionInitSql("PRAGMA synchronous=OFF");
+            }
+            return bean;
+          }
+        };
+
+    StartupAttempt weak =
+        start(
+            false,
+            "desktop",
+            withDataDir(weakDataDir, LAZY_CONNECTION_FETCH),
+            context -> context.getBeanFactory().addBeanPostProcessor(weakenThePool));
+
+    assertThat(weak.failure())
+        .rootCause()
+        .isInstanceOf(MetadataStoreException.class)
+        .hasMessageContaining("풀 연결 1/4 (Flyway 전)")
+        .hasMessageContaining("synchronous=0");
+    assertThat(weak.webServerStarted()).isFalse();
+
+    Path dataDir = tmp.resolve("data");
+    try (ConfigurableApplicationContext context =
+        application(false, "desktop", new AtomicBoolean())
+            .run(arguments(withDataDir(dataDir, LAZY_CONNECTION_FETCH)))) {
+      assertThat(context.getBean("dataSource"))
+          .as("Boot 가 dataSource 를 감쌌다")
+          .isInstanceOf(LazyConnectionDataSourceProxy.class);
+      assertThat(output.getAll())
+          .contains("Metadata 저장소 풀 연결 4 개의 SQLite 설정(PRAGMA)을 확인했다")
+          .doesNotContain("Metadata 저장소 풀 연결 1 개의 SQLite 설정(PRAGMA)을 확인했다");
+    }
+    assertNoSecretInOutput(output);
   }
 
   /**
@@ -321,6 +403,7 @@ class MetadataStartupFailureTest {
                 + " 는 허용하지 않는 Metadata 풀 설정이다")
         .hasMessageNotContaining("qh_marker");
     assertThat(attempt.webServerStarted()).isFalse();
+    assertStoreFileExists(dataDir);
     assertThat(tables(dataDir)).as("마이그레이션하지 않았다").doesNotContain("app_setting");
   }
 
@@ -375,6 +458,14 @@ class MetadataStartupFailureTest {
         .as("Flyway 검증 실패")
         .containsIgnoringCase("checksum");
     assertThat(attempt.webServerStarted()).isFalse();
+  }
+
+  /**
+   * P1-12e 리뷰 B2-R5: {@link #tables} 의 연결은 없는 DB 파일을 새로 만든다. 그 결과에 doesNotContain 을 단언하기 전에 저장소 파일이
+   * 있었는지 본다(없으면 그 단언은 헛되이 통과한다).
+   */
+  private static void assertStoreFileExists(Path dataDir) {
+    assertThat(Files.isRegularFile(dataDir.resolve("queryhub.db"))).as("저장소는 풀보다 먼저 열렸다").isTrue();
   }
 
   private static List<String> tables(Path dataDir) throws Exception {

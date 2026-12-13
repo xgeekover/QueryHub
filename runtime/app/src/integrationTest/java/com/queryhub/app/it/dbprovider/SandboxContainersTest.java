@@ -441,6 +441,51 @@ class SandboxContainersTest {
         .containsExactly("[it-docker] sweep-skip /sbx-queryhub-it-oracle-00000002: status=500");
   }
 
+  /**
+   * 리뷰 C3-R2: {@code sweep-skip} 줄은 청소가 본 이름({@code /sbx-queryhub-it-} 로 시작하는 이름)을 찍는다. 목록의 첫 이름이
+   * 다른 컨테이너의 옛 링크 별명이어도 그것을 찍지 않는다. 맞는 이름이 없으면(청소는 그런 컨테이너를 지우지 않는다) 짧은 Id 다.
+   */
+  @Test
+  void theSweepSkipLineNamesTheSandboxNameNotALegacyLinkAlias() {
+    Instant now = Instant.parse("2026-12-13T08:00:00Z");
+    Long old = now.minusSeconds(3 * 3600).getEpochSecond();
+    Map<String, String> deadOwner = new HashMap<>(DockerSandbox.labels(new Owner("qh-mac", 7, 0)));
+    SandboxContainers.Listed aliased =
+        new SandboxContainers.Listed(
+            "0123456789abcdef0123456789abcdef",
+            deadOwner,
+            new String[] {"/other-app/db", "/sbx-queryhub-it-oracle-00000002"},
+            old);
+    List<String> reported = new ArrayList<>();
+
+    int swept =
+        SandboxContainers.sweep(
+            List.of(aliased),
+            now,
+            "qh-mac",
+            (pid, start) -> false,
+            id -> {
+              throw new DockerException("driver failed to remove root filesystem", 500);
+            },
+            reported::add);
+
+    assertThat(swept).isZero();
+    assertThat(reported)
+        .containsExactly("[it-docker] sweep-skip /sbx-queryhub-it-oracle-00000002: status=500");
+    assertThat(
+            SandboxContainers.sweptName(
+                new SandboxContainers.Listed(
+                    "0123456789abcdef0123456789abcdef",
+                    deadOwner,
+                    new String[] {"/other-app/db"},
+                    old)))
+        .isEqualTo("0123456789ab");
+    assertThat(
+            SandboxContainers.sweptName(
+                new SandboxContainers.Listed("id-short", deadOwner, null, old)))
+        .isEqualTo("id-short");
+  }
+
   /** 리뷰 A2-R1: Docker 오류가 아닌 실패는 청소를 실패로 둔다 (목록의 실패와 같이). */
   @Test
   void aSweepFailureThatIsNotADockerErrorStillFails() {

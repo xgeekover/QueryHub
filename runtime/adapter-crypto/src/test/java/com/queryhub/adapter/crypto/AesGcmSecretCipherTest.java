@@ -15,6 +15,8 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -376,6 +378,140 @@ class AesGcmSecretCipherTest {
         Reason.UNSUPPORTED_VERSION);
   }
 
+  // ---- P1-08c: keyId (P108-7) 와 복호화 전용 이전 키 ----
+
+  @Test
+  void keyIdReturnsTheKidOfTheKnownAnswerValueWithoutDecrypting() {
+    assertThat(cipher.keyId(KAT_STORED)).isEqualTo(TestKeys.KAT_KID);
+    // 키 목록에 없는 키 ID 도 돌려준다. UNKNOWN_KEY 는 복호화의 이유다.
+    AesGcmSecretCipher otherOnly = new AesGcmSecretCipher(TestKeys.other(), List.of());
+    assertThat(otherOnly.keyId(KAT_STORED)).isEqualTo(TestKeys.KAT_KID);
+    assertReason(() -> otherOnly.decrypt(KAT_STORED, CONTEXT), Reason.UNKNOWN_KEY);
+    // 본문을 바꾼 값도 형식이 맞으면 키 ID 를 읽는다. 인증은 복호화가 한다.
+    int index = KAT_STORED.length() - 5;
+    String tampered = replaceAt(KAT_STORED, index, KAT_STORED.charAt(index) == 'A' ? 'B' : 'A');
+    assertThat(cipher.keyId(tampered)).isEqualTo(TestKeys.KAT_KID);
+    assertReason(() -> cipher.decrypt(tampered, CONTEXT), Reason.AUTHENTICATION_FAILED);
+  }
+
+  /**
+   * AC3: keyId 는 needsReencryption 과 같은 값에서 같은 이유로 실패하고, 같은 값에서 성공한다. 머리말의 모든 한 글자 변경, 모든 잘림, 그리고
+   * 따로 고른 값을 본다.
+   */
+  @Test
+  void keyIdRefusesExactlyWhereNeedsReencryptionRefuses() {
+    List<String> inputs = new ArrayList<>();
+    inputs.addAll(
+        Arrays.asList(
+            null,
+            "",
+            "not-a-secret",
+            "qh1",
+            "qh1.",
+            "qh1..",
+            "qh2" + KAT_STORED.substring(3),
+            "qh9" + KAT_STORED.substring(3),
+            "QH1" + KAT_STORED.substring(3),
+            KAT_STORED.replace(TestKeys.KAT_KID, TestKeys.KAT_KID.toUpperCase(Locale.ROOT)),
+            KAT_STORED + ".x",
+            KAT_STORED + "=",
+            " " + KAT_STORED,
+            "qh1." + TestKeys.KAT_KID + ".AAAA",
+            KAT_STORED.replace('-', '+'),
+            KAT_STORED,
+            KAT_STORED.replace(".a4f1", ".b4f1")));
+    String alphabet = BASE64URL + ".=+/ ";
+    int bodyStart = KAT_STORED.lastIndexOf('.') + 1;
+    for (int i = 0; i < bodyStart; i++) {
+      for (char replacement : alphabet.toCharArray()) {
+        if (replacement != KAT_STORED.charAt(i)) {
+          inputs.add(replaceAt(KAT_STORED, i, replacement));
+        }
+      }
+    }
+    for (int length = 0; length < KAT_STORED.length(); length++) {
+      inputs.add(KAT_STORED.substring(0, length));
+    }
+
+    Set<Reason> seen = EnumSet.noneOf(Reason.class);
+    int accepted = 0;
+    for (String stored : inputs) {
+      Optional<Reason> fromKeyId = reasonOf(() -> cipher.keyId(stored));
+      Optional<Reason> fromNeeds = reasonOf(() -> cipher.needsReencryption(stored));
+      assertThat(fromKeyId).as("%s", stored).isEqualTo(fromNeeds);
+      if (fromKeyId.isPresent()) {
+        assertThat(fromKeyId.get()).isIn(Reason.MALFORMED, Reason.UNSUPPORTED_VERSION);
+        seen.add(fromKeyId.get());
+      } else {
+        accepted++;
+        String kid = cipher.keyId(stored);
+        assertThat(kid).matches("[0-9a-f]{16}");
+        assertThat(stored).startsWith("qh1." + kid + ".");
+        assertThat(cipher.needsReencryption(stored)).isEqualTo(!kid.equals(TestKeys.KAT_KID));
+      }
+    }
+    assertThat(seen).containsExactlyInAnyOrder(Reason.MALFORMED, Reason.UNSUPPORTED_VERSION);
+    assertThat(accepted).as("키 ID 만 다른 16진수로 바꾼 값은 형식이 맞다").isGreaterThan(2);
+  }
+
+  /**
+   * AC3, AC12 (암호기 부분): 이전 키 P 로 봉인한 값은 AesGcmSecretCipher(현재 N, 복호화 전용 [P]) 로 풀린다. 새 값은 언제나 N 이다.
+   */
+  @Test
+  void aValueSealedUnderThePreviousKeyDecryptsWithTheDecryptOnlyRing() {
+    MasterKey current = TestKeys.kat();
+    MasterKey previous = TestKeys.other();
+    String underPrevious =
+        new AesGcmSecretCipher(previous, List.of()).encrypt("previous-pw", CONTEXT);
+    AesGcmSecretCipher ring = new AesGcmSecretCipher(current, List.of(previous));
+
+    assertThat(ring.keyId(underPrevious)).isEqualTo(previous.kid());
+    assertThat(ring.needsReencryption(underPrevious)).isTrue();
+    assertThat(ring.decrypt(underPrevious, CONTEXT)).isEqualTo("previous-pw");
+    assertThat(ring.decryptChars(underPrevious, CONTEXT))
+        .containsExactly("previous-pw".toCharArray());
+    assertReason(
+        () -> ring.decrypt(underPrevious, SecretContext.databaseConnectionPassword("conn-43")),
+        Reason.AUTHENTICATION_FAILED);
+
+    // 이전 키는 복호화에만 쓴다: 새 값과 다시 암호화한 값은 현재 키 N 이다.
+    String fresh = ring.encrypt("fresh", CONTEXT);
+    String reencrypted = ring.reencrypt(underPrevious, CONTEXT);
+    for (String value : List.of(fresh, reencrypted)) {
+      assertThat(ring.keyId(value)).isEqualTo(current.kid());
+      assertThat(ring.needsReencryption(value)).isFalse();
+    }
+    assertThat(ring.decrypt(reencrypted, CONTEXT)).isEqualTo("previous-pw");
+    assertReason(
+        () -> new AesGcmSecretCipher(previous, List.of()).decrypt(fresh, CONTEXT),
+        Reason.UNKNOWN_KEY);
+    // 이전 키가 없으면 P 의 값은 풀리지 않는다.
+    assertReason(
+        () -> new AesGcmSecretCipher(current, List.of()).decrypt(underPrevious, CONTEXT),
+        Reason.UNKNOWN_KEY);
+    assertThat(ring.currentKid()).isEqualTo(current.kid());
+  }
+
+  /** AC3, AC12 (암호기 부분): 현재 키도 이전 키도 아닌 세 번째 키 ID 의 값은 UNKNOWN_KEY 다. 키를 차례로 시험하지 않는다. */
+  @Test
+  void aValueUnderAThirdKidIsUnknownKeyForTheRing() {
+    MasterKey current = TestKeys.kat();
+    MasterKey previous = TestKeys.other();
+    MasterKey third = TestKeys.third();
+    assertThat(Set.of(current.kid(), previous.kid(), third.kid())).hasSize(3);
+    String underThird = new AesGcmSecretCipher(third, List.of()).encrypt("third-pw", CONTEXT);
+    AesGcmSecretCipher ring = new AesGcmSecretCipher(current, List.of(previous));
+
+    assertThat(ring.keyId(underThird)).isEqualTo(third.kid());
+    assertThat(ring.needsReencryption(underThird)).isTrue();
+    assertReason(() -> ring.decrypt(underThird, CONTEXT), Reason.UNKNOWN_KEY);
+    assertReason(() -> ring.decryptChars(underThird, CONTEXT), Reason.UNKNOWN_KEY);
+    assertReason(() -> ring.reencrypt(underThird, CONTEXT), Reason.UNKNOWN_KEY);
+    // 머리말의 키 ID 만 이전 키로 바꾼 값은 이전 키로도 인증되지 않는다 (AAD).
+    String relabelled = underThird.replace(third.kid(), previous.kid());
+    assertReason(() -> ring.decrypt(relabelled, CONTEXT), Reason.AUTHENTICATION_FAILED);
+  }
+
   @Test
   void duplicateKidsInTheRingAreRefused() {
     assertThatThrownBy(() -> new AesGcmSecretCipher(TestKeys.kat(), List.of(TestKeys.kat())))
@@ -492,6 +628,16 @@ class AesGcmSecretCipherTest {
     assertThat(allowed).as("%s", stored).contains(e.reason());
     assertThat(e.getMessage()).isEqualTo(e.reason().message());
     return e.reason();
+  }
+
+  /** 호출이 던진 SecretCipherException 의 이유. 던지지 않으면 빈 값. */
+  private static Optional<Reason> reasonOf(ThrowingCallable call) {
+    SecretCipherException e = catchThrowableOfType(SecretCipherException.class, call);
+    if (e == null) {
+      return Optional.empty();
+    }
+    assertThat(e.getMessage()).isEqualTo(e.reason().message());
+    return Optional.of(e.reason());
   }
 
   private static void assertReason(ThrowingCallable call, Reason reason) {

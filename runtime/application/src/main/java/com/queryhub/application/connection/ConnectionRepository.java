@@ -17,8 +17,9 @@ import java.util.Optional;
  * <ul>
  *   <li>읽기({@link #find}, {@link #findAll})는 자동 커밋의 문장 하나다. 명시적 트랜잭션이나 읽기 전용 트랜잭션을 쓰지 않으므로 쓰기 잠금을
  *       기다리지 않고, 커밋되지 않은 쓰기를 보지 않는다.
- *   <li>쓰기({@link #insert}, {@link #update}, {@link #delete})는 저마다 짧은 명시적 트랜잭션 하나다. 이름 키와 버전 검사는 그
- *       안에서 한다. 저장소 SQL 만 돌리고 암호화, 업무 DB 입출력, 풀 닫기는 하지 않는다 (호출한 쪽이 트랜잭션 밖에서 한다). 실패하면 아무것도 남지 않는다.
+ *   <li>쓰기({@link #insert}, {@link #update}, {@link #replaceEncryptedPassword}, {@link #delete})는
+ *       저마다 짧은 명시적 트랜잭션 하나다. 이름 키와 버전 검사는 그 안에서 한다. 저장소 SQL 만 돌리고 암호화, 업무 DB 입출력, 풀 닫기는 하지 않는다 (호출한
+ *       쪽이 트랜잭션 밖에서 한다). 실패하면 아무것도 남지 않는다.
  *   <li>잠금 대기 시간(busy_timeout) 안에 잠금을 얻지 못하면 {@link ConnectionStoreException.Kind#BUSY} 다. 트랜잭션을
  *       시작하다 실패한 경우도 같다.
  * </ul>
@@ -62,6 +63,20 @@ public interface ConnectionRepository {
    */
   StoredConnectionRow update(
       ConnectionId id, long expectedVersion, StoredConnectionRow.Values values);
+
+  /**
+   * 비밀번호 저장 값만 바꾼다 (키 교체의 다시 암호화, P1-08c F5). 한 트랜잭션에서 문장 하나다: row_version 과 encrypted_password 가 둘
+   * 다 기대한 값일 때만 encrypted_password 를 바꾸고 row_version 을 1 늘린다. updated_at, created_at, 다른 열, 옵션 행은
+   * 그대로다 (사용자의 수정이 아니다). 버전이 늘었으므로 그 사이에 같은 행을 읽은 수정은 VERSION_CONFLICT 다.
+   *
+   * @param expectedVersion 호출한 쪽이 읽은 row_version
+   * @param expectedEncrypted 호출한 쪽이 읽은 저장 값
+   * @param newEncrypted 새 저장 값
+   * @return 바꿨으면 true. 행이 없거나 버전이나 저장 값이 다르면 false 이고 아무것도 쓰지 않는다
+   * @throws ConnectionStoreException {@code FAILED}, {@code BUSY}
+   */
+  boolean replaceEncryptedPassword(
+      ConnectionId id, long expectedVersion, String expectedEncrypted, String newEncrypted);
 
   /**
    * 행과 그 옵션 행을 지운다. 값이 규칙을 어긴 행도 지운다.

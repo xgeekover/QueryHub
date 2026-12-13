@@ -3,6 +3,7 @@ package com.queryhub.app.config.connection;
 import com.queryhub.adapter.metadata.connection.JdbcConnectionRepository;
 import com.queryhub.adapter.metadata.store.OpenedMetadataStore;
 import com.queryhub.app.config.metadata.MetadataDatabaseAutoConfiguration;
+import com.queryhub.app.config.secret.MasterKeyRing;
 import com.queryhub.application.connection.ConnectionCatalog;
 import com.queryhub.application.connection.ConnectionPools;
 import com.queryhub.application.connection.ConnectionRepository;
@@ -43,7 +44,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       DatabaseProviderConfiguration 의 조회 실행기({@link QueryExecutor})로 만든다. 카탈로그가 필요해서 여기에 있다
  *       (Metadata 저장소가 없으면 빠진다). 내부 전용이다: HTTP 엔드포인트가 없다 (사람의 결정 Q1 「내부 전용 (권장)」).
  *   <li>{@link StoredPasswordKeyReport}: 모든 싱글톤(Metadata 저장소 기동 검사와 마이그레이션 포함)을 만든 뒤, 웹 서버가 포트를 열기
- *       전에 키 보고를 한 줄 남긴다. 보고는 기동을 멈추지 않는다.
+ *       전에 돈다. 복호화 전용 이전 키({@link MasterKeyRing#hasPreviousKey()})가 있으면 저장된 비밀번호를 현재 키로 다시 암호화하고
+ *       (P1-08c, 사람의 결정 K1. 관리 엔드포인트는 없다), 그다음 키 보고를 한 줄 남긴다. 어느 쪽도 기동을 멈추지 않는다 (K4).
  * </ul>
  *
  * <p>Metadata 저장소 자동 구성 뒤에, Boot 의 트랜잭션 관리자 자동 구성 앞에 처리한다. 저장소({@link OpenedMetadataStore} 빈)가 없으면
@@ -92,9 +94,11 @@ public class ConnectionCatalogConfiguration {
     return new RunReadOnlyQueryUseCase(connectionCatalog, queryExecutor);
   }
 
+  /** 기동 때: 이전 키가 있으면 다시 암호화하고(P1-08c, K1), 그다음 키 보고. 포트를 열기 전이고 기동을 멈추지 않는다. */
   @Bean
   @Lazy(false)
-  public StoredPasswordKeyReport storedPasswordKeyReport(ConnectionCatalog connectionCatalog) {
-    return new StoredPasswordKeyReport(connectionCatalog);
+  public StoredPasswordKeyReport storedPasswordKeyReport(
+      ConnectionCatalog connectionCatalog, MasterKeyRing masterKeyRing) {
+    return new StoredPasswordKeyReport(connectionCatalog, masterKeyRing);
   }
 }

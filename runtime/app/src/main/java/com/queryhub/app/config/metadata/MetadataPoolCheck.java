@@ -21,6 +21,10 @@ import org.springframework.core.env.ConfigurableEnvironment;
  * data-source-properties 로 넘긴 런타임 설정을 거부하고, 최대 풀 크기만큼 연결을 동시에 빌려 각 연결이 검사한 DB 파일을 열었는지와 PRAGMA 를
  * 확인한다({@link MetadataDatabaseStartupCheck}). 실패하면 빈 생성이 실패하고 기동은 웹 서버가 포트를 열기 전에 멈춘다. 대상은 Boot 가
  * 만드는 이름 {@value #DATA_SOURCE_BEAN} 의 빈뿐이다.
+ *
+ * <p>이 BeanPostProcessor 는 순서가 없어 순서 있는 것들 뒤에 돈다. 그래서 {@code
+ * spring.datasource.connection-fetch=lazy} 면 Boot 가 이미 감싼 LazyConnectionDataSourceProxy 를 받는다. 두
+ * 검사는 감싼 풀을 벗겨서 Hikari 풀을 본다(P1-12e 리뷰 A2-R2, {@link MetadataDatabaseStartupCheck#hikariPool}).
  */
 final class MetadataPoolCheck implements BeanPostProcessor {
 
@@ -44,9 +48,9 @@ final class MetadataPoolCheck implements BeanPostProcessor {
   public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
     if (bean instanceof DataSource pool && DATA_SOURCE_BEAN.equals(beanName)) {
       StartupConfigurationGuard.checkPoolSettings(environment);
-      MetadataDatabaseStartupCheck.rejectManagedDataSourceProperties(pool);
-      Path dbFile = metadataStore.getObject().layout().dbFile();
       try {
+        MetadataDatabaseStartupCheck.rejectManagedDataSourceProperties(pool);
+        Path dbFile = metadataStore.getObject().layout().dbFile();
         MetadataDatabaseStartupCheck.verifyPoolConnections(pool, dbFile, "Flyway 전");
       } catch (SQLException failure) {
         throw new BeanCreationException(

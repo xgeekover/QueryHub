@@ -336,7 +336,7 @@ class BootJarIntegrationTest {
    * 키로 들어 있고, 그 클래스는 BOOT-INF/classes 에 있다. 관찰한 위치: Boot 4.1.2 의 bootJar 는 main 의 META-INF 를 JAR 의
    * 맨 위로 옮긴다 (META-INF/spring.factories, 같은 곳의 META-INF/spring/...AutoConfiguration.imports 와 같다).
    * BOOT-INF/classes/META-INF 에는 없다. java -jar 로 띄우면 맨 위의 META-INF 는 시스템 클래스 로더로 보인다. 실제로 읽히는지는 아래
-   * 두 거부 테스트가 본다.
+   * 세 거부 테스트가 본다.
    */
   @Test
   void bootJarListsTheStartupConfigurationGuardInItsSpringFactories() throws Exception {

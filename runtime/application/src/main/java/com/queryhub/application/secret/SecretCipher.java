@@ -4,7 +4,8 @@ package com.queryhub.application.secret;
  * 비밀 값(업무 DB 비밀번호 등)을 저장용 문자열로 암호화하고 되돌리는 포트 (P1-04, ADR-024).
  *
  * <p>구현은 adapter-crypto 에 있고 app 이 빈으로 조립한다. 저장 형식은 구현이 정하는 버전 붙은 ASCII 문자열이며, 암호화할 때 쓴 마스터 키의 키 ID
- * 를 담는다. 같은 평문과 문맥이라도 암호화할 때마다 다른 값이 나온다.
+ * 를 담는다. 같은 평문과 문맥이라도 암호화할 때마다 다른 값이 나온다. 형식을 아는 것은 구현뿐이다: 호출한 쪽은 저장 값을 직접 나누지 않고 키 ID 도 {@link
+ * #keyId} 로 읽는다 (P108-7).
  *
  * <p>평문은 String 으로도 char[] 로도 넘길 수 있다. 두 경로는 같은 평문을 같은 바이트(UTF-8)로 바꾸므로, nonce 가 같으면 같은 저장 값이 나온다.
  * 비밀번호처럼 오래 메모리에 남기지 않을 값은 char[] 경로({@link #encrypt(char[], SecretContext)}, {@link
@@ -84,6 +85,17 @@ public interface SecretCipher {
    * @throws SecretCipherException 형식이나 버전이 맞지 않으면
    */
   boolean needsReencryption(String stored);
+
+  /**
+   * 저장 값을 암호화한 마스터 키의 ID (P108-7). 형식만 읽고 복호화하지 않는다. 키 ID 가 키 목록(현재 키와 복호화 전용 이전 키)에 있는지는 보지 않으므로
+   * 목록에 없는 키 ID 도 돌려준다. 키 ID 는 비밀이 아니다 (ADR-024 결정 3).
+   *
+   * @return 키 ID
+   * @throws SecretCipherException {@link #needsReencryption} 과 같은 값에서 같은 이유로: 형식이 맞지 않으면 {@link
+   *     SecretCipherException.Reason#MALFORMED}, 다른 버전이면 {@link
+   *     SecretCipherException.Reason#UNSUPPORTED_VERSION}
+   */
+  String keyId(String stored);
 
   /**
    * 저장 값을 복호화해 현재 마스터 키로 다시 암호화한다 (키 교체).

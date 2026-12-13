@@ -116,7 +116,13 @@ public final class AesGcmSecretCipher implements SecretCipher {
 
   @Override
   public boolean needsReencryption(String stored) {
-    return !StoredSecretFormat.parse(stored).kid().equals(current.kid());
+    return !keyId(stored).equals(current.kid());
+  }
+
+  /** {@inheritDoc} 키 ID 는 {@link StoredSecretFormat#parse} 가 검사한 소문자 16진수 16 자다. */
+  @Override
+  public String keyId(String stored) {
+    return StoredSecretFormat.parse(stored).kid();
   }
 
   @Override

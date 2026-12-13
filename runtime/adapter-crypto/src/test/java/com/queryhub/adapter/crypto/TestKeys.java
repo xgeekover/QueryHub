@@ -16,6 +16,10 @@ final class TestKeys {
   static final String OTHER_KEY_HEX =
       "5e1f0a7c3b9d24e6812f4c0d9a7b3e65c2d81f4a6b0e937d15c8a2f60b4e7d39";
 
+  /** 세 번째 테스트 키(현재 키도 이전 키도 아닌 키, P1-08c). NOT A SECRET. */
+  static final String THIRD_KEY_HEX =
+      "9b2c47e01f6a3d8c5e70b14f2a96d3c8e1057fa42b6c9d30e8f1a5b7c2d4e690";
+
   private TestKeys() {}
 
   static MasterKey kat() {
@@ -24,5 +28,9 @@ final class TestKeys {
 
   static MasterKey other() {
     return new MasterKey(HexFormat.of().parseHex(OTHER_KEY_HEX));
+  }
+
+  static MasterKey third() {
+    return new MasterKey(HexFormat.of().parseHex(THIRD_KEY_HEX));
   }
 }

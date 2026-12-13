@@ -43,8 +43,9 @@ import org.springframework.transaction.support.TransactionOperations;
  *   <li>읽기(find, findAll)는 autocommit 의 SQL 문 하나다(LEFT JOIN 하나). 명시적 트랜잭션이나 읽기 전용 트랜잭션을 쓰지 않는다:
  *       저장소는 transaction_mode=IMMEDIATE 라서 트랜잭션은 시작할 때 쓰기 잠금을 잡는다. WAL 이라 다른 연결이 쓰는 중에도 읽기는 기다리지
  *       않고, 커밋한 행만 본다.
- *   <li>쓰기(insert, update, delete)는 각각 주입받은 {@link TransactionOperations} 의 트랜잭션 하나다. 그 안에서는 메타데이터
- *       SQL 만 돈다. ID, 이름 키, 버전 검사도 그 트랜잭션 안에서 한다. 실패한 쓰기는 아무것도 남기지 않는다(롤백).
+ *   <li>쓰기(insert, update, replaceEncryptedPassword, delete)는 각각 주입받은 {@link TransactionOperations}
+ *       의 트랜잭션 하나다. 그 안에서는 메타데이터 SQL 만 돈다. ID, 이름 키, 버전 검사도 그 트랜잭션 안에서 한다. 실패한 쓰기는 아무것도 남기지
+ *       않는다(롤백).
  *   <li>값은 검사하지 않고 열 형식 그대로 저장하고 돌려준다(name_key, database_type 포함). 도메인 규칙 검사는 application 의 카탈로그가
  *       한다.
  *   <li>시각은 Clock 의 시각을 UTC 고정 폭 문자열로 저장한다({@link StoreTimestamps}). 돌려주는 시각은 저장한 문자열의 시각이다.
@@ -119,6 +120,14 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
           + " connect_timeout_millis = :connectTimeoutMillis, max_pool_size = :maxPoolSize,"
           + " enabled = :enabled, row_version = row_version + 1, updated_at = :now"
           + " WHERE connection_id = :id AND row_version = :expectedVersion";
+
+  // 키 교체의 다시 암호화 (P1-08c F5): 비밀번호 저장 값과 버전만 바꾼다. updated_at 과 다른 열은 그대로다. 버전과 저장 값이 둘 다
+  // 호출한 쪽이 읽은 값일 때만 바꾸므로 그 사이의 수정이나 다른 다시 암호화를 덮지 않는다.
+  private static final String REPLACE_PASSWORD =
+      "UPDATE database_connection SET encrypted_password = :newEncrypted,"
+          + " row_version = row_version + 1"
+          + " WHERE connection_id = :id AND row_version = :expectedVersion"
+          + " AND encrypted_password = :expectedEncrypted";
 
   private static final String INSERT_OPTION =
       "INSERT INTO database_connection_option (connection_id, option_name, option_value)"
@@ -251,6 +260,26 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
                   return new StoredConnectionRow(
                       id, values, expectedVersion + 1, createdAt, StoreTimestamps.parse(now));
                 }));
+  }
+
+  @Override
+  public boolean replaceEncryptedPassword(
+      ConnectionId id, long expectedVersion, String expectedEncrypted, String newEncrypted) {
+    Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(expectedEncrypted, "expectedEncrypted");
+    Objects.requireNonNull(newEncrypted, "newEncrypted");
+    return guarded(
+        () ->
+            inTransaction(
+                () ->
+                    jdbcClient
+                            .sql(REPLACE_PASSWORD)
+                            .param("id", id.value())
+                            .param("expectedVersion", expectedVersion)
+                            .param("expectedEncrypted", expectedEncrypted)
+                            .param("newEncrypted", newEncrypted)
+                            .update()
+                        == 1));
   }
 
   @Override

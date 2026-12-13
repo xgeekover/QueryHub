@@ -14,6 +14,7 @@ import java.util.Properties;
 import javax.sql.DataSource;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationInitializer;
@@ -70,11 +71,26 @@ final class MetadataDatabaseStartupCheck implements InitializingBean {
   }
 
   /**
-   * 런타임이 정하는 SQLite 설정을 Hikari 데이터 소스 속성으로 넘겼으면 거부한다. 값은 메시지에 넣지 않는다. 메시지의 설정 목록은 {@link
-   * StorePragmas#MANAGED_KEYS} 에서 만든다(P1-07: open_mode 가 더해져도 목록이 어긋나지 않는다).
+   * 주 풀의 Hikari 풀. Boot 가 dataSource 빈을 감쌌으면(예: {@code spring.datasource.connection-fetch=lazy} 의
+   * LazyConnectionDataSourceProxy, MetadataPoolCheck 보다 먼저 도는 BeanPostProcessor 가 감싼다) JDBC 의
+   * {@code isWrapperFor}/{@code unwrap} 으로 벗긴다(P1-12e 리뷰 A2-R2). 그래야 아래 두 검사가 감싼 풀에서도 데이터 소스 속성을 보고
+   * 최대 풀 크기만큼 연결을 빌린다. Hikari 풀이 아니면 null 이다.
    */
-  static void rejectManagedDataSourceProperties(DataSource pool) {
-    if (!(pool instanceof HikariDataSource hikari)) {
+  static @Nullable HikariDataSource hikariPool(DataSource pool) throws SQLException {
+    if (pool instanceof HikariDataSource hikari) {
+      return hikari;
+    }
+    return pool.isWrapperFor(HikariDataSource.class) ? pool.unwrap(HikariDataSource.class) : null;
+  }
+
+  /**
+   * 런타임이 정하는 SQLite 설정을 Hikari 데이터 소스 속성으로 넘겼으면 거부한다. 값은 메시지에 넣지 않는다. 메시지의 설정 목록은 {@link
+   * StorePragmas#MANAGED_KEYS} 에서 만든다(P1-07: open_mode 가 더해져도 목록이 어긋나지 않는다). 감싼 풀은 벗겨서 본다({@link
+   * #hikariPool}).
+   */
+  static void rejectManagedDataSourceProperties(DataSource pool) throws SQLException {
+    HikariDataSource hikari = hikariPool(pool);
+    if (hikari == null) {
       return;
     }
     Properties properties = hikari.getDataSourceProperties();
@@ -97,12 +113,14 @@ final class MetadataDatabaseStartupCheck implements InitializingBean {
 
   /**
    * 풀 크기만큼 연결을 동시에 빌려 각 연결이 검사한 DB 파일을 열었는지({@code PRAGMA database_list}, {@link
-   * StorePragmas#verifyMainFile})와 PRAGMA 값을 확인하고 돌려준다. 확인한 연결 수를 돌려준다.
+   * StorePragmas#verifyMainFile})와 PRAGMA 값을 확인하고 돌려준다. 확인한 연결 수를 돌려준다. 풀 크기는 감싼 풀을 벗겨서 읽고({@link
+   * #hikariPool}), 연결은 런타임이 쓰는 그대로 {@code pool} 에서 빌린다. Hikari 풀이 아니면 연결 하나를 본다.
    *
    * @param dbFile 저장소 검사를 통과한 DB 파일 ({@code StoreLayout#dbFile()})
    */
   static int verifyPoolConnections(DataSource pool, Path dbFile, String stage) throws SQLException {
-    int size = pool instanceof HikariDataSource hikari ? hikari.getMaximumPoolSize() : 1;
+    HikariDataSource hikari = hikariPool(pool);
+    int size = hikari != null ? hikari.getMaximumPoolSize() : 1;
     List<Connection> borrowed = new ArrayList<>();
     try {
       for (int i = 1; i <= size; i++) {

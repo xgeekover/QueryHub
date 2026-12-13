@@ -7,8 +7,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import com.queryhub.application.connection.ConnectionCatalog.ConnectionInput;
 import com.queryhub.application.connection.ConnectionCatalog.KeyReport;
 import com.queryhub.application.connection.ConnectionCatalog.ListEntry;
+import com.queryhub.application.connection.ConnectionCatalog.ReencryptionResult;
 import com.queryhub.application.connection.InMemoryConnectionRepository.Method;
 import com.queryhub.application.connection.PasswordRebindPolicy.Decision;
+import com.queryhub.application.secret.SecretCipher;
 import com.queryhub.application.secret.SecretCipherException.Reason;
 import com.queryhub.application.secret.SecretContext;
 import com.queryhub.domain.connection.ConnectionCatalogException;
@@ -29,12 +31,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -1454,6 +1458,7 @@ class ConnectionCatalogTest {
     assertThat(report.otherKeyCount()).isEqualTo(3);
     assertThat(report.unreadable()).isEqualTo(2);
     assertThat(cipher.needsReencryptionCalls()).isEqualTo(7);
+    assertThat(cipher.keyIdCalls()).as("키 ID 는 다른 키의 행에서만 암호기에 묻는다 (P108-7)").isEqualTo(3);
     assertThat(cipher.decryptContexts()).isEmpty();
     assertThat(repository.calls()).containsExactly(Method.FIND_ALL);
     String text = report.toString();
@@ -1466,6 +1471,489 @@ class ConnectionCatalogTest {
                     new InMemoryConnectionRepository(events::add), cipher, providers, pools)
                 .keyReport())
         .isEqualTo(new KeyReport(0, 0, Map.of(), 0));
+  }
+
+  /**
+   * P1-08c AC4 (P108-7): 보고의 키 ID 는 암호기의 {@link SecretCipher#keyId} 가 준 값이다. 카탈로그는 저장 형식을 나누지 않는다:
+   * 암호기가 저장 값과 다른 키 ID 를 답하면 보고에 그 키 ID 가 나온다. 복호화 전용 이전 키의 행도 현재 키가 아니므로 다른 키로 센다.
+   */
+  @Test
+  void keyReportTakesTheKeyIdFromTheCipherAndCountsPreviousKeyRowsAsOtherKeys() {
+    StoredConnection a = catalog.create(In.pg(null).name("a").build(), password(secret));
+    StoredConnection b = catalog.create(In.pg(null).name("b").build(), password(secret));
+    catalog.create(In.pg(null).name("c").build(), password(secret));
+    replaceStoredValue(
+        a.id(),
+        cipher.seal(
+            RecordingSecretCipher.PREVIOUS_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(a.id(), a.settings())));
+    replaceStoredValue(
+        b.id(),
+        cipher.seal(
+            RecordingSecretCipher.UNKNOWN_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(b.id(), b.settings())));
+    clearRecorders();
+
+    KeyReport report = catalog.keyReport();
+
+    assertThat(report.total()).isEqualTo(3);
+    assertThat(report.currentKey()).isEqualTo(1);
+    assertThat(report.otherKeys())
+        .containsExactly(
+            Map.entry(RecordingSecretCipher.PREVIOUS_KID, 1),
+            Map.entry(RecordingSecretCipher.UNKNOWN_KID, 1));
+    assertThat(report.unreadable()).isZero();
+    assertThat(cipher.keyIdCalls()).isEqualTo(2);
+
+    SecretCipher renaming =
+        new SecretCipher() {
+          @Override
+          public String encrypt(String plaintext, SecretContext context) {
+            throw new AssertionError("encrypt");
+          }
+
+          @Override
+          public String encrypt(char[] plaintext, SecretContext context) {
+            throw new AssertionError("encrypt");
+          }
+
+          @Override
+          public String decrypt(String stored, SecretContext context) {
+            throw new AssertionError("decrypt");
+          }
+
+          @Override
+          public char[] decryptChars(String stored, SecretContext context) {
+            throw new AssertionError("decryptChars");
+          }
+
+          @Override
+          public boolean needsReencryption(String stored) {
+            return true;
+          }
+
+          @Override
+          public String keyId(String stored) {
+            return "kid-from-the-cipher";
+          }
+
+          @Override
+          public String reencrypt(String stored, SecretContext context) {
+            throw new AssertionError("reencrypt");
+          }
+        };
+    assertThat(
+            new ConnectionCatalog(repository, renaming, providers, pools).keyReport().otherKeys())
+        .containsExactly(Map.entry("kid-from-the-cipher", 3));
+  }
+
+  /**
+   * P1-08c AC12 (카탈로그 부분): 복호화 전용 이전 키로 암호화한 행은 PASSWORD_KEY_UNKNOWN 이 아니다. 그 행의 문맥으로 복호화해 시험한다. 키
+   * 목록에 없는 세 번째 키의 행은 그대로 PASSWORD_KEY_UNKNOWN 이다.
+   */
+  @Test
+  void aPreviousKeyRowIsReadableAndAThirdKeyRowIsStillPasswordKeyUnknown() {
+    StoredConnection previous =
+        catalog.create(In.pg(null).name("previous").build(), password(secret));
+    StoredConnection third = catalog.create(In.pg(null).name("third").build(), password(secret));
+    SecretContext previousContext =
+        ConnectionSecretContexts.password(previous.id(), previous.settings());
+    String previousValue =
+        cipher.seal(RecordingSecretCipher.PREVIOUS_KID, secret.toCharArray(), previousContext);
+    replaceStoredValue(previous.id(), previousValue);
+    replaceStoredValue(
+        third.id(),
+        cipher.seal(
+            RecordingSecretCipher.UNKNOWN_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(third.id(), third.settings())));
+    clearRecorders();
+
+    assertThat(catalog.testStored(previous.id()).succeeded()).isTrue();
+    assertThat(postgres.receivedPasswords).containsExactly(secret);
+    assertThat(cipher.decryptContexts()).containsExactly(previousContext);
+    assertThat(storedValue(previous.id())).as("시험은 저장 값을 바꾸지 않는다").isEqualTo(previousValue);
+
+    ConnectionCatalogException failure =
+        expectFailure(() -> catalog.testStored(third.id()), Kind.PASSWORD_KEY_UNKNOWN);
+    assertThat(failure.getMessage()).isEqualTo(Kind.PASSWORD_KEY_UNKNOWN.message());
+    assertThat(postgres.receivedPasswords).containsExactly(secret);
+  }
+
+  // ---- P1-08c 키 교체의 다시 암호화 (F5): AC5, AC7, AC8 ----
+
+  /**
+   * AC5: 이전 키의 행은 그 행 자신의 문맥으로 복호화해 같은 문맥으로 현재 키에 다시 암호화하고, 비밀번호 열과 버전만 바뀐다. 현재 키, 모르는 키, 손상(인증 실패,
+   * 다른 행의 문맥, 형식, 버전), 규칙 위반의 행은 바이트 그대로다. 수가 정확하다. 결과는 이전 키를 뺀(현재 키만 아는) 암호기로 열린다.
+   */
+  @Test
+  void reencryptionMovesPreviousKeyRowsUnderTheirOwnContextAndLeavesEveryOtherRowAsIs() {
+    StoredConnection prevPg =
+        catalog.create(In.pg("require").name("a-prev").build(), password(secret));
+    StoredConnection prevMaria =
+        catalog.create(In.maria(null).name("b-prev").port(3307).build(), password(newSecret));
+    StoredConnection current =
+        catalog.create(In.pg(null).name("c-current").build(), password(secret));
+    StoredConnection unknown =
+        catalog.create(In.pg(null).name("d-unknown").build(), password(secret));
+    StoredConnection tampered =
+        catalog.create(In.pg(null).name("e-tampered").build(), password(secret));
+    StoredConnection otherContext =
+        catalog.create(In.pg(null).name("f-other-context").build(), password(secret));
+    StoredConnection malformed =
+        catalog.create(In.pg(null).name("g-malformed").build(), password(secret));
+    StoredConnection newer = catalog.create(In.pg(null).name("h-newer").build(), password(secret));
+    StoredConnection invalid =
+        catalog.create(In.pg(null).name("i-invalid").build(), password(secret));
+    sealUnder(RecordingSecretCipher.PREVIOUS_KID, prevPg, secret);
+    sealUnder(RecordingSecretCipher.PREVIOUS_KID, prevMaria, newSecret);
+    sealUnder(RecordingSecretCipher.UNKNOWN_KID, unknown, secret);
+    replaceStoredValue(tampered.id(), "qh1." + RecordingSecretCipher.PREVIOUS_KID + ".notsealed");
+    replaceStoredValue(
+        otherContext.id(),
+        cipher.seal(
+            RecordingSecretCipher.PREVIOUS_KID,
+            secret.toCharArray(),
+            ConnectionSecretContexts.password(prevPg.id(), prevPg.settings())));
+    replaceStoredValue(malformed.id(), "not-a-stored-value");
+    replaceStoredValue(newer.id(), "qh2." + RecordingSecretCipher.PREVIOUS_KID + ".payload");
+    sealUnder(RecordingSecretCipher.PREVIOUS_KID, invalid, secret);
+    repository.replaceValues(
+        invalid.id(), edit(repository.row(invalid.id()).orElseThrow().values(), "host", "a/b"));
+    Map<ConnectionId, StoredConnectionRow> before = rowsById();
+    clearRecorders();
+
+    ReencryptionResult result = catalog.reencryptStoredPasswords();
+
+    assertThat(result).isEqualTo(new ReencryptionResult(9, 1, 2, 1, 4, 1, 0, 0));
+    assertThat(result.candidates()).isEqualTo(8);
+    assertThat(result.remaining()).isEqualTo(6);
+    SecretContext pgContext = ConnectionSecretContexts.password(prevPg.id(), prevPg.settings());
+    SecretContext mariaContext =
+        ConnectionSecretContexts.password(prevMaria.id(), prevMaria.settings());
+    assertThat(cipher.encryptContexts())
+        .as("행 자신의 문맥으로 암호화")
+        .containsExactly(pgContext, mariaContext);
+    assertThat(cipher.decryptContexts())
+        .as("복호화도 행 자신의 문맥이다 (다른 행의 문맥으로 봉인한 값은 그래서 열리지 않는다)")
+        .containsExactly(
+            pgContext,
+            mariaContext,
+            ConnectionSecretContexts.password(unknown.id(), unknown.settings()),
+            ConnectionSecretContexts.password(tampered.id(), tampered.settings()),
+            ConnectionSecretContexts.password(otherContext.id(), otherContext.settings()));
+    assertThat(repository.calls())
+        .containsExactly(Method.FIND_ALL, Method.REPLACE_PASSWORD, Method.REPLACE_PASSWORD);
+    assertThat(pools.closed).as("풀은 닫지 않는다 (비밀번호는 같다)").isEmpty();
+
+    Map<ConnectionId, StoredConnectionRow> after = rowsById();
+    for (StoredConnection moved : List.of(prevPg, prevMaria)) {
+      StoredConnectionRow old = before.get(moved.id());
+      StoredConnectionRow now = after.get(moved.id());
+      String value = now.values().encryptedPassword();
+      assertThat(value).startsWith("qh1." + RecordingSecretCipher.CURRENT_KID + ".");
+      assertThat(cipher.contextOf(value))
+          .isEqualTo(ConnectionSecretContexts.password(moved.id(), moved.settings()));
+      assertThat(now.version()).isEqualTo(old.version() + 1);
+      assertThat(now.createdAt()).isEqualTo(old.createdAt());
+      assertThat(now.updatedAt()).as("updated_at 은 그대로다").isEqualTo(old.updatedAt());
+      assertThat(edit(now.values(), "encryptedPassword", old.values().encryptedPassword()))
+          .as("비밀번호 열 말고는 그대로다 (옵션 포함)")
+          .isEqualTo(old.values());
+    }
+    for (StoredConnection untouched :
+        List.of(current, unknown, tampered, otherContext, malformed, newer, invalid)) {
+      assertThat(after.get(untouched.id())).isEqualTo(before.get(untouched.id()));
+    }
+
+    cipher.forgetPreviousKey();
+    assertThat(catalog.testStored(prevPg.id()).succeeded()).isTrue();
+    assertThat(catalog.testStored(prevMaria.id()).succeeded()).isTrue();
+    assertThat(postgres.receivedPasswords).containsExactly(secret);
+    assertThat(mariadb.receivedPasswords).containsExactly(newSecret);
+    expectFailure(() -> catalog.testStored(otherContext.id()), Kind.PASSWORD_KEY_UNKNOWN);
+  }
+
+  /**
+   * AC5, F5: 행마다의 저장소 실패 STORE_FAILED 는 세고 다음 행으로 간다 (기다림 없이 끝나는 실패다). 그 행은 그대로다. 행을 읽지 못하면 아무것도 쓰지
+   * 않고 실패한다. 쓰기의 STORE_BUSY 는 아래 시험이다 (P1-08c 리뷰 A-R1).
+   */
+  @Test
+  void perRowStoreFailedIsCountedAndTheRunContinues() {
+    List<StoredConnection> rows = new ArrayList<>();
+    for (String name : List.of("a", "b", "c")) {
+      StoredConnection row = catalog.create(In.pg(null).name(name).build(), password(secret));
+      sealUnder(RecordingSecretCipher.PREVIOUS_KID, row, secret);
+      rows.add(row);
+    }
+    Map<ConnectionId, StoredConnectionRow> before = rowsById();
+    List<ConnectionStoreException.Kind> failures =
+        new ArrayList<>(
+            List.of(ConnectionStoreException.Kind.FAILED, ConnectionStoreException.Kind.FAILED));
+    repository.beforeReplace(
+        () -> {
+          if (!failures.isEmpty()) {
+            throw new ConnectionStoreException(failures.remove(0));
+          }
+        });
+    clearRecorders();
+
+    assertThat(catalog.reencryptStoredPasswords())
+        .isEqualTo(new ReencryptionResult(3, 0, 1, 0, 0, 0, 0, 2));
+    assertThat(repository.calls())
+        .as("실패한 행 뒤에도 계속한다")
+        .containsExactly(
+            Method.FIND_ALL,
+            Method.REPLACE_PASSWORD,
+            Method.REPLACE_PASSWORD,
+            Method.REPLACE_PASSWORD);
+    assertThat(rowsById().get(rows.get(0).id())).isEqualTo(before.get(rows.get(0).id()));
+    assertThat(rowsById().get(rows.get(1).id())).isEqualTo(before.get(rows.get(1).id()));
+    assertThat(storedValue(rows.get(2).id()))
+        .startsWith("qh1." + RecordingSecretCipher.CURRENT_KID + ".");
+
+    for (ConnectionStoreException.Kind kind :
+        List.of(ConnectionStoreException.Kind.BUSY, ConnectionStoreException.Kind.FAILED)) {
+      repository.failNext(Method.FIND_ALL, kind);
+      expectFailure(catalog::reencryptStoredPasswords, STORE_KINDS.get(kind));
+    }
+    assertThat(repository.calls())
+        .as("행을 읽지 못하면 쓰지 않는다")
+        .containsExactly(Method.FIND_ALL, Method.FIND_ALL);
+  }
+
+  /**
+   * P1-08c 리뷰 A-R1: 쓰기가 처음 STORE_BUSY 로 끝나면 그 뒤로는 쓰지 않는다 (행마다 busy_timeout 을 기다리지 않는다). 옮길 수 있었던
+   * 나머지 행은 암호화하지 않고 저장소 실패로 센다. 현재 키와 모르는 키의 행은 그대로 센다. 모든 행은 바이트 그대로이고, 다음 실행이 남은 행을 옮긴다.
+   */
+  @Test
+  void theFirstBusyWriteStopsFurtherWritesAndTheRestCountAsStoreFailed() {
+    Map<String, StoredConnection> rows = new LinkedHashMap<>();
+    for (String name : List.of("a-busy", "b-prev", "c-current", "d-prev", "e-unknown", "f-prev")) {
+      rows.put(name, catalog.create(In.pg(null).name(name).build(), password(secret)));
+    }
+    for (String name : List.of("a-busy", "b-prev", "d-prev", "f-prev")) {
+      sealUnder(RecordingSecretCipher.PREVIOUS_KID, rows.get(name), secret);
+    }
+    sealUnder(RecordingSecretCipher.UNKNOWN_KID, rows.get("e-unknown"), secret);
+    Map<ConnectionId, StoredConnectionRow> before = rowsById();
+    AtomicInteger writes = new AtomicInteger();
+    repository.beforeReplace(
+        () -> {
+          if (writes.incrementAndGet() == 1) {
+            throw new ConnectionStoreException(ConnectionStoreException.Kind.BUSY);
+          }
+        });
+    clearRecorders();
+
+    ReencryptionResult result = catalog.reencryptStoredPasswords();
+
+    assertThat(result)
+        .as("a 는 BUSY, b·d·f 는 쓰지 않아 저장소 실패, c 는 현재 키, e 는 모르는 키")
+        .isEqualTo(new ReencryptionResult(6, 1, 0, 1, 0, 0, 0, 4));
+    assertThat(result.remaining()).isEqualTo(5);
+    assertThat(writes.get()).as("쓰기 시도는 정확히 한 번").isEqualTo(1);
+    assertThat(repository.calls()).containsExactly(Method.FIND_ALL, Method.REPLACE_PASSWORD);
+    assertThat(cipher.encryptContexts())
+        .as("BUSY 뒤의 행은 암호화하지 않는다")
+        .containsExactly(
+            ConnectionSecretContexts.password(
+                rows.get("a-busy").id(), rows.get("a-busy").settings()));
+    assertThat(rowsById()).as("모든 행이 바이트 그대로다").isEqualTo(before);
+
+    repository.beforeReplace(() -> {});
+    assertThat(catalog.reencryptStoredPasswords())
+        .as("다음 실행(다음 기동)은 남은 이전 키의 행을 옮긴다")
+        .isEqualTo(new ReencryptionResult(6, 1, 4, 1, 0, 0, 0, 0));
+    for (String name : List.of("a-busy", "b-prev", "d-prev", "f-prev")) {
+      assertThat(storedValue(rows.get(name).id()))
+          .as(name)
+          .startsWith("qh1." + RecordingSecretCipher.CURRENT_KID + ".");
+    }
+  }
+
+  /** P1-08c 리뷰 A-R1: STORE_FAILED 는 계속 가고, 그 뒤의 첫 STORE_BUSY 에서 쓰기를 멈춘다. 앞에서 옮긴 행은 그대로 현재 키다. */
+  @Test
+  void aBusyWriteAfterSuccessfulAndFailedWritesStopsOnlyTheRowsAfterIt() {
+    List<StoredConnection> rows = new ArrayList<>();
+    for (String name : List.of("a", "b", "c", "d", "e")) {
+      StoredConnection row = catalog.create(In.pg(null).name(name).build(), password(secret));
+      sealUnder(RecordingSecretCipher.PREVIOUS_KID, row, secret);
+      rows.add(row);
+    }
+    List<Optional<ConnectionStoreException.Kind>> outcomes =
+        new ArrayList<>(
+            List.of(
+                Optional.empty(),
+                Optional.of(ConnectionStoreException.Kind.FAILED),
+                Optional.of(ConnectionStoreException.Kind.BUSY)));
+    repository.beforeReplace(
+        () -> {
+          Optional<ConnectionStoreException.Kind> next =
+              outcomes.isEmpty() ? Optional.empty() : outcomes.remove(0);
+          next.ifPresent(
+              kind -> {
+                throw new ConnectionStoreException(kind);
+              });
+        });
+    clearRecorders();
+
+    assertThat(catalog.reencryptStoredPasswords())
+        .isEqualTo(new ReencryptionResult(5, 0, 1, 0, 0, 0, 0, 4));
+    assertThat(repository.calls())
+        .as("a 는 쓰고, b 는 FAILED 로 계속, c 는 BUSY 로 멈춤, d·e 는 쓰지 않는다")
+        .containsExactly(
+            Method.FIND_ALL,
+            Method.REPLACE_PASSWORD,
+            Method.REPLACE_PASSWORD,
+            Method.REPLACE_PASSWORD);
+    assertThat(outcomes).isEmpty();
+    assertThat(storedValue(rows.get(0).id()))
+        .startsWith("qh1." + RecordingSecretCipher.CURRENT_KID + ".");
+    for (StoredConnection row : rows.subList(1, rows.size())) {
+      assertThat(storedValue(row.id()))
+          .startsWith("qh1." + RecordingSecretCipher.PREVIOUS_KID + ".");
+    }
+  }
+
+  /**
+   * AC7: 다시 암호화가 행을 읽은 뒤 쓰기 전에 관리자의 수정이 커밋되면 그 행은 동시 변경으로 건너뛰고 수정의 값이 남는다. 저장 값을 그대로 두는 수정(KEEP)도
+   * 버전이 늘었으므로 덮지 않는다.
+   */
+  @Test
+  void anAdminUpdateBetweenReadAndWriteWinsAndTheRowIsSkipped() {
+    StoredConnection keep = catalog.create(In.pg(null).name("a-keep").build(), password(secret));
+    StoredConnection change =
+        catalog.create(In.pg(null).name("b-change").build(), password(secret));
+    String keptValue = sealUnder(RecordingSecretCipher.PREVIOUS_KID, keep, secret);
+    sealUnder(RecordingSecretCipher.PREVIOUS_KID, change, secret);
+    List<Runnable> adminWrites =
+        new ArrayList<>(
+            List.of(
+                () -> catalog.update(keep.id(), 1, In.pg(null).name("a-renamed").build(), null),
+                () ->
+                    catalog.update(
+                        change.id(),
+                        1,
+                        In.pg(null).name("b-change").build(),
+                        password(newSecret))));
+    repository.beforeReplace(
+        () -> {
+          if (!adminWrites.isEmpty()) {
+            adminWrites.remove(0).run();
+          }
+        });
+
+    assertThat(catalog.reencryptStoredPasswords())
+        .isEqualTo(new ReencryptionResult(2, 0, 0, 0, 0, 0, 2, 0));
+
+    StoredConnectionRow kept = repository.row(keep.id()).orElseThrow();
+    assertThat(kept.values().name()).isEqualTo("a-renamed");
+    assertThat(kept.values().encryptedPassword()).as("KEEP 이 쓴 값 그대로").isEqualTo(keptValue);
+    assertThat(kept.version()).isEqualTo(2);
+    StoredConnectionRow changed = repository.row(change.id()).orElseThrow();
+    assertThat(cipher.plaintextOf(changed.values().encryptedPassword())).isEqualTo(newSecret);
+    assertThat(changed.version()).isEqualTo(2);
+
+    repository.beforeReplace(() -> {});
+    assertThat(catalog.reencryptStoredPasswords())
+        .as("다음 실행은 남은 이전 키의 행을 옮긴다")
+        .isEqualTo(new ReencryptionResult(2, 1, 1, 0, 0, 0, 0, 0));
+  }
+
+  /** AC7: 다시 암호화가 먼저 커밋되면 그 전에 읽은 버전으로 하는 수정은 VERSION_CONFLICT 이고 아무것도 쓰지 않는다. */
+  @Test
+  void afterAReencryptionAnUpdateWithTheVersionReadBeforeIsAVersionConflict() {
+    StoredConnection row = catalog.create(In.pg(null).name("a").build(), password(secret));
+    sealUnder(RecordingSecretCipher.PREVIOUS_KID, row, secret);
+    long readByTheAdmin = catalog.get(row.id()).version();
+
+    assertThat(catalog.reencryptStoredPasswords().reencrypted()).isEqualTo(1);
+    String reencrypted = storedValue(row.id());
+
+    expectFailure(
+        () -> catalog.update(row.id(), readByTheAdmin, In.pg(null).name("x").build(), null),
+        Kind.VERSION_CONFLICT);
+    expectFailure(
+        () ->
+            catalog.update(
+                row.id(), readByTheAdmin, In.pg(null).name("x").build(), password(newSecret)),
+        Kind.VERSION_CONFLICT);
+    assertThat(storedValue(row.id())).isEqualTo(reencrypted);
+    assertThat(catalog.get(row.id()).version()).isEqualTo(readByTheAdmin + 1);
+    assertThat(
+            catalog
+                .update(row.id(), readByTheAdmin + 1, In.pg(null).name("x").build(), null)
+                .version())
+        .isEqualTo(readByTheAdmin + 2);
+  }
+
+  /**
+   * AC8: 두 번째 실행은 0 행이고 아무것도 쓰지 않는다. k 행 뒤에 멈춘 실행(저장소가 예외를 던진다)은 앞의 k 행을 현재 키로, 나머지를 이전 키로 남기고 모든
+   * 행은 현재 키와 이전 키를 아는 암호기로 열린다. 다시 실행하면 끝난다.
+   */
+  @Test
+  void aRunThatStopsAfterKRowsLeavesEveryRowReadableAndARerunFinishesIdempotently() {
+    List<StoredConnection> rows = new ArrayList<>();
+    for (String name : List.of("a", "b", "c", "d", "e")) {
+      StoredConnection row = catalog.create(In.pg(null).name(name).build(), password(secret));
+      sealUnder(RecordingSecretCipher.PREVIOUS_KID, row, secret);
+      rows.add(row);
+    }
+    int k = 2;
+    AtomicInteger replaces = new AtomicInteger();
+    repository.beforeReplace(
+        () -> {
+          if (replaces.incrementAndGet() > k) {
+            throw new IllegalStateException("simulated crash");
+          }
+        });
+
+    assertThat(catchThrowable(catalog::reencryptStoredPasswords))
+        .isExactlyInstanceOf(IllegalStateException.class);
+
+    for (int i = 0; i < rows.size(); i++) {
+      String kid = i < k ? RecordingSecretCipher.CURRENT_KID : RecordingSecretCipher.PREVIOUS_KID;
+      assertThat(storedValue(rows.get(i).id())).as("row %d", i).startsWith("qh1." + kid + ".");
+      assertThat(catalog.testStored(rows.get(i).id()).succeeded()).isTrue();
+    }
+
+    repository.beforeReplace(() -> {});
+    assertThat(catalog.reencryptStoredPasswords())
+        .isEqualTo(new ReencryptionResult(5, k, 5 - k, 0, 0, 0, 0, 0));
+    Map<ConnectionId, StoredConnectionRow> done = rowsById();
+    clearRecorders();
+
+    assertThat(catalog.reencryptStoredPasswords())
+        .isEqualTo(new ReencryptionResult(5, 5, 0, 0, 0, 0, 0, 0));
+    assertThat(repository.calls()).as("두 번째 실행은 읽기만 한다").containsExactly(Method.FIND_ALL);
+    assertThat(cipher.decryptContexts()).isEmpty();
+    assertThat(rowsById()).isEqualTo(done);
+    cipher.forgetPreviousKey();
+    for (StoredConnection row : rows) {
+      assertThat(catalog.testStored(row.id()).succeeded()).isTrue();
+    }
+  }
+
+  private String sealUnder(String kid, StoredConnection connection, String plaintext) {
+    String stored =
+        cipher.seal(
+            kid,
+            plaintext.toCharArray(),
+            ConnectionSecretContexts.password(connection.id(), connection.settings()));
+    replaceStoredValue(connection.id(), stored);
+    return stored;
+  }
+
+  private Map<ConnectionId, StoredConnectionRow> rowsById() {
+    Map<ConnectionId, StoredConnectionRow> rows = new HashMap<>();
+    for (StoredConnectionRow row : repository.findAll()) {
+      rows.put(row.connectionId(), row);
+    }
+    repository.clearCalls();
+    return rows;
   }
 
   // ---- 도우미 ----

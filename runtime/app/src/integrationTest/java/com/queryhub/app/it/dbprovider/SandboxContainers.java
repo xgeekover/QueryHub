@@ -66,7 +66,10 @@ final class SandboxContainers {
   /** 컨테이너를 만들 때 데몬에 묻는 일. 시험({@code SandboxContainersTest})은 Docker 없는 가짜를 준다. */
   interface Daemon {
 
-    /** JVM 마다 한 번: 방식, 청소, 방식 줄. 그 뒤로는 같은 결과를 돌려준다. */
+    /**
+     * JVM 마다 한 번: 방식, 청소, 방식 줄. 그 뒤로는 같은 결과를 돌려준다. 실패도 기억한다(실제 데몬의 {@code prepareFailure}, 리뷰
+     * A2-R1): 처음 준비가 실패하면(예: 목록의 실패) 그 뒤의 호출은 청소를 다시 하지 않고 그 실패를 원인으로 실패한다.
+     */
     Decision prepare();
 
     /** 실행 중인 컨테이너가 데몬에서 연 호스트 포트 (PublicPort). */
@@ -131,7 +134,7 @@ final class SandboxContainers {
     void start(Runnable doStart) {
       try {
         DockerSandbox.startWithBindRetry(
-            DockerSandbox.MAX_START_ATTEMPTS, doStart, failure -> removeAttempts(0));
+            DockerSandbox.MAX_START_ATTEMPTS, doStart, failure -> removeAttempts());
         removeEarlierAttemptsBestEffort();
       } finally {
         attemptNames.clear();
@@ -155,11 +158,10 @@ final class SandboxContainers {
       }
     }
 
-    /** 만든 이름들 가운데 마지막 {@code keepLast} 개를 빼고 지운다. */
-    private void removeAttempts(int keepLast) {
-      List<String> all = List.copyOf(attemptNames);
+    /** 실패한 시도 뒤: 지금 기동에서 만든 이름의 컨테이너를 모두 지운다. */
+    private void removeAttempts() {
+      List<String> names = List.copyOf(attemptNames);
       attemptNames.clear();
-      List<String> names = all.subList(0, Math.max(0, all.size() - keepLast));
       RuntimeException first = null;
       for (String name : names) {
         try {
@@ -282,15 +284,31 @@ final class SandboxContainers {
       } catch (NotFoundException | ConflictException gone) {
         // 그사이 다른 곳에서 지워졌거나 지우는 중이다 (같이 시작한 다른 JVM 의 청소).
       } catch (DockerException failure) {
-        String name =
-            container.names() == null || container.names().length == 0
-                ? container.id()
-                : container.names()[0];
         report.accept(
-            DockerSandbox.MODE_LINE_PREFIX + "sweep-skip " + name + ": " + status(failure));
+            DockerSandbox.MODE_LINE_PREFIX
+                + "sweep-skip "
+                + sweptName(container)
+                + ": "
+                + status(failure));
       }
     }
     return swept;
+  }
+
+  /**
+   * {@code sweep-skip} 줄의 이름 (리뷰 C3-R2): 청소가 본 이름, 곧 {@code /sbx-queryhub-it-} 로 시작하는 첫 이름이다. 목록의 첫
+   * 이름은 다른 컨테이너의 옛 링크 별명({@code /<다른 컨테이너>/<별명>})일 수 있어 쓰지 않는다. 맞는 이름이 없으면 짧은 Id(12 자)다.
+   */
+  static String sweptName(Listed container) {
+    if (container.names() != null) {
+      for (String name : container.names()) {
+        if (name != null && name.startsWith("/" + DockerSandbox.NAME_PREFIX)) {
+          return name;
+        }
+      }
+    }
+    String id = container.id();
+    return id.length() > 12 ? id.substring(0, 12) : id;
   }
 
   /** 경고 줄의 상태: Docker 오류면 HTTP 상태 번호, 아니면 예외 클래스 이름 (메시지는 넣지 않는다). */

@@ -10,11 +10,14 @@ import com.queryhub.app.support.TestSqlite;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy;
 import org.springframework.mock.web.MockServletContext;
 import org.springframework.web.context.support.ServletContextPropertySource;
 import org.springframework.web.context.support.StandardServletEnvironment;
@@ -139,6 +142,60 @@ class MetadataPoolConnectionCheckTest {
 
       assertThat(check.postProcessAfterInitialization(pool, "otherDataSource")).isSameAs(pool);
     }
+  }
+
+  /**
+   * P1-12e 리뷰 A2-R2: {@code spring.datasource.connection-fetch=lazy} 면 Boot 가 dataSource 를
+   * LazyConnectionDataSourceProxy 로 감싼 뒤에 두 검사가 그것을 받는다. 두 검사는 감싼 풀을 벗겨서 데이터 소스 속성을 거부하고 최대 풀
+   * 크기만큼(여기서는 2) 연결을 본다. 고치기 전에는 거부를 건너뛰고 연결 하나만 보았다. 실제 기동은 MetadataStartupFailureTest 가 본다.
+   */
+  @Test
+  void aWrappedPoolIsUnwrappedForTheManagedPropertyRefusalAndThePoolSize() throws Exception {
+    Path checked = checkedDatabase();
+
+    try (HikariDataSource pool = pool("jdbc:sqlite:" + checked + "?" + StoreLayout.URL_OPTIONS)) {
+      DataSource wrapped = new LazyConnectionDataSourceProxy(pool);
+      assertThat(MetadataDatabaseStartupCheck.hikariPool(wrapped)).isSameAs(pool);
+      assertThat(MetadataDatabaseStartupCheck.verifyPoolConnections(wrapped, checked, "Flyway 전"))
+          .as("감싼 풀에서도 최대 풀 크기만큼 본다")
+          .isEqualTo(2);
+    }
+
+    try (HikariDataSource pool = pool("jdbc:sqlite:" + checked + "?" + StoreLayout.URL_OPTIONS)) {
+      pool.setConnectionInitSql("PRAGMA synchronous=OFF");
+      DataSource wrapped = new LazyConnectionDataSourceProxy(pool);
+      assertThatThrownBy(
+              () ->
+                  MetadataDatabaseStartupCheck.verifyPoolConnections(wrapped, checked, "Flyway 후"))
+          .isInstanceOf(MetadataStoreException.class)
+          .hasMessageContaining("풀 연결 1/2 (Flyway 후)")
+          .hasMessageContaining("synchronous=0");
+    }
+
+    try (HikariDataSource pool = pool("jdbc:sqlite:" + checked + "?" + StoreLayout.URL_OPTIONS)) {
+      pool.addDataSourceProperty("journal_mode", "DELETE");
+      DataSource wrapped = new LazyConnectionDataSourceProxy(pool);
+      assertThatThrownBy(
+              () -> MetadataDatabaseStartupCheck.rejectManagedDataSourceProperties(wrapped))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("spring.datasource.hikari.data-source-properties.journal_mode")
+          .hasMessageContaining("런타임이 정하는 값")
+          .hasMessageNotContaining("DELETE");
+      assertThat(pool.isRunning()).as("거부는 풀 연결을 빌리지 않는다").isFalse();
+    }
+  }
+
+  /** 대조 (A2-R2): Hikari 풀이 아니고 Hikari 풀을 감싸지도 않은 DataSource 는 거부 검사를 건너뛰고 연결 하나만 본다(고치기 전과 같다). */
+  @Test
+  void aDataSourceThatIsNotAHikariPoolIsCheckedOnOneConnection() throws Exception {
+    Path checked = checkedDatabase();
+    DataSource plain =
+        new DriverManagerDataSource("jdbc:sqlite:" + checked + "?" + StoreLayout.URL_OPTIONS);
+
+    assertThat(MetadataDatabaseStartupCheck.hikariPool(plain)).isNull();
+    MetadataDatabaseStartupCheck.rejectManagedDataSourceProperties(plain);
+    assertThat(MetadataDatabaseStartupCheck.verifyPoolConnections(plain, checked, "Flyway 전"))
+        .isEqualTo(1);
   }
 
   private Path checkedDatabase() throws Exception {

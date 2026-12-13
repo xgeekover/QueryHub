@@ -17,5 +17,14 @@ public final class TestMasterKey {
   /** {@code key=value} 형식의 속성. */
   public static final String PROPERTY = "queryhub.master-key=" + VALUE;
 
+  /**
+   * 고정 테스트 이전 키(복호화 전용, P1-08c). {@link #VALUE} 와 다르고 모든 바이트가 같지 않으며 테스트 관리자 토큰과 다르다. NOT A SECRET.
+   */
+  public static final String PREVIOUS_VALUE =
+      "f0e1d2c3b4a5968778695a4b3c2d1e0f0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+  /** 이전 키의 {@code key=value} 형식 속성 (QUERYHUB_MASTER_KEY_PREVIOUS 의 느슨한 바인딩). */
+  public static final String PREVIOUS_PROPERTY = "queryhub.master-key-previous=" + PREVIOUS_VALUE;
+
   private TestMasterKey() {}
 }

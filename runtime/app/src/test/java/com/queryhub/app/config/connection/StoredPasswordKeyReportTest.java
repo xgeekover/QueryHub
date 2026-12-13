@@ -11,11 +11,14 @@ import ch.qos.logback.core.read.ListAppender;
 import com.queryhub.adapter.crypto.AesGcmSecretCipher;
 import com.queryhub.adapter.crypto.MasterKey;
 import com.queryhub.app.QueryHubApplication;
+import com.queryhub.app.config.connection.StoredPasswordKeyReport.Reencryption;
 import com.queryhub.app.support.TestAdminToken;
 import com.queryhub.app.support.TestComponentScanExclusion;
 import com.queryhub.app.support.TestMasterKey;
 import com.queryhub.app.support.TestSqlite;
 import com.queryhub.application.connection.ConnectionCatalog;
+import com.queryhub.application.connection.ConnectionCatalog.KeyReport;
+import com.queryhub.application.connection.ConnectionCatalog.ReencryptionResult;
 import com.queryhub.application.connection.ConnectionRepository;
 import com.queryhub.application.connection.ConnectionStoreException;
 import com.queryhub.application.connection.StoredConnectionRow;
@@ -62,6 +65,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  *       분류나 클래스 이름만 남기고 던지지 않는다 (Queen 결정 3).
  *   <li>컨텍스트(AC11): 키 K1 로 쓴 행이 있는 저장소를 키 K2 로 띄우면 기동은 성공하고 보고 줄이 정확히 하나다 (수 1, K1 의 키 ID, 암호문 없음).
  *       그 행의 testStored 는 PASSWORD_KEY_UNKNOWN 이다. 보고 중 저장소가 실패해도 기동은 계속한다.
+ *   <li>P1-08c AC9: 이전 키가 있을 때 기동 때의 다시 암호화 줄은 키 보고보다 먼저 한 줄이고 수와 현재·이전 키 ID 만 담는다. 현재 키가 아닌 채 남은
+ *       행이 없으면 INFO, 있으면 WARN 이다. 실패해도 분류나 클래스 이름만 남기고 키 보고는 그대로 한다. 앱 기동 시험은
+ *       StoredPasswordReencryptionStartupTest 에 있다.
  * </ul>
  *
  * <p>K1 은 고정 테스트 키(TestMasterKey, NOT A SECRET)이고 K2 는 실행마다 무작위로 만든 버리는 키다.
@@ -69,6 +75,13 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 class StoredPasswordKeyReportTest {
 
   private static final String REPORT = "저장된 접속 비밀번호의 키 보고";
+
+  private static final String REENCRYPTION = "저장된 접속 비밀번호 재암호화";
+
+  /** 줄에 적는 키 ID 의 예 (키 ID 는 비밀이 아니다). */
+  private static final String CURRENT_KID = "1111111111111111";
+
+  private static final String PREVIOUS_KID = "2222222222222222";
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -136,7 +149,14 @@ class StoredPasswordKeyReportTest {
     ILoggingEvent event = appender.list.get(0);
     assertThat(event.getLevel()).isEqualTo(Level.WARN);
     assertThat(event.getFormattedMessage())
-        .startsWith(REPORT + ": 전체 4, 현재 마스터 키 1, 다른 키 2 {" + other.kid() + "=2}, 읽지 못함 1 - ");
+        .as("이전 키가 없는 기동의 안내: 이전 키를 설정하고 다시 시작하라")
+        .isEqualTo(
+            REPORT
+                + ": 전체 4, 현재 마스터 키 1, 다른 키 2 {"
+                + other.kid()
+                + "=2}, 읽지 못함 1"
+                + " - 키 목록에 없는 키나 읽지 못한 값의 비밀번호는 다시 입력해 저장해야 한다"
+                + " (이전 키의 행은 이전 키를 설정하고 다시 시작하면 현재 키로 옮겨진다)");
     for (String value : stored) {
       assertThat(event.getFormattedMessage()).doesNotContain(value);
       String body = value.substring(value.lastIndexOf('.') + 1);
@@ -180,6 +200,208 @@ class StoredPasswordKeyReportTest {
     assertThat(appender.list.get(0).getFormattedMessage())
         .isEqualTo(REPORT + "를 만들지 못했다 (기동은 계속한다): java.lang.IllegalStateException");
     assertThat(appender.list.get(0).getThrowableProxy()).isNull();
+  }
+
+  // ---- P1-08c AC9: 기동 때의 다시 암호화 줄 ----
+
+  @Test
+  void withNothingLeftOffTheCurrentKeyReencryptionIsOneInfoLineBeforeTheReport() {
+    List<String> order = new ArrayList<>();
+    StoredPasswordKeyReport startup =
+        new StoredPasswordKeyReport(
+            job(
+                () -> {
+                  order.add("reencrypt");
+                  return new ReencryptionResult(5, 2, 3, 0, 0, 0, 0, 0);
+                }),
+            () -> {
+              order.add("report");
+              return new KeyReport(5, 5, Map.of(), 0);
+            });
+
+    startup.afterSingletonsInstantiated();
+
+    assertThat(order).containsExactly("reencrypt", "report");
+    assertThat(appender.list).hasSize(2);
+    ILoggingEvent reencryption = appender.list.get(0);
+    assertThat(reencryption.getLevel()).isEqualTo(Level.INFO);
+    assertThat(reencryption.getFormattedMessage())
+        .isEqualTo(
+            reencryptionLine(
+                "전체 5, 대상 3, 다시 암호화 3, 모르는 키 0, 손상 0, 규칙 위반 0, 동시 변경으로 건너뜀 0, 저장소 실패 0"
+                    + " - 모든 행이 현재 키다. 이전 키 설정을 지우고 다시 시작해도 된다"));
+    assertThat(appender.list.get(1).getLevel()).isEqualTo(Level.INFO);
+    assertThat(appender.list.get(1).getFormattedMessage())
+        .isEqualTo(REPORT + ": 전체 5, 현재 마스터 키 5, 다른 키 0 {}, 읽지 못함 0");
+    appender.list.forEach(StoredPasswordKeyReportTest::assertCountsAndKidsOnly);
+  }
+
+  /** K4: 이전 키와 맞는 행이 하나도 없어도(대상 0) INFO 다. 행이 없는 저장소도 같다. */
+  @ParameterizedTest(name = "total {0}")
+  @CsvSource({"0", "4"})
+  void aPreviousKeyThatMatchesNoRowIsInfo(int total) {
+    new StoredPasswordKeyReport(
+            job(() -> new ReencryptionResult(total, total, 0, 0, 0, 0, 0, 0)),
+            () -> new KeyReport(total, total, Map.of(), 0))
+        .afterSingletonsInstantiated();
+
+    assertThat(appender.list).hasSize(2);
+    assertThat(appender.list.get(0).getLevel()).isEqualTo(Level.INFO);
+    assertThat(appender.list.get(0).getFormattedMessage())
+        .startsWith(reencryptionLine("전체 " + total + ", 대상 0, 다시 암호화 0, 모르는 키 0, "));
+    appender.list.forEach(StoredPasswordKeyReportTest::assertCountsAndKidsOnly);
+  }
+
+  /** F7, F10: 현재 키가 아닌 채 남은 행이 하나라도 있으면 WARN 이고 남은 수와 다시 입력하라는 안내가 붙는다. 어느 종류든 같다. */
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "unknownKey, 1, 0, 0, 0, 0",
+    "damaged, 0, 1, 0, 0, 0",
+    "invalid, 0, 0, 1, 0, 0",
+    "skippedConcurrent, 0, 0, 0, 1, 0",
+    "storeFailed, 0, 0, 0, 0, 1",
+    "all, 2, 1, 1, 1, 3"
+  })
+  void anyRowLeftOffTheCurrentKeyMakesTheReencryptionLineAWarn(
+      String description,
+      int unknownKey,
+      int damaged,
+      int invalid,
+      int skippedConcurrent,
+      int storeFailed) {
+    int left = unknownKey + damaged + invalid + skippedConcurrent + storeFailed;
+    ReencryptionResult result =
+        new ReencryptionResult(
+            3 + left, 1, 2, unknownKey, damaged, invalid, skippedConcurrent, storeFailed);
+
+    new StoredPasswordKeyReport(job(() -> result), () -> new KeyReport(1, 1, Map.of(), 0))
+        .afterSingletonsInstantiated();
+
+    ILoggingEvent event = appender.list.get(0);
+    assertThat(event.getLevel()).isEqualTo(Level.WARN);
+    assertThat(event.getFormattedMessage())
+        .isEqualTo(
+            reencryptionLine(
+                "전체 "
+                    + (3 + left)
+                    + ", 대상 "
+                    + (2 + left)
+                    + ", 다시 암호화 2, 모르는 키 "
+                    + unknownKey
+                    + ", 손상 "
+                    + damaged
+                    + ", 규칙 위반 "
+                    + invalid
+                    + ", 동시 변경으로 건너뜀 "
+                    + skippedConcurrent
+                    + ", 저장소 실패 "
+                    + storeFailed
+                    + " - 현재 키로 옮기지 못한 "
+                    + left
+                    + " 행의 비밀번호는 다시 입력해 저장해야 한다"
+                    + " (저장소 실패나 동시 변경으로 건너뛴 행은 이전 키를 둔 채 다시 시작하면 다시 시도한다)"));
+    assertThat(appender.list).hasSize(2);
+    appender.list.forEach(StoredPasswordKeyReportTest::assertCountsAndKidsOnly);
+  }
+
+  /** K4: 다시 암호화가 실패해도(행을 읽지 못함, 다른 실행 예외) 분류나 클래스 이름만 WARN 으로 남기고 키 보고는 그대로 한다. */
+  @Test
+  void aFailedReencryptionIsLoggedByKindOrClassNameOnlyAndTheReportStillRuns() {
+    for (RuntimeException failure :
+        List.of(
+            ConnectionCatalogException.of(Kind.STORE_BUSY),
+            ConnectionCatalogException.of(Kind.STORE_FAILED),
+            new IllegalStateException("secret-looking detail qh1." + PREVIOUS_KID + ".body"))) {
+      appender.list.clear();
+      StoredPasswordKeyReport startup =
+          new StoredPasswordKeyReport(
+              job(
+                  () -> {
+                    throw failure;
+                  }),
+              () -> new KeyReport(0, 0, Map.of(), 0));
+
+      assertThatCode(startup::afterSingletonsInstantiated).doesNotThrowAnyException();
+
+      assertThat(appender.list).hasSize(2);
+      ILoggingEvent event = appender.list.get(0);
+      assertThat(event.getLevel()).isEqualTo(Level.WARN);
+      String expected =
+          failure instanceof ConnectionCatalogException catalogFailure
+              ? catalogFailure.kind().name()
+              : failure.getClass().getName();
+      assertThat(event.getFormattedMessage())
+          .isEqualTo(
+              REENCRYPTION
+                  + " (현재 키 ID "
+                  + CURRENT_KID
+                  + ", 이전 키 ID "
+                  + PREVIOUS_KID
+                  + ")를 하지 못했다 (기동은 계속한다): "
+                  + expected);
+      assertThat(appender.list.get(1).getFormattedMessage()).startsWith(REPORT + ": 전체 0");
+      appender.list.forEach(StoredPasswordKeyReportTest::assertCountsAndKidsOnly);
+    }
+  }
+
+  /**
+   * P1-08c 리뷰 A-R2: 이전 키가 있는 기동에서는 다시 암호화가 이미 돌았으므로 키 보고의 WARN 안내가 다시 시작하라고 하지 않고 바로 앞 재암호화 줄의 수를
+   * 가리킨다. 다시 암호화가 행 몇 개를 남겼을 때도, 아예 하지 못했을 때도 같다. 이전 키가 없을 때의 안내는 위 시험이 고정한다.
+   */
+  @Test
+  void withAPreviousKeyTheReportWarnPointsAtTheReencryptionLineInsteadOfARestart() {
+    List<Supplier<ReencryptionResult>> runs =
+        List.of(
+            () -> new ReencryptionResult(4, 1, 1, 1, 1, 0, 0, 0),
+            () -> {
+              throw ConnectionCatalogException.of(Kind.STORE_BUSY);
+            });
+    for (Supplier<ReencryptionResult> run : runs) {
+      appender.list.clear();
+      new StoredPasswordKeyReport(
+              job(run),
+              () -> new KeyReport(4, 2, Map.of(PREVIOUS_KID, 1, "3333333333333333", 1), 0))
+          .afterSingletonsInstantiated();
+
+      assertThat(appender.list).hasSize(2);
+      ILoggingEvent event = appender.list.get(1);
+      assertThat(event.getLevel()).isEqualTo(Level.WARN);
+      assertThat(event.getFormattedMessage())
+          .isEqualTo(
+              REPORT
+                  + ": 전체 4, 현재 마스터 키 2, 다른 키 2 {"
+                  + PREVIOUS_KID
+                  + "=1, 3333333333333333=1}, 읽지 못함 0"
+                  + " - 키 목록에 없는 키나 읽지 못한 값의 비밀번호는 다시 입력해 저장해야 한다"
+                  + " (이전 키를 둔 이번 기동은 재암호화를 이미 시도했다."
+                  + " 이전 키의 행이 남은 까닭은 바로 앞 재암호화 줄의 수를 본다)")
+          .doesNotContain("다시 시작하면");
+      appender.list.forEach(StoredPasswordKeyReportTest::assertCountsAndKidsOnly);
+    }
+  }
+
+  /** K1: 이전 키가 없으면 다시 암호화하지 않는다 (줄도 없다). 키 보고만 한다. */
+  @Test
+  void withoutAPreviousKeyThereIsNoReencryptionAndOnlyTheReport() {
+    new StoredPasswordKeyReport(null, () -> new KeyReport(0, 0, Map.of(), 0))
+        .afterSingletonsInstantiated();
+
+    assertThat(appender.list)
+        .singleElement()
+        .satisfies(event -> assertThat(event.getFormattedMessage()).startsWith(REPORT));
+    assertThatThrownBy(() -> new Reencryption(null, CURRENT_KID, PREVIOUS_KID))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  void theResultCountsEveryRowOnceAndRefusesNegativeCounts() {
+    ReencryptionResult result = new ReencryptionResult(10, 3, 2, 1, 1, 1, 1, 1);
+    assertThat(result.candidates()).isEqualTo(7);
+    assertThat(result.remaining()).isEqualTo(5);
+    assertThatThrownBy(() -> new ReencryptionResult(3, 1, 1, 0, 0, 0, 0, 0))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new ReencryptionResult(0, 1, -1, 0, 0, 0, 0, 0))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   // ---- 컨텍스트 (AC11, F6) ----
@@ -312,10 +534,28 @@ class StoredPasswordKeyReportTest {
       AesGcmSecretCipher cipher, Supplier<List<StoredConnectionRow>> rows) {
     return new StoredPasswordKeyReport(
         new ConnectionCatalog(
-            new RowsRepository(rows),
-            cipher,
-            new TestConnectionUseCase(List.of()),
-            new ConnectionCatalogConfigurationTest.FixedPools()));
+                new RowsRepository(rows),
+                cipher,
+                new TestConnectionUseCase(List.of()),
+                new ConnectionCatalogConfigurationTest.FixedPools())
+            ::keyReport);
+  }
+
+  private static Reencryption job(Supplier<ReencryptionResult> run) {
+    return new Reencryption(run, CURRENT_KID, PREVIOUS_KID);
+  }
+
+  private static String reencryptionLine(String counts) {
+    return REENCRYPTION + " (현재 키 ID " + CURRENT_KID + ", 이전 키 ID " + PREVIOUS_KID + "): " + counts;
+  }
+
+  /** P1-08c AC9: 줄에는 수와 키 ID 만 있다. 접속 ID 모양(UUID), 저장 값의 머리글, 64 자리 16진수(키)가 없다. */
+  private static void assertCountsAndKidsOnly(ILoggingEvent event) {
+    assertThat(event.getFormattedMessage())
+        .doesNotContain("qh1.")
+        .doesNotContainPattern("[0-9a-fA-F]{64}")
+        .doesNotContainPattern("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    assertThat(event.getThrowableProxy()).isNull();
   }
 
   private static byte[] randomBytes() {
@@ -378,6 +618,12 @@ class StoredPasswordKeyReportTest {
     @Override
     public StoredConnectionRow update(
         ConnectionId id, long expectedVersion, StoredConnectionRow.Values values) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean replaceEncryptedPassword(
+        ConnectionId id, long expectedVersion, String expectedEncrypted, String newEncrypted) {
       throw new UnsupportedOperationException();
     }
 

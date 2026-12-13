@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,14 +31,14 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * 유스케이스: 업무 DB 접속 정보를 저장, 조회, 수정, 삭제, 시험한다 (P1-08b F4, F6, F8, F9, F10, F11).
  *
  * <p>비밀번호는 {@link SecretCipher} 로 암호화해 저장한다. 문맥(AAD)은 접속 ID 와 접속 대상 필드에 묶인다 ({@link
- * ConnectionSecretContexts}). 평문은 char[] 경로로만 다루고 쓴 배열은 0 으로 덮는다. 복호화는 세 곳에서만 한다: {@link
- * #testStored}, {@link #update} 의 다시 암호화 갈래, 조회 경로의 풀 열기({@link #openPoolForQuery}, P1-12b).
+ * ConnectionSecretContexts}). 평문은 char[] 경로로만 다루고 쓴 배열은 0 으로 덮는다. 복호화는 네 곳에서만 한다: {@link
+ * #testStored}, {@link #update} 의 다시 암호화 갈래, 조회 경로의 풀 열기({@link #openPoolForQuery}, P1-12b), 키 교체의
+ * 다시 암호화({@link #reencryptStoredPasswords}, P1-08c).
  *
  * <p>트랜잭션은 저장소 어댑터가 맡는다 (F8). 이 클래스는 트랜잭션을 열지 않고, 저장소 호출 사이에 암호화와 업무 DB 접속을 한다. 그래서 저장소 쓰기 안에서 암호화,
  * 업무 DB 입출력, 풀 닫기가 일어나지 않는다. 고친 뒤와 지운 뒤에는 쓰기가 성공한 다음에만 그 접속 정보의 풀을 닫는다 (F9). 풀을 닫지 못해도 저장은 그대로이고
@@ -56,12 +57,6 @@ import java.util.regex.Pattern;
 public final class ConnectionCatalog {
 
   private static final System.Logger LOG = System.getLogger(ConnectionCatalog.class.getName());
-
-  /** 저장 값에서 보고할 키 ID 의 글자. 저장 형식(ADR-024 {@code qh1.<kid>.…})의 두 번째 조각이다. */
-  private static final Pattern KEY_ID = Pattern.compile("[0-9A-Za-z_-]{1,64}");
-
-  /** 키 ID 를 읽지 못한 행의 자리 표시. */
-  static final String UNKNOWN_KEY_ID = "?";
 
   private final ConnectionRepository repository;
   private final SecretCipher cipher;
@@ -384,7 +379,8 @@ public final class ConnectionCatalog {
 
   /**
    * 저장된 비밀번호의 키 보고 (F6, 시작할 때 로그로만 쓴다). 저장 값의 키 ID 만 보고 복호화하지 않는다 ({@link
-   * SecretCipher#needsReencryption}). 행의 다른 값은 검사하지 않는다.
+   * SecretCipher#needsReencryption}, {@link SecretCipher#keyId}). 저장 형식은 암호기만 읽는다 (P108-7). 행의 다른
+   * 값은 검사하지 않는다.
    *
    * @throws ConnectionCatalogException STORE_BUSY, STORE_FAILED
    */
@@ -397,7 +393,7 @@ public final class ConnectionCatalog {
       String stored = row.values().encryptedPassword();
       try {
         if (cipher.needsReencryption(stored)) {
-          otherKeys.merge(keyIdOf(stored), 1, Integer::sum);
+          otherKeys.merge(cipher.keyId(stored), 1, Integer::sum);
         } else {
           currentKey++;
         }
@@ -406,6 +402,124 @@ public final class ConnectionCatalog {
       }
     }
     return new KeyReport(rows.size(), currentKey, otherKeys, unreadable);
+  }
+
+  /**
+   * 키 교체 (P1-08c F5): 현재 마스터 키가 아닌 키로 암호화한 저장 비밀번호를 현재 키로 다시 암호화한다. 수만 돌려준다.
+   *
+   * <p>모든 행을 읽고(자동 커밋의 문장 하나) 행마다 이렇게 한다. 한 행의 실패는 그 행만 세고 다음 행으로 간다 (쓰기의 STORE_BUSY 는 아래).
+   *
+   * <ol>
+   *   <li>저장 값이 현재 키면({@link SecretCipher#needsReencryption} 이 false) 건드리지 않는다. 형식이나 버전을 읽지 못하면
+   *       손상으로 센다.
+   *   <li>행을 다시 검사한다. 규칙을 어긴 행(STORED_CONNECTION_INVALID)은 규칙 위반으로 세고 건드리지 않는다.
+   *   <li>저장소 트랜잭션 밖에서 그 행 자신의 문맥({@link ConnectionSecretContexts})으로 복호화해 현재 키로 암호화한다. 평문 배열은 0 으로
+   *       덮는다. 키 목록에 없는 키는 모르는 키로, 인증 실패 같은 나머지 암호기 실패는 손상으로 세고 건드리지 않는다.
+   *   <li>{@link ConnectionRepository#replaceEncryptedPassword}: 읽은 버전과 저장 값이 그대로일 때만 바꾼다(버전 + 1,
+   *       updated_at 과 다른 값은 그대로). 바뀌지 않았으면 그 사이에 다른 쓰기가 있었으므로 동시 변경으로 건너뛴 것으로 센다. 저장소
+   *       실패(STORE_BUSY, STORE_FAILED)는 저장소 실패로 센다.
+   * </ol>
+   *
+   * <p>쓰기가 처음으로 STORE_BUSY 로 끝나면(다른 프로세스가 저장소의 쓰기 잠금을 쥐었다) 그 뒤로는 쓰지 않는다 (P1-08c 리뷰 A-R1). 행마다
+   * busy_timeout 을 기다리면 포트를 열기 전 기동이 행 수만큼 늘어나기 때문이다. 나머지 행도 1–3 단계의 복호화까지 해서 세되(현재 키, 손상, 규칙 위반,
+   * 모르는 키는 그대로), 옮길 수 있었던 행은 현재 키로 암호화하지도 쓰지도 않고 저장소 실패로 센다. 그 행들은 이전 키 그대로이고 다음 실행(다음 기동)에서 다시 한다.
+   * 행 하나의 STORE_FAILED 는 기다림 없이 끝나므로 다음 행으로 계속 간다.
+   *
+   * <p>행마다 따로 커밋하므로 중간에 멈춰도 각 행은 옛 키나 현재 키 중 하나다. 다시 부르면 남은 행만 다시 암호화한다 (두 번째 호출은 0 행). 건드리지 않은 행의
+   * 저장 값은 바이트 그대로다. 풀은 닫지 않는다: 비밀번호는 같고, 조회 경로가 바뀐 버전을 보고 풀을 다시 연다. 접속 ID, 저장 값, 평문은 결과와 로그에 없다.
+   *
+   * @return 수만 담은 결과
+   * @throws ConnectionCatalogException 행을 읽지 못하면 STORE_BUSY, STORE_FAILED (아무것도 쓰지 않았다)
+   */
+  public ReencryptionResult reencryptStoredPasswords() {
+    List<StoredConnectionRow> rows = inStore(repository::findAll);
+    EnumMap<ReencryptionOutcome, Integer> counts = new EnumMap<>(ReencryptionOutcome.class);
+    boolean writesStopped = false;
+    for (StoredConnectionRow row : rows) {
+      ReencryptionOutcome outcome = reencryptRow(row, writesStopped);
+      writesStopped |= outcome == ReencryptionOutcome.STORE_BUSY;
+      counts.merge(outcome, 1, Integer::sum);
+    }
+    return new ReencryptionResult(
+        rows.size(),
+        counts.getOrDefault(ReencryptionOutcome.CURRENT_KEY, 0),
+        counts.getOrDefault(ReencryptionOutcome.REENCRYPTED, 0),
+        counts.getOrDefault(ReencryptionOutcome.UNKNOWN_KEY, 0),
+        counts.getOrDefault(ReencryptionOutcome.DAMAGED, 0),
+        counts.getOrDefault(ReencryptionOutcome.INVALID, 0),
+        counts.getOrDefault(ReencryptionOutcome.SKIPPED_CONCURRENT, 0),
+        counts.getOrDefault(ReencryptionOutcome.STORE_BUSY, 0)
+            + counts.getOrDefault(ReencryptionOutcome.STORE_FAILED, 0)
+            + counts.getOrDefault(ReencryptionOutcome.NOT_WRITTEN, 0));
+  }
+
+  /**
+   * 한 행의 다시 암호화. 던지지 않는다(실행 환경의 문제와 프로그램 오류만 그대로 나간다).
+   *
+   * @param writesStopped 앞의 쓰기가 STORE_BUSY 로 끝났다. 옮길 수 있는 행이어도 쓰지 않는다
+   */
+  private ReencryptionOutcome reencryptRow(StoredConnectionRow row, boolean writesStopped) {
+    String stored = row.values().encryptedPassword();
+    try {
+      if (!cipher.needsReencryption(stored)) {
+        return ReencryptionOutcome.CURRENT_KEY;
+      }
+    } catch (SecretCipherException unreadable) {
+      return ReencryptionOutcome.DAMAGED;
+    }
+    ConnectionSettings settings;
+    try {
+      settings = readBack(row).settings();
+    } catch (ConnectionCatalogException invalid) {
+      if (invalid.kind() != Kind.STORED_CONNECTION_INVALID) {
+        throw invalid;
+      }
+      return ReencryptionOutcome.INVALID;
+    }
+    SecretContext context = ConnectionSecretContexts.password(row.connectionId(), settings);
+    String replacement;
+    char[] chars = null;
+    try {
+      chars = cipher.decryptChars(stored, context);
+      if (writesStopped) {
+        return ReencryptionOutcome.NOT_WRITTEN;
+      }
+      replacement = cipher.encrypt(chars, context);
+    } catch (SecretCipherException failure) {
+      return failure.reason() == SecretCipherException.Reason.UNKNOWN_KEY
+          ? ReencryptionOutcome.UNKNOWN_KEY
+          : ReencryptionOutcome.DAMAGED;
+    } finally {
+      if (chars != null) {
+        Arrays.fill(chars, '\0');
+      }
+    }
+    try {
+      return repository.replaceEncryptedPassword(
+              row.connectionId(), row.version(), stored, replacement)
+          ? ReencryptionOutcome.REENCRYPTED
+          : ReencryptionOutcome.SKIPPED_CONCURRENT;
+    } catch (ConnectionStoreException failure) {
+      return failure.kind() == ConnectionStoreException.Kind.BUSY
+          ? ReencryptionOutcome.STORE_BUSY
+          : ReencryptionOutcome.STORE_FAILED;
+    }
+  }
+
+  /** 행 하나의 결과. STORE_BUSY, STORE_FAILED, NOT_WRITTEN 은 결과의 저장소 실패 하나로 센다. */
+  private enum ReencryptionOutcome {
+    CURRENT_KEY,
+    REENCRYPTED,
+    UNKNOWN_KEY,
+    DAMAGED,
+    INVALID,
+    SKIPPED_CONCURRENT,
+    /** 쓰기가 STORE_BUSY 로 끝났다. 그 뒤 행은 쓰지 않는다. */
+    STORE_BUSY,
+    /** 쓰기가 STORE_BUSY 가 아닌 저장소 실패로 끝났다. 다음 행으로 계속 간다. */
+    STORE_FAILED,
+    /** 옮길 수 있는 행이지만 앞의 STORE_BUSY 때문에 쓰지 않았다. */
+    NOT_WRITTEN
   }
 
   // ---- 입력과 저장된 행의 검사 ----
@@ -550,17 +664,6 @@ public final class ConnectionCatalog {
           case PLAINTEXT_TOO_LONG, INVALID_PLAINTEXT -> Kind.INVALID_PASSWORD;
         };
     return ConnectionCatalogException.of(kind);
-  }
-
-  /** 저장 값의 키 ID. 형식을 이미 확인한 값({@link SecretCipher#needsReencryption} 이 답한 값)에만 쓴다. */
-  private static String keyIdOf(String stored) {
-    int first = stored.indexOf('.');
-    int second = first < 0 ? -1 : stored.indexOf('.', first + 1);
-    if (second < 0) {
-      return UNKNOWN_KEY_ID;
-    }
-    String keyId = stored.substring(first + 1, second);
-    return KEY_ID.matcher(keyId).matches() ? keyId : UNKNOWN_KEY_ID;
   }
 
   // ---- 저장소와 풀 ----
@@ -720,7 +823,7 @@ public final class ConnectionCatalog {
    *
    * @param total 행 수
    * @param currentKey 현재 마스터 키로 암호화한 행 수
-   * @param otherKeys 다른 키로 암호화한 행 수, 키 ID 별 (키 ID 순). 키 ID 를 읽지 못하면 {@code ?}
+   * @param otherKeys 다른 키로 암호화한 행 수, 키 ID 별 (키 ID 순, {@link SecretCipher#keyId})
    * @param unreadable 저장 값의 형식이나 버전을 읽지 못한 행 수
    */
   public record KeyReport(
@@ -733,6 +836,61 @@ public final class ConnectionCatalog {
     /** 다른 키로 암호화한 행 수의 합. */
     public int otherKeyCount() {
       return otherKeys.values().stream().mapToInt(Integer::intValue).sum();
+    }
+  }
+
+  /**
+   * 저장된 비밀번호 다시 암호화의 결과 (P1-08c F5, F7). 수만 담는다 (접속 ID, 저장 값, 키 없음). 모든 행은 아래 일곱 가지 중 하나로 한 번 센다.
+   *
+   * @param total 행 수
+   * @param currentKey 이미 현재 마스터 키였던 행 수 (건드리지 않았다)
+   * @param reencrypted 현재 키로 다시 암호화해 저장한 행 수
+   * @param unknownKey 키 목록(현재 키와 복호화 전용 이전 키)에 없는 키의 행 수 (그대로 두었다)
+   * @param damaged 형식, 버전을 읽지 못했거나 인증에 실패한 행 수 (그대로 두었다)
+   * @param invalid 규칙을 어긴 행(STORED_CONNECTION_INVALID) 수 (그대로 두었다)
+   * @param skippedConcurrent 읽은 뒤 다른 쓰기가 바꿔서 건너뛴 행 수
+   * @param storeFailed 쓰기가 저장소 실패(STORE_BUSY, STORE_FAILED)로 끝났거나, 앞의 STORE_BUSY 때문에 쓰지 않은 행 수 (그대로
+   *     남았다)
+   */
+  public record ReencryptionResult(
+      int total,
+      int currentKey,
+      int reencrypted,
+      int unknownKey,
+      int damaged,
+      int invalid,
+      int skippedConcurrent,
+      int storeFailed) {
+
+    public ReencryptionResult {
+      int[] counts = {
+        total, currentKey, reencrypted, unknownKey, damaged, invalid, skippedConcurrent, storeFailed
+      };
+      for (int count : counts) {
+        if (count < 0) {
+          throw new IllegalArgumentException("수는 0 이상이다");
+        }
+      }
+      if (currentKey
+              + reencrypted
+              + unknownKey
+              + damaged
+              + invalid
+              + skippedConcurrent
+              + storeFailed
+          != total) {
+        throw new IllegalArgumentException("모든 행을 한 번씩 세야 한다");
+      }
+    }
+
+    /** 다시 암호화할 대상: 현재 키가 아니었던 행 수 (손상된 값 포함). */
+    public int candidates() {
+      return total - currentKey;
+    }
+
+    /** 이 실행 뒤에도 현재 키가 아닌 채 남은 행 수. 0 이면 모든 행이 현재 키다. */
+    public int remaining() {
+      return candidates() - reencrypted;
     }
   }
 }

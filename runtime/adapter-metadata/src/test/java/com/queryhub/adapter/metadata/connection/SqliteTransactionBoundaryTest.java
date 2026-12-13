@@ -167,6 +167,41 @@ class SqliteTransactionBoundaryTest {
     System.out.println("AC14(1) observed: " + String.join("; ", observed));
   }
 
+  /** P1-08c AC6: 비밀번호만 바꾸기도 다른 쓰기와 같다. 잠금을 기다리다 BUSY 이고 아무것도 쓰지 않으며, 그 풀 연결의 다음 쓰기는 커밋된다. */
+  @Test
+  @Timeout(60)
+  void aReplaceWaitingForTheWriteLockIsBusyAfterTheTimeoutAndWritesNothing() throws Exception {
+    try (HikariDataSource single = pool(store, "sqlite-single-connection-replace-test", 1)) {
+      JdbcConnectionRepository onSingle = repositoryOn(single, transactions(single));
+      ConnectionId id = new ConnectionId("busy-replace");
+      onSingle.insert(id, values("b", "b", Map.of("o", "1")));
+      StoredConnectionRow before = onSingle.find(id).orElseThrow();
+      Duration waited;
+      try (Connection holder = DriverManager.getConnection(store.layout().plainJdbcUrl());
+          Statement statement = holder.createStatement()) {
+        statement.execute("BEGIN IMMEDIATE");
+        long started = System.nanoTime();
+        assertStoreFailure(
+                () ->
+                    onSingle.replaceEncryptedPassword(
+                        id, 1, SqliteConnectionRepositoryTest.CIPHERTEXT, "qh1.k2.bmV3"))
+            .isEqualTo(Kind.BUSY);
+        waited = since(started);
+        statement.execute("ROLLBACK");
+      }
+      assertThat(waited).isBetween(BUSY_AT_LEAST, BUSY_AT_MOST);
+      assertThat(onSingle.find(id)).contains(before);
+      try (Connection pooled = single.getConnection()) {
+        assertThat(pooled.getAutoCommit()).as("풀에 돌아온 연결은 autocommit 이다").isTrue();
+      }
+      assertThat(
+              onSingle.replaceEncryptedPassword(
+                  id, 1, SqliteConnectionRepositoryTest.CIPHERTEXT, "qh1.k2.bmV3"))
+          .isTrue();
+      assertThat(onSingle.find(id).orElseThrow().version()).isEqualTo(2);
+    }
+  }
+
   @Test
   @Timeout(60)
   void aBusyFailureAtBeginLeavesThePoolConnectionInAutocommitAndLaterWritesStayAtomic()
