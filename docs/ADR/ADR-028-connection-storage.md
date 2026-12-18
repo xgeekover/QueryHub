@@ -2,14 +2,14 @@
 
 - 상태: 제안
 - 날짜: 2026-11-28
-- 구현: 구현됨 (P1-08b, 1b04434 (2026-12-06)). HTTP API 는 P1-09 다([ADR-029](ADR-029-connection-admin-api.md), caf7a72 (2026-12-07)). 실행해 본 곳은 macOS arm64 로컬(내장 SQLite, sqlite-jdbc 3.53.4.0 의 Mac/aarch64 네이티브, 로컬 컨테이너 mariadb:12.3·postgres:16-alpine)과 P1-08b 코드(공개 저장소의 9b65886)의 CI 실행 47635943964 다: `gates (ubuntu-24.04)` 의 build, test(runtime 단위 1537), lint, integration 58 이 모두 통과했다. Windows 작업은 desktop 만 돌므로 Windows 의 저장소는 미검증이다(PLAT-1). 결정 9 의 기동 때 재암호화와 `keyId` 는 P1-08c (커밋 전)다
+- 구현: 구현됨 (P1-08b, 1b04434 (2026-12-06)). HTTP API 는 P1-09 다([ADR-029](ADR-029-connection-admin-api.md), caf7a72 (2026-12-07)). 실행해 본 곳은 macOS arm64 로컬(내장 SQLite, sqlite-jdbc 3.53.4.0 의 Mac/aarch64 네이티브, 로컬 컨테이너 mariadb:12.3·postgres:16-alpine)과 P1-08b 코드(공개 저장소의 9b65886)의 CI 실행 47635943964 다: `gates (ubuntu-24.04)` 의 build, test(runtime 단위 1537), lint, integration 58 이 모두 통과했다. Windows 작업은 desktop 만 돌므로 Windows 의 저장소는 미검증이다(PLAT-1). 결정 9 의 기동 때 재암호화와 `keyId` 는 P1-08c (e8d358a (2026-12-13))다
 
 ## 맥락
 
 - Phase 1 의 둘째 줄기는 업무 DB 연결 정보를 Metadata 저장소에 저장하는 것이다(명세 5절 DatabaseConnection, 설계 §4). P1-07 은 설정 형식(`ConnectionSettings`), 연결 시험, 풀만 만들었고 저장하지 않았다([ADR-027](ADR-027-database-provider.md)). 저장소는 내장 SQLite 다([ADR-026](ADR-026-sqlite-embedded-metadata-store.md)).
 - 비밀번호는 마스터 키의 AES-256-GCM 으로 암호화한다([ADR-006](ADR-006-password-aes-gcm-api-key-hmac.md), 형식은 [ADR-024](ADR-024-secret-cipher-format-and-rotation.md)). ADR-024 의 AAD 는 목적과 레코드 id 를 묶는다. id 만 묶으면 저장소 파일을 고칠 수 있는 사람이 같은 행의 호스트를 바꿔 비밀번호를 다른 서버로 보내게 할 수 있다(BACKLOG P104-3).
 - 사용자가 접속 대상을 바꾸면서 비밀번호를 다시 주지 않으면, 저장된 비밀번호를 새 대상으로 보낼지 정해야 한다. 사람의 결정 Q1(2026-11-24, 아래 「근거」)이 그 정책이다.
-- 키 교체 도구(이전 키 입력, 일괄 재암호화)는 사람의 결정 Q2(2026-11-24)로 나중이다(P104-4). P1-08c (커밋 전)가 사람의 결정 K1·K4(2026-12-13)에 따라 만들었다(결정 9).
+- 키 교체 도구(이전 키 입력, 일괄 재암호화)는 사람의 결정 Q2(2026-11-24)로 나중이다(P104-4). P1-08c (e8d358a (2026-12-13))가 사람의 결정 K1·K4(2026-12-13)에 따라 만들었다(결정 9).
 
 ## 결정
 
@@ -54,7 +54,7 @@
    | `PASSWORD_DAMAGED` | PASSWORD_DAMAGED | 409 | 암호의 `AUTHENTICATION_FAILED`·`MALFORMED`·`UNSUPPORTED_VERSION` |
 
    저장소 포트(`ConnectionRepository`)는 `ConnectionStoreException`(NOT_FOUND, NAME_TAKEN, VERSION_CONFLICT, BUSY, FAILED, 원인 없음)만 던지고, 카탈로그가 1:1 로(BUSY → STORE_BUSY, FAILED → STORE_FAILED) 바꾼다. 저장소는 SQLite 결과 코드 5 가 원인 사슬에 있으면 BUSY 로 본다(BEGIN 의 `CannotCreateTransactionException` 포함). 매핑은 switch 식이라 새 상수가 생기면 컴파일이 깨진다. 이름을 거부하는 도메인 예외는 `InvalidConnectionSettingsException` 의 필드 `name` 이다.
-9. **기동 때의 재암호화와 키 보고 (Q2 의 「행 하나마다 오류, 기동 때 개수」, P1-08c (커밋 전)의 사람의 결정 K1 「기동 때 자동 (권장)」과 K4 「기동은 막지 않음 (권장)」).** `StoredPasswordKeyReport`(`@Lazy(false)` 의 SmartInitializingSingleton 하나)가 싱글턴을 모두 만든 뒤(저장소 기동 검사와 Flyway 다음), 포트를 열기 전에 두 단계를 한다. 어느 단계도 기동을 실패시키지 않고, 다시 암호화가 실패해도 키 보고는 한다. 포트를 열기 전이므로 관리 API 의 쓰기와 겹치지 않는다.
+9. **기동 때의 재암호화와 키 보고 (Q2 의 「행 하나마다 오류, 기동 때 개수」, P1-08c (e8d358a (2026-12-13))의 사람의 결정 K1 「기동 때 자동 (권장)」과 K4 「기동은 막지 않음 (권장)」).** `StoredPasswordKeyReport`(`@Lazy(false)` 의 SmartInitializingSingleton 하나)가 싱글턴을 모두 만든 뒤(저장소 기동 검사와 Flyway 다음), 포트를 열기 전에 두 단계를 한다. 어느 단계도 기동을 실패시키지 않고, 다시 암호화가 실패해도 키 보고는 한다. 포트를 열기 전이므로 관리 API 의 쓰기와 겹치지 않는다.
    - **다시 암호화 (P1-08c, 복호화 전용 이전 키가 있을 때만, [ADR-024](ADR-024-secret-cipher-format-and-rotation.md) 결정 8):** `ConnectionCatalog.reencryptStoredPasswords()` 가 모든 행을 읽고(자동 커밋 문장 하나) 현재 키가 아닌 행(`needsReencryption`)만 다룬다. 행마다: 다시 읽기(결정 7, 규칙 위반은 세고 건드리지 않는다), 저장소 트랜잭션 밖에서 그 행 자신의 문맥(결정 2)으로 복호화해 현재 키로 암호화(평문 배열은 0 으로 덮는다), 그다음 `ConnectionRepository.replaceEncryptedPassword(id, 읽은 버전, 읽은 저장 값, 새 저장 값)`. 이것은 짧은 `BEGIN IMMEDIATE` 트랜잭션 하나(결정 5 의 지키는 트랜잭션 관리자, P108-6) 안의 UPDATE 문 하나다: `SET encrypted_password = <새 값>, row_version = row_version + 1 WHERE connection_id = <id> AND row_version = <읽은 버전> AND encrypted_password = <읽은 값>`. `updated_at`, 다른 열, 옵션 행은 그대로다. 맞는 행이 없으면(읽은 뒤에 다른 쓰기가 그 행을 고치거나 지웠다. 기동 때는 포트가 닫혀 있어 관리 API 의 쓰기가 없지만 카탈로그 메서드는 이 경우를 센다) 쓰지 않고 「동시 변경으로 건너뜀」으로 센다. 버전을 올리므로 다시 암호화가 먼저 커밋되면 옛 버전으로 보낸 수정은 `VERSION_CONFLICT` 다(KEEP 의 수정이 옛 kid 의 값을 되돌려 쓰지 못한다). 행마다 따로 커밋하므로 어디서 멈춰도 각 행은 옛 키나 현재 키이고, 다시 하면 남은 행만 옮긴다(두 번째 실행은 0 행). 모르는 kid(`UNKNOWN_KEY`), 그 밖의 암호 실패(손상), 규칙 위반 행은 바이트 그대로 두고 센다. 행마다의 FAILED 는 「저장소 실패」로 세고 다음 행으로 간다. 쓰기가 처음 BUSY 로 끝나면(다른 프로세스가 저장소의 쓰기 잠금을 쥐었다) 그 뒤로는 쓰지 않는다: 남은 행도 위처럼 세되(현재 키, 모르는 kid, 손상, 규칙 위반은 그대로) 옮길 수 있었던 행은 암호화하지도 쓰지도 않고 「저장소 실패」로 센다. 행마다 busy_timeout 을 기다려 포트를 여는 때가 행 수만큼 늦어지지 않게 하려는 것이고(P1-08c 리뷰 A-R1), 그 행들은 다음 기동에서 다시 한다. `findAll` 이 실패하면 아무것도 쓰지 않고 STORE_BUSY·STORE_FAILED 다. 풀은 닫지 않는다(비밀번호는 같고, 조회 경로가 바뀐 버전을 보고 풀을 다시 연다). 결과는 수만 담는다(`ReencryptionResult`). 줄은 하나이고 수와 두 kid 만 있다: 「저장된 접속 비밀번호 재암호화 (현재 키 ID <kid>, 이전 키 ID <kid>): 전체 N, 대상 N, 다시 암호화 N, 모르는 키 N, 손상 N, 규칙 위반 N, 동시 변경으로 건너뜀 N, 저장소 실패 N」. 대상은 현재 키가 아닌 행이다. 현재 키로 옮기지 못한 행이 없으면 INFO 로 그 뒤에 「 - 모든 행이 현재 키다. 이전 키 설정을 지우고 다시 시작해도 된다」(이전 키와 맞는 행이 없어도 INFO), 있으면 WARN 으로 「 - 현재 키로 옮기지 못한 N 행의 비밀번호는 다시 입력해 저장해야 한다 (저장소 실패나 동시 변경으로 건너뛴 행은 이전 키를 둔 채 다시 시작하면 다시 시도한다)」다. 하지 못하면 WARN 「저장된 접속 비밀번호 재암호화 (현재 키 ID …, 이전 키 ID …)를 하지 못했다 (기동은 계속한다): <종류>」(다른 예외는 클래스 이름만)이다.
    - **키 보고 (P1-08b):** 복호화하지 않는다. 모두 지금 키면 INFO 「저장된 접속 비밀번호의 키 보고: 전체 N, 현재 마스터 키 N, 다른 키 0 {}, 읽지 못함 0」, 아니면 WARN 으로 같은 글(다른 키는 kid 별 개수) 뒤에 「 - 키 목록에 없는 키나 읽지 못한 값의 비밀번호는 다시 입력해 저장해야 한다」와 괄호 안의 안내다. 괄호 안은 이전 키에 따라 다르다: 이전 키가 없는 기동은 「 (이전 키의 행은 이전 키를 설정하고 다시 시작하면 현재 키로 옮겨진다)」, 이전 키가 있는 기동은 재암호화가 이미 돌았으므로 「 (이전 키를 둔 이번 기동은 재암호화를 이미 시도했다. 이전 키의 행이 남은 까닭은 바로 앞 재암호화 줄의 수를 본다)」다(P1-08c 가 괄호 안을 더했고, 리뷰 A-R2 로 이전 키가 있을 때의 글을 나눴다. P1-08b 의 글은 「 - 다른 키나 읽지 못한 값의 비밀번호는 다시 입력해 저장해야 한다」였다). 보고를 만들지 못하면 WARN 「저장된 접속 비밀번호의 키 보고를 만들지 못했다 (기동은 계속한다): <종류>」(다른 예외는 클래스 이름만)다. kid 는 포트의 `SecretCipher.keyId` 로 읽는다(P1-08c, P108-7 완료. 전에는 application 이 ADR-024 의 머리 `qh1.<kid>.` 를 직접 읽었다). 이전 키의 행은 「다른 키」로 센다(다시 암호화가 같은 기동에서 먼저 옮기므로, 남은 것은 옮기지 못한 행이다).
    - 두 줄 모두 수와 kid 만 있고 연결 id, 저장 값(`qh1.…`), 키 값이 없다(`StoredPasswordKeyReportTest`, `StoredPasswordReencryptionStartupTest`). 행을 열 때 키를 모르면 그 행만 `PASSWORD_KEY_UNKNOWN` 이다(이전 키의 행은 이전 키가 있는 동안 열린다).
@@ -66,7 +66,7 @@
 - **AAD 에 id 만 묶는다(ADR-024 그대로).** 저장소 파일을 고쳐 호스트를 바꾸면 저장된 비밀번호가 다른 서버로 간다(P104-3). 대상 필드를 함께 묶었다.
 - **새 비밀번호 없는 수정은 대상이 바뀌면 늘 거부.** 데이터베이스 이름만 바꾸거나 TLS 를 강하게 바꿀 때도 비밀번호를 다시 받게 된다. 사람은 Q1 에서 계획안(종류·호스트·포트·사용자)에 TLS 약화를 더한 것을 골랐다.
 - **Boot 의 자동 구성 트랜잭션 관리자 그대로.** 결정 5 의 결함으로 BUSY 한 번 뒤에 쓰기가 원자적이지 않게 된다.
-- **키 보고에서 SecretCipher 에 kid 메서드를 더한다.** 더 깔끔하지만 P1-04 의 포트와 구현을 바꾼다. 나중 태스크로 남겼다(P108-7). P1-08c (커밋 전)가 `keyId` 로 더했다.
+- **키 보고에서 SecretCipher 에 kid 메서드를 더한다.** 더 깔끔하지만 P1-04 의 포트와 구현을 바꾼다. 나중 태스크로 남겼다(P108-7). P1-08c (e8d358a (2026-12-13))가 `keyId` 로 더했다.
 - **재암호화에서 `row_version` 을 올리지 않는다 (P1-08c 계획).** API 클라이언트에 보이지 않는 장점이 있다. 하지만 그 사이에 옛 버전으로 읽고 보낸 KEEP 의 수정이 버전 검사를 지나 옛 kid 의 값을 되돌려 써서 재암호화를 몰래 되돌린다. 그래서 버전을 올린다.
 - **모든 행을 트랜잭션 하나로 다시 암호화한다 (P1-08c 계획).** 암호가 쓰기 트랜잭션 안에서 돌아 결정 5 를 어기고, 실행 내내 쓰기 잠금을 쥔다. 행마다의 비교 후 바꾸기로도 멈춘 실행이 안전하다(이전 키가 있는 동안 옛 값은 열린다).
 - **KEEP 의 수정에서 옛 kid 의 값을 옮긴다 (P1-08c 계획).** 사람이 고른 Q1 의 뜻(KEEP 은 복호화하지 않는다)을 바꾼다. 버전을 올리면 필요 없다.
@@ -81,10 +81,10 @@
   - 시각 해석은 SMART 이라 저장소에서 직접 고친 `2026-02-30…` 은 GLOB 과 julianday 검사를 지나 2월 28일로 읽힌다. `row_version` 이 `Long.MAX_VALUE` 에서 넘치면 STRICT 가 거부해 FAILED 다(시험하지 않았다, 실제로는 닿지 않는다).
   - 호스트를 문자열로 비교하므로 같은 서버의 다른 표기도 비밀번호를 다시 받는다(P108-3). 행의 되돌리기와 재생은 감지하지 못한다(P108-1).
   - 검증하지 않는 TLS 모드(PostgreSQL 의 verify-ca 아래, MariaDB 의 verify-ca 아래)에서는 네트워크 중간자가 서버인 척 비밀번호를 받을 수 있었다(P108-5). Q1 은 TLS 를 약하게 바꿀 때 비밀번호를 다시 받게 할 뿐 이 노출 자체를 막지 않는다. **P1-09 의 결과 (사람의 결정 Q4, 「검증 없는 TLS에서만 평문 차단 (권장)」):** 검증하지 않는 모드에서는 드라이버가 평문 비밀번호를 보내는 인증(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`·`caching_sha2_password`)을 그 방식에 아무것도 보내기 전에 거부하고, GSS/SSPI 는 모든 모드에서 거부한다(고정 속성 pgjdbc `requireAuth`, Connector/J `restrictedAuth`, 값과 근거는 [ADR-029](ADR-029-connection-admin-api.md) 결정 10). P1-08b 의 「Connector/J 의 PAM dialog 플러그인에는 TLS 검사가 없다」는 틀렸다: Connector/J 3.5.11 은 `mysql_clear_password` 와 `dialog` 를 TLS 나 유닉스 소켓 없이는 이미 거부했다. 또 `caching_sha2_password` 는 trust 에서 전체 인증이면 평문을 보낸다(P1-09 리뷰 RA1, cycle 1 문서의 「S1010 으로 평문을 보내지 않는다」는 틀렸다). 그래서 MariaDB 에서 평문이 나갈 수 있던 곳은 검증 없는 TLS 인 `trust` 였고, P1-09 는 그 모드에서 세 플러그인을 모두 막는다. pgjdbc 는 disable, allow, prefer, require 모두에서 평문 요청에 답했다. 남은 것: verify-ca·verify-full 의 신뢰 출처(`root.crt`, P107-6), 거부가 연결 시험의 `UNREACHABLE` 로 보이는 것(P109-2).
-  - 비밀번호의 키를 바꾸면 이전 키 입력이 생길 때까지(P104-4) 비밀번호를 다시 입력해야 한다. P1-08c (커밋 전)부터 server 는 이전 키를 두고 재시작하면 옮겨진다(결정 9). 옮긴 행은 버전이 하나 오르므로 그 전에 읽은 버전으로 보낸 수정은 한 번 `VERSION_CONFLICT` 다. 이전 키로도 풀지 못하는 행은 다시 입력해야 한다(P108C-2). desktop 은 그대로다(P104-5).
+  - 비밀번호의 키를 바꾸면 이전 키 입력이 생길 때까지(P104-4) 비밀번호를 다시 입력해야 한다. P1-08c (e8d358a (2026-12-13))부터 server 는 이전 키를 두고 재시작하면 옮겨진다(결정 9). 옮긴 행은 버전이 하나 오르므로 그 전에 읽은 버전으로 보낸 수정은 한 번 `VERSION_CONFLICT` 다. 이전 키로도 풀지 못하는 행은 다시 입력해야 한다(P108C-2). desktop 은 그대로다(P104-5).
 - 확인됨 (P1-09, P108-2): Spring JDBC 의 TRACE 매개변수 로그(`org.springframework.jdbc.core.StatementCreatorUtils`)는 만들기와 고치기마다 저장하는 암호문(`qh1.…`)을 한 번씩 적는다. 평문은 없다(`ConnectionPasswordLeakTest`). 안내는 [SECURITY.md](../SECURITY.md)에 있다.
 - 미검증: Windows 실행(PLAT-1), 실제 TLS 서버(P107-6), 실행 JAR 자식 프로세스의 `System.Logger` 경로.
-- 남은 문제([BACKLOG](../BACKLOG.md)): P108-1, P108-2(확인됨, 안내), P108-4, P108-6, P108-8, P109-2, P108C-1, P108C-2. P108-3(안내)과 P108-5(Q4)는 P1-09 에서 닫혔다. P104-4 와 P108-7 은 P1-08c (커밋 전)에서 닫혔다.
+- 남은 문제([BACKLOG](../BACKLOG.md)): P108-1, P108-2(확인됨, 안내), P108-4, P108-6, P108-8, P109-2, P108C-1, P108C-2. P108-3(안내)과 P108-5(Q4)는 P1-09 에서 닫혔다. P104-4 와 P108-7 은 P1-08c (e8d358a (2026-12-13))에서 닫혔다.
 
 ## 근거
 

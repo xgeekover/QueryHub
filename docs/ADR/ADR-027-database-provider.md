@@ -48,7 +48,7 @@
   - 풀 연결의 읽기 제한이 330 초라, 응답하지 않는 서버에서 풀 연결의 호출은 최대 330 초 걸릴 수 있다. P1-12b (48fd558 (2026-12-09))의 조회 제한 시간(`setQueryTimeout` 과 행 사이의 기한)은 드라이버 안에서 멈춘 fetch 를 끊지 못한다(결정 5, P112B-7).
   - 1044 의 두 원인을 구별하지 못한다(결정 10).
 - 미검증: MariaDB 12.3.3 과 PostgreSQL 16 밖의 서버 버전(P107-8), `permitRedirect=false`(P107-7), PostgreSQL 의 응답 없는 서버 시간(2.0 초 또는 4.0 초, 원인 미확인, P107-9), 결정 4 의 `sslcert`·`sslkey` 를 실제 TLS 서버로 확인하는 것(통합 시험의 `postgres:16-alpine` 은 서버 SSL 이 꺼져 있어 `LibPQFactory` 를 만들지 않는다. 근거는 단위 시험뿐이고, 그 시험은 Windows 에서 건너뛴다), Windows·Linux 실행(PLAT-1).
-- 남은 문제([BACKLOG](../BACKLOG.md)): P107-6–P107-10, CI-2, P109-2, Oracle 의 P110-2–P110-7, P112A-1, P112A-2, P112A-4–P112A-6, 조회 경로의 P112B-1–P112B-17, 원격 Docker 데몬의 통합 시험의 P112F-1–P112F-7. P107-5, P107-R3, P108A-R6 은 P1-12a (c1d7884 (2026-12-08))에서, P110-1, P112A-3, P112A-7, P112A-8 은 P1-12b (48fd558 (2026-12-09))에서, P107-4(쓰기 권한 경고, [ADR-033](ADR-033-connection-test-write-privilege-warning.md))는 P1-12c (78eb16b (2026-12-11))에서 닫혔다. P107-11(Ryuk)은 P1-08a 에서, P107-1(원시 URL)은 P1-09 에서, P107-2(Oracle Provider)는 P1-10 (a2b6c39 (2026-12-07))에서 닫혔다.
+- 남은 문제([BACKLOG](../BACKLOG.md)): P107-6–P107-10, CI-2(P1-12g (커밋 전)에서 닫았다, [ADR-035](ADR-035-gradle-dependency-verification.md)), P109-2, Oracle 의 P110-2–P110-7, P112A-1, P112A-2, P112A-4–P112A-6, 조회 경로의 P112B-1–P112B-17, 원격 Docker 데몬의 통합 시험의 P112F-1–P112F-7. P107-5, P107-R3, P108A-R6 은 P1-12a (c1d7884 (2026-12-08))에서, P110-1, P112A-3, P112A-7, P112A-8 은 P1-12b (48fd558 (2026-12-09))에서, P107-4(쓰기 권한 경고, [ADR-033](ADR-033-connection-test-write-privilege-warning.md))는 P1-12c (78eb16b (2026-12-11))에서 닫혔다. P107-11(Ryuk)은 P1-08a 에서, P107-1(원시 URL)은 P1-09 에서, P107-2(Oracle Provider)는 P1-10 (a2b6c39 (2026-12-07))에서 닫혔다.
 
 ## 근거
 

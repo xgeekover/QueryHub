@@ -54,8 +54,10 @@
 #   그 배치를 가정한다(NexTerm 의 같은 문제). 제3자 Rust action 대신 러너에 있는 rustup 을 쓴다.
 # - 캐시는 의존성 캐시뿐이고 빌드 산출물은 없다(Gradle, pnpm store, cargo registry·git). target, node_modules, dist, build 는
 #   캐시하지 않으므로 매 실행이 새 빌드다. 다만 setup-java 의 cache: gradle 은 ~/.gradle/caches 와 ~/.gradle/wrapper 를 담고,
-#   그 안에는 Gradle 이 만든 데이터(transforms, 컴파일된 빌드 스크립트)도 있다. 복원한 캐시는 검증하지 않는다(Gradle 의존성
-#   검증이 없다, BACKLOG CI-2).
+#   그 안에는 Gradle 이 만든 데이터(transforms, 컴파일된 빌드 스크립트)도 있다. P1-12g 부터 Gradle 은 빌드가 해석하는 의존성의
+#   jar, POM, .module 을 복원한 캐시의 것이든 새로 받은 것이든 runtime/gradle/verification-metadata.xml 의 sha256 과
+#   대조하고, 다르거나 항목이 없으면 그 게이트가 실패한다(엄격 모드, ADR-035). Gradle 이 만든 데이터는 이 검증의 대상이
+#   아니고, wrapper 배포판은 gradle-wrapper.properties 의 distributionSha256Sum 이 확인한다.
 # - 비밀 값이 필요 없다. 권한은 최상위 contents: read 하나이고 checkout 은 자격 증명을 남기지 않는다.
 #
 # 첫 실행에서 확인한 것: 세 러너 레이블, action 입력 이름, Linux WebKitGTK 빌드. 미검증: Windows 의 test.sh 와 lint.sh 단계.
