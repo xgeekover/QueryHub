@@ -2,7 +2,7 @@
 
 - 상태: 제안
 - 날짜: 2026-11-20
-- 구현: 구현됨 (P0-D). 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. 마지막 실행 50290338350(P1-12g 코드)은 세 작업(Linux `gates`, macOS·Windows `desktop`)이 모두 성공했다. Windows 작업은 desktop 단계만 돌고 P1-12e3 코드(실행 48926434405)부터 다시 통과한다. 그 전의 실패와 다시 돌림은 [BACKLOG](../BACKLOG.md) CI-1 과 [Phase 1 보고](../PHASE1-REPORT.md) 「태스크별 요약」에 있다
+- 구현: 구현됨 (P0-D). 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. P1-12g 코드의 실행 50290338350 은 세 작업(Linux `gates`, macOS·Windows `desktop`)이 모두 성공했다. P1-12h 코드의 실행 50378650705 은 1회차의 `gates` 가 Checkout 단계에서 러너의 네트워크로 실패했고(빌드와 시험은 돌지 않았다), 그 작업만 다시 돌린 2회차에 성공했다(desktop 두 작업은 1회차에 성공, P2-01 에서 적음). Windows 작업은 desktop 단계만 돌고 P1-12e3 코드(실행 48926434405)부터 다시 통과한다. 그 전의 실패와 다시 돌림은 [BACKLOG](../BACKLOG.md) CI-1 과 [Phase 1 보고](../PHASE1-REPORT.md) 「태스크별 요약」에 있다
 
 ## 맥락
 

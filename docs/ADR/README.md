@@ -41,7 +41,7 @@ QueryHub 의 기술 결정을 결정 하나에 파일 하나로 남긴다. 다�
 | [ADR-017](ADR-017-desktop-metadata-settings-from-env.md) | Phase 0 Desktop 은 Metadata DB 설정을 셸 환경변수에서 읽는다 | 대체됨(ADR-026) | 구현됨 (P0-C, f84c628). P1-06 에서 지웠다 | 2026-11-19 |
 | [ADR-018](ADR-018-mariadb-connector-j-override.md) | MariaDB Connector/J 3.5.11 로 BOM 버전을 덮어쓴다 | 제안 | 구현됨 (P0-B, f913239). P1-06 부터 드라이버는 Provider 태스크까지 클래스패스에 없다(덮어쓰기 줄은 남겼다) | 2026-11-18 |
 | [ADR-019](ADR-019-gate-scripts-judge-results.md) | 게이트 스크립트가 테스트 결과를 직접 판정한다 | 승인됨 | 구현됨 (P0-A, P0-B, P0-C) | 2026-11-15 |
-| [ADR-020](ADR-020-ci-runs-gate-scripts.md) | CI 는 팩토리 게이트와 같은 스크립트를 같은 명령으로 실행한다 | 제안 | 구현됨 (P0-D) — 2026-11-23 부터 실행된다. 마지막 실행 50290338350(P1-12g 코드)은 세 작업 모두 성공. Windows 작업(desktop 단계만)은 P1-12e3 코드부터 다시 통과(CI-1) | 2026-11-20 |
+| [ADR-020](ADR-020-ci-runs-gate-scripts.md) | CI 는 팩토리 게이트와 같은 스크립트를 같은 명령으로 실행한다 | 제안 | 구현됨 (P0-D) — 2026-11-23 부터 실행된다. P1-12g 코드의 실행 50290338350 은 세 작업 모두 성공. P1-12h 코드의 실행 50378650705 은 1회차 `gates` 가 Checkout 에서 러너의 네트워크로 실패한 뒤 다시 돌린 2회차에 성공. Windows 작업(desktop 단계만)은 P1-12e3 코드부터 다시 통과(CI-1) | 2026-11-20 |
 | [ADR-021](ADR-021-admin-token-bearer.md) | 관리 API 는 Bearer 관리자 토큰으로 인증하고, desktop 은 루프백과 Host 허용 목록으로 좁힌다 | 승인됨 | 구현됨 (P1-03, 2698115) | 2026-11-22 |
 | [ADR-022](ADR-022-admin-token-implementation.md) | 관리자 토큰의 구현: Spring Security 관리 체인 하나, 토큰 형식, 셸에서 WebView 로의 전달 | 제안 | 구현됨 (P1-03, 2698115) | 2026-11-22 |
 | [ADR-023](ADR-023-master-key-delivery.md) | 마스터 키 전달: server 는 환경변수나 시크릿 파일, desktop 은 셸이 만드는 키 파일(키체인 대신, 설계 §1.2·§7 과 다름) | 제안 (키체인 제외는 사용자 결정 2026-11-23) | 구현됨 (P1-04, 037385b) — Windows·Linux 미검증. server 의 복호화 전용 이전 키는 P1-08c (e8d358a (2026-12-13)) | 2026-11-23 |

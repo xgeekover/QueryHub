@@ -11,6 +11,9 @@
 //! - 셸 환경에 Metadata 저장소 설정은 없다(P1-06: 런타임이 데이터 디렉터리의 내장 SQLite 를 쓴다).
 //! - 모든 테스트는 끝날 때 자식을 정지하거나(Drop) 자식이 끝났음을 확인한다.
 //! - 실행할 스크립트(가짜 java)는 write_executable 로만 쓴다. 테스트 프로세스가 그 파일을 쓰기용으로 열지 않는다(아래 설명, P1-12a1).
+//! - readiness 와 health 는 가짜 서버(FakeServer)가 자식과 상관없이 답하고, 자식의 출력은 따로 도는 스레드가 읽는다. 그래서
+//!   상태를 기다린 뒤에도 자식이 만드는 표식(spawned 등)과 자식의 출력 줄은 한 번 확인하지 않고 WAIT 안에서 기다린다
+//!   (P2-01, P112H-T1: 부하 아래에서 running + up 을 본 바로 뒤에 spawned 가 아직 없어 한 번 실패했다).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -435,11 +438,21 @@ fn an_exiting_child_gives_failed_exited_with_a_masked_tail_and_no_token_or_key_i
     );
 
     supervisor.start();
+    // 자식이 끝난 뒤에도 stdout 과 stderr 의 스레드가 남은 줄을 읽고 있을 수 있다. 그래서 가리는 줄 넷(토큰과 키, stdout 과
+    // stderr)이 꼬리에 들어올 때까지 기다린다. 앞부분만 보므로 아래의 가림 확인은 그대로 뜻이 있다(P2-01).
     let failed = wait_for(&supervisor, WAIT, "failed(exited) with tail", |s| {
         failure_kind(s) == Some(FailureKind::Exited)
-            && s.failure
-                .as_ref()
-                .is_some_and(|f| f.output_tail.iter().any(|l| l.contains("store failed")))
+            && s.failure.as_ref().is_some_and(|f| {
+                let lines_starting = |prefix: &str| {
+                    f.output_tail
+                        .iter()
+                        .filter(|l| l.starts_with(prefix))
+                        .count()
+                };
+                f.output_tail.iter().any(|l| l.contains("store failed"))
+                    && lines_starting("admin token=") >= 2
+                    && lines_starting("master key=") >= 2
+            })
     });
     let failure = failed.failure.as_ref().expect("failure");
     assert_eq!(failed.state, RuntimeState::Failed);
@@ -899,7 +912,8 @@ fn an_allow_listed_shell_env_spawns_the_runtime_and_the_missing_data_dir_is_crea
     wait_for(&supervisor, WAIT, "running + up", |s| {
         s.state == RuntimeState::Running && s.health == Health::Up
     });
-    assert!(sandbox.spawned());
+    // running + up 은 가짜 서버가 답한 것이다. 자식의 spawned 는 기다린다(P2-01, P112H-T1).
+    wait_file(&sandbox.work().join("spawned"), WAIT);
     let mode = |path: &Path| {
         fs::symlink_metadata(path)
             .expect("meta")
@@ -1188,7 +1202,8 @@ fn java_17_passes_the_version_check_and_spawns_the_runtime() {
         s.state == RuntimeState::Running && s.health == Health::Up
     });
     let pid = running.pid.expect("pid");
-    assert!(sandbox.spawned());
+    // running + up 은 가짜 서버가 답한 것이다. 자식의 spawned 는 기다린다(P2-01, P112H-T1).
+    wait_file(&sandbox.work().join("spawned"), WAIT);
     assert!(running.failure.is_none());
 
     assert_eq!(supervisor.stop().state, RuntimeState::Stopped);
