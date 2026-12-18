@@ -16,7 +16,7 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
                      ├─ 관리 API   /admin/api/v1/**  ← UI (관리자 토큰 Bearer, P1-03)
                      ├─ 데이터 API /api/v1/**        ← 외부 시스템 (계획, Phase 3·4. API Key 는 Phase 4)
                      ├─ Metadata 저장소 (내장 SQLite <data-dir>/queryhub.db, Flyway. P1-06)
-                     └─ Business DB × N (MSSQL · Oracle · MariaDB · PostgreSQL, 계획 Phase 1)
+                     └─ Business DB × N (MSSQL · Oracle · MariaDB · PostgreSQL, Provider 는 Phase 1 에서 구현(P1-07·P1-10·P1-11))
 ```
 
 - 런타임은 Spring Boot 실행 JAR 하나다(`runtime/app`, `bootJar` 결과 `queryhub-runtime.jar`). 두 모드의 차이는 Spring 프로파일 `desktop`, `server` 의 설정뿐이다(설계 §1). 구현됨 (P0-A).
@@ -72,7 +72,7 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 
 - **앱 종료**(창 닫기, Cmd+Q): `RunEvent::Exit` 에서 셸이 런타임에 SIGTERM 을 보내고(Spring 의 정상 종료), 10 초(`stop_grace`) 안에 끝나지 않으면 SIGKILL 한다(`desktop/src-tauri/src/lib.rs`). 중지·재시작 버튼도 같다.
 - **셸이 비정상 종료**(SIGKILL, 크래시)되면 셸은 아무것도 할 수 없다. 대신 런타임의 부모 감시가 `QUERYHUB_DESKTOP_PARENT_PID` 의 프로세스가 끝난 것을 감지해(JDK 가 최대 5 초 간격으로 확인하고 PID 재사용도 확인한다) INFO 로그 한 줄을 남기고 종료한다(exit 0). 30 초(`HALT_AFTER`) 안에 끝나지 않으면 `Runtime.halt`(종료 코드 3). 값이 잘못되었으면(숫자가 아님, 0 이하, 살아 있지 않은 PID, 런타임 자신의 PID) 포트를 열기 전에 종료 코드 2 로 끝난다. 변수가 없으면(server 모드, 손으로 실행한 `java -jar`) 감시하지 않는다(`runtime/app/src/main/java/com/queryhub/app/desktop/ParentProcessWatch.java`, `QueryHubApplication.java` 의 `EXIT_INVALID_PARENT_WATCH`, [ADR-014](ADR/ADR-014-runtime-parent-watch.md)).
-- **미검증**: Windows 와 Linux(정상 종료 신호가 없는 Windows 의 즉시 종료, `java.exe` 콘솔 창, Windows 출처 `http://tauri.localhost`, WebKitGTK). CI 의 Windows 작업(지금은 실패한다)과 Phase 8 에서 확인한다([BACKLOG.md](BACKLOG.md) PLAT-1, CI-1).
+- **미검증**: Windows 와 Linux(정상 종료 신호가 없는 Windows 의 즉시 종료, `java.exe` 콘솔 창, Windows 출처 `http://tauri.localhost`, WebKitGTK). CI 의 Windows 작업(desktop 단계만 돈다. P1-07c 코드에서 처음 통과했고, P1-12e–P1-12e2 코드에서 다시 실패한 뒤 P1-12e3 코드(실행 48926434405)부터 다시 통과한다. 마지막 실행 50290338350 도 통과)과 Phase 8 에서 확인한다([BACKLOG.md](BACKLOG.md) PLAT-1, CI-1).
 
 ## 모듈과 의존 규칙
 
@@ -150,7 +150,7 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 | Phase | 범위 | 통과 기준 | 상태 |
 |---|---|---|---|
 | 0 기반 | 모듈 골격, Gradle, Flyway, 공통 오류·응답, 게이트 스크립트, CI 정의, Desktop 셸 스파이크(D4) | 새 clone 에서 build·test·lint 가 exit 0, ArchUnit 의존 규칙 통과, 런타임 기동 후 health 200, Tauri 에서 런타임 기동·중지 | 완료(P0-D, d0b0f0f, 2026-11-20). CI 는 Phase 0 에서는 정의만 했고 2026-11-23 부터 실행된다(아래 표, [Phase 0 보고](PHASE0-REPORT.md), [BACKLOG.md](BACKLOG.md) CI-1) |
-| 1 DB 연결 | Provider 4종, 연결 CRUD·테스트, 풀, 비밀번호 암호화, 관리자 토큰 | 4개 DB 실제 컨테이너에서 연결·SELECT·타입 변환·쓰기 거부 통과. 비밀번호 평문이 DB·로그·응답에 없음 | 진행 중: P1-03 관리자 토큰, P1-04 비밀번호 암호, P1-07 Provider 2종(MariaDB, PostgreSQL)의 연결 시험과 읽기 전용 풀(bb0cd8c (2026-11-23)), P1-08a P1-07 리뷰 후속(옵션 값의 허용 목록, pgjdbc 의 클라이언트 인증서, 통합 시험의 Ryuk 끄기, 5bd3315 (2026-11-24)), P1-07c Windows CI 의 cargo-test-check 와 P1-08a 리뷰 후속(e842b66 (2026-11-28)), P1-08b 연결 저장(저장소 V2 `database_connection`, 접속 대상에 묶은 암호화 비밀번호, 새 비밀번호 없는 수정의 정책, 기동 때의 키 보고, 1b04434 (2026-12-06), [ADR-028](ADR/ADR-028-connection-storage.md)), P1-09 관리 API 의 연결 리소스와 CORS 쓰기 메서드(목록·만들기·읽기·고치기·지우기·시험, 오류 코드 22개, Provider 인증 제한, caf7a72 (2026-12-07), [ADR-029](ADR/ADR-029-connection-admin-api.md)), P1-10 Oracle Provider(서비스 이름 URL, Provider 가 해석하는 TLS 옵션 `sslMode`, TNS 관리 디렉터리의 파일을 막는 고정 속성, 따옴표 없는 사용자 이름. 연결 시험과 풀까지이고 쓰기 거부는 P1-12, a2b6c39 (2026-12-07), [ADR-030](ADR/ADR-030-oracle-provider.md)). P1-11 MSSQL Provider(드라이버만, 상수 URL 과 고정 속성, TLS 옵션 `sslMode` 기본 verify-full, 역슬래시 사용자 이름 거부, 통합 시험 없음. 720bb64 (2026-12-08), [ADR-031](ADR/ADR-031-mssql-provider.md)). P1-12 Phase 1 마무리는 하위 태스크로 나눴다(사람의 결정 Q8, [REQUIREMENTS.md](REQUIREMENTS.md) AR-8): P1-12a 풀 경화와 P1-11 후속(풀 연결의 읽기 제한 330 초, 풀 연결의 드라이버 메시지 정리, 생성자의 Provider 모양 검사, SQL Server TLS 순서 trust < disable, P1-12a (c1d7884 (2026-12-08))) → P1-12b 내부 읽기 전용 조회 경로(MariaDB·PostgreSQL·Oracle 의 SELECT, JDBC 타입 변환, 조회 제한 시간, 최대 행 수, 조회마다의 `SET TRANSACTION READ ONLY` 와 늘 rollback, 여러 결과(MULTIPLE_STATEMENTS)의 감지, 실패한 조회 연결의 내보내기(성공한 조회만 풀로 돌아간다), Oracle 의 단일 DML 거부, BACKLOG P110-1, P1-12b (48fd558 (2026-12-09)), [ADR-032](ADR/ADR-032-read-only-query-path.md)) → P1-12c SQL Server 의 늘 롤백하는 트랜잭션(P111-2, `SET NOCOUNT OFF`, 실제 서버로 미검증)과 네 DB 의 연결 시험 쓰기 권한 경고(P107-4, `data.warnings`, [ADR-033](ADR/ADR-033-connection-test-write-privilege-warning.md)), P1-12b 리뷰 후속, P1-12c (78eb16b (2026-12-11)) → P1-12e 설정 경화(기동 설정 검사와 desktop 바인딩 가드: P0B-H1·R14·R15, P103-1, [ADR-034](ADR/ADR-034-startup-configuration-guard.md)), P1-12e (4904c35 (2026-12-11)) → P1-12f 원격 Docker 데몬의 통합 시험(사람의 결정 K3), P1-12f (10144eb (2026-12-13)) → P1-08c 마스터 키 교체(P104-4, P108-7, 사람의 결정 K1·K4, [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md) 결정 8), P1-08c (e8d358a (2026-12-13)) → P1-12g Gradle 의존성 검증(CI-2, [ADR-035](ADR/ADR-035-gradle-dependency-verification.md)), P1-12g (커밋 전) → P1-12h Phase 1 보고 |
+| 1 DB 연결 | Provider 4종, 연결 CRUD·테스트, 풀, 비밀번호 암호화, 관리자 토큰 | 4개 DB 실제 컨테이너에서 연결·SELECT·타입 변환·쓰기 거부 통과. 비밀번호 평문이 DB·로그·응답에 없음 | P1-12h 를 커밋하면 완료. 태스크는 아래 「Phase 1 태스크」 표, 결과·통과 기준과 근거·미검증 항목은 [Phase 1 보고](PHASE1-REPORT.md)에 있다. SQL Server 는 실제 서버 시험이 없어 부분 충족이고(사람의 결정 「Oracle만, MSSQL은 테스트 생략」, [REQUIREMENTS.md](REQUIREMENTS.md) AR-3), 쓰기 거부에는 한 호출이 쓰기를 커밋하는 남은 길이 있으며(아래 첫 항목), 로그의 비밀번호 평문도 부분 충족이다(Tomcat `org.apache.coyote` 의 TRACE 가 원시 요청 본문을 적는다, [BACKLOG.md](BACKLOG.md) P109-1). 이 셋을 부분 충족인 채로 닫을지는 P1-12h 를 커밋할 때 사람이 정한다 |
 | 2 SQL 저장소 | SQL CRUD, 파라미터 파서·정의, SELECT 전용 검증, 테스트 실행, 버전 이력 | 명세 12절 Parameter Test 7종 통과. 인젝션 문자열이 값으로만 바인딩됨을 4개 DB 에서 확인. DML·DDL·다중문 거부 | 계획 |
 | 3 API 관리 | API CRUD, 매핑, 라우트 레지스트리, 활성·비활성 | 중복·예약 경로 거부, 수정 즉시 라우팅 반영 | 계획 |
 | 4 API 런타임 | 동적 실행, JSON·XML, GET·POST, API Key, 오류 처리 | 명세 12절 API Test 8종 통과. 오류 응답에 DB 메시지·스택 없음 | 계획 |
@@ -161,7 +161,7 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 
 - Phase 1 의 통과 기준 가운데 SELECT, 타입 변환, Oracle 의 쓰기 거부는 P1-12b (48fd558 (2026-12-09))가 MariaDB·PostgreSQL·Oracle 의 실제 컨테이너에서 내부 조회 경로로 확인했다(HTTP 없음, [ADR-032](ADR/ADR-032-read-only-query-path.md), [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md) 「조회 경로와 형식 변환」). 단일 INSERT·UPDATE·DELETE(Oracle 은 MERGE 도)는 세 DB 모두 거부된다. 그러나 한 호출이 쓰기를 커밋할 수 있다: Oracle 의 DDL(암묵 커밋, BACKLOG P112B-1)과 PL/SQL 안의 COMMIT 뒤의 DML(P112B-10), PostgreSQL 의 여러 문장 `…; COMMIT; BEGIN READ WRITE; INSERT …`(`MULTIPLE_STATEMENTS` 로 실패하고 연결을 내보내지만 쓰기는 이미 커밋됐다, P112B-11), MariaDB 의 `SET STATEMENT transaction_read_only=0 FOR <DDL>`(P112B-12, 사람의 결정 B6). 권한이 있는 계정이면 PostgreSQL 의 `COPY … TO PROGRAM`·`COPY … TO '<file>'` 과 MariaDB 의 `SELECT … INTO OUTFILE` 도 거부되지 않는다(P1-12c (78eb16b (2026-12-11)) 2회차의 통합 시험, P112C-11, P112C-12. 연결 시험이 그런 계정을 경고한다). MariaDB 의 여러 문장은 드라이버가 거부한다. 방어는 읽기 전용 계정과 Phase 2 의 SQL 검사기(파서)다. SQL Server 는 P1-12c (78eb16b (2026-12-11))부터 조회마다 늘 롤백하는 트랜잭션이다(사람의 결정 Q2). 서버가 거부하는 것이 아니라 되돌리는 것이고, 호출 안의 COMMIT 뒤의 쓰기 같은 길이 남으며(P112C-1–P112C-4) 실제 서버로는 미검증이다(P112C-5). 네 DB 모두 연결 시험이 쓰기 권한을 경고한다(사람의 결정 Q6, [ADR-033](ADR/ADR-033-connection-test-write-privilege-warning.md)). P1-10 의 풀은 Oracle 에서 쓰기를 막지 않는다: ojdbc17 의 `setReadOnly` 는 클라이언트 표시뿐이라 풀 연결의 INSERT 가 받아들여졌고, autoCommit 을 끈 `SET TRANSACTION READ ONLY` 만 INSERT 를 ORA-01456 으로 거부했다(통합 시험, P1-10 의 사람의 결정 Q3, [ADR-030](ADR/ADR-030-oracle-provider.md) 결정 6). P1-12b (48fd558 (2026-12-09))부터 조회 경로가 모든 Oracle 조회를 그 트랜잭션 안에서 돌리고 통합 시험이 단일 INSERT·UPDATE·DELETE·MERGE 의 거부(72000/1456)를 확인한다. SQL Server 는 통합 시험을 생략한다(사람의 결정 「Oracle만, MSSQL은 테스트 생략」).
 - 운영 지표의 화면(Phase 6)이 수집(Phase 7)보다 먼저다. 이 순서는 Phase 6 을 계획할 때 다시 검토한다(AR-1).
-- 각 Phase 완료 때 구현 기능, 테스트 결과, 남은 문제를 [CHANGELOG.md](../CHANGELOG.md)와 Phase 보고에 적는다(명세 13절). Phase 0 보고는 [PHASE0-REPORT.md](PHASE0-REPORT.md)다.
+- 각 Phase 완료 때 구현 기능, 테스트 결과, 남은 문제를 [CHANGELOG.md](../CHANGELOG.md)와 Phase 보고에 적는다(명세 13절). Phase 0 보고는 [PHASE0-REPORT.md](PHASE0-REPORT.md), Phase 1 보고는 [PHASE1-REPORT.md](PHASE1-REPORT.md)다.
 - macOS 에서 검증할 수 없는 Windows·Linux 경로는 CI 에 맡기고 「미검증」으로 적는다. Mock 테스트만으로 실제 DB 호환성을 통과 처리하지 않는다(명세 14절).
 
 ### Phase 0 태스크
@@ -175,6 +175,41 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 | P0-D | CI 워크플로 정의(`.github/workflows/ci.yml`, 정의됨·미실행), 게이트의 `--desktop-only`·`docs-check.sh`·`workflow-check.sh`·`selftest.sh --no-skip`, Phase 0 보고, 문서 갱신 (T-20261120-181159-c278) | d0b0f0f | 완료 |
 
 태스크 사이에는 사람의 검토와 커밋이 들어간다. 테스트 수는 [CHANGELOG.md](../CHANGELOG.md)와 [TEST_PLAN.md](TEST_PLAN.md)에 있다.
+
+### Phase 1 태스크
+
+| 태스크 | 내용 | 커밋 | 상태 |
+|---|---|---|---|
+| P1-01 | P0-D 리뷰 후속 R1–R7: `workflow-check.sh`·`docs-check.sh` 의 실패 닫힘 (T-20261120-201859-48d5) | 99040c0 (2026-11-21) | 완료 |
+| P1-02 | P1-01 리뷰 후속, 워크플로 점검의 셸 시작 env 이름, 데스크톱 셸의 포트 확인 (T-20261121-212628-12b7) | 9fc70db (2026-11-22) | 완료 |
+| P1-03 | 관리자 토큰([ADR-021](ADR/ADR-021-admin-token-bearer.md), [ADR-022](ADR/ADR-022-admin-token-implementation.md)) | 2698115 (2026-11-22) | 완료 |
+| P1-04 | 비밀번호 암호: 마스터 키와 `SecretCipher`(AES-256-GCM, [ADR-023](ADR/ADR-023-master-key-delivery.md), [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md)) | 037385b (2026-11-23) | 완료 |
+| P1-05 | Java 17 기준선([ADR-025](ADR/ADR-025-java-17-baseline.md)) | 6ceef51 (2026-11-23) | 완료 |
+| P1-06 | 내장 SQLite Metadata 저장소([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md)) | 39c90e1 (2026-11-23) | 완료 |
+| P1-07 | Provider 2종(MariaDB, PostgreSQL)의 연결 시험과 읽기 전용 풀([ADR-027](ADR/ADR-027-database-provider.md)) | bb0cd8c (2026-11-23) | 완료 |
+| P1-07a | Windows CI 의 selftest i6 | 1bcf01b (2026-11-24) | 완료 |
+| P1-07b | Windows CI 의 selftest d11 과 감독 시험 | 019a9b8 (2026-11-24) | 완료 |
+| P1-08a | P1-07 리뷰 후속(옵션 값의 허용 목록, pgjdbc 의 클라이언트 인증서, 통합 시험의 Ryuk 끄기) | 5bd3315 (2026-11-24) | 완료 |
+| P1-07c | Windows CI 의 cargo-test-check 와 P1-08a 리뷰 후속 | e842b66 (2026-11-28) | 완료 |
+| P1-08b | 연결 저장(저장소 V2 `database_connection`, 접속 대상에 묶은 암호화 비밀번호, 새 비밀번호 없는 수정의 정책, 기동 때의 키 보고, [ADR-028](ADR/ADR-028-connection-storage.md)) | 1b04434 (2026-12-06) | 완료 |
+| P1-09 | 관리 API 의 연결 리소스와 CORS 쓰기 메서드(목록·만들기·읽기·고치기·지우기·시험, 오류 코드 22개, Provider 인증 제한, [ADR-029](ADR/ADR-029-connection-admin-api.md)) | caf7a72 (2026-12-07) | 완료 |
+| P1-10 | Oracle Provider(서비스 이름 URL, Provider 가 해석하는 TLS 옵션 `sslMode`, TNS 관리 디렉터리의 파일을 막는 고정 속성, 따옴표 없는 사용자 이름. 연결 시험과 풀까지이고 쓰기 거부는 P1-12b, [ADR-030](ADR/ADR-030-oracle-provider.md)) | a2b6c39 (2026-12-07) | 완료 |
+| P1-10a | Oracle 통합 시험의 이미지를 CI 에서만 받기 | 1b30d29 (2026-12-07) | 완료 |
+| P1-11 | MSSQL Provider(드라이버만, 상수 URL 과 고정 속성, TLS 옵션 `sslMode` 기본 verify-full, 역슬래시 사용자 이름 거부, 통합 시험 없음, [ADR-031](ADR/ADR-031-mssql-provider.md)) | 720bb64 (2026-12-08) | 완료 |
+| P1-12a | 풀 경화와 P1-11 후속(풀 연결의 읽기 제한 330 초, 풀 연결의 드라이버 메시지 정리, 생성자의 Provider 모양 검사, SQL Server TLS 순서 trust < disable). P1-12 는 하위 태스크로 나눴다(사람의 결정 Q8, [REQUIREMENTS.md](REQUIREMENTS.md) AR-8) | c1d7884 (2026-12-08) | 완료 |
+| P1-12a1 | desktop 감독 시험의 ETXTBSY 경쟁(테스트 코드) | b1e3abe (2026-12-09) | 완료 |
+| P1-12b | 내부 읽기 전용 조회 경로(MariaDB·PostgreSQL·Oracle 의 SELECT, JDBC 타입 변환, 조회 제한 시간, 최대 행 수, 조회마다의 `SET TRANSACTION READ ONLY` 와 늘 rollback, 여러 결과(MULTIPLE_STATEMENTS)의 감지, 실패한 조회 연결의 내보내기, Oracle 의 단일 DML 거부, BACKLOG P110-1, [ADR-032](ADR/ADR-032-read-only-query-path.md)) | 48fd558 (2026-12-09) | 완료 |
+| P1-12c | SQL Server 의 늘 롤백하는 트랜잭션(P111-2, `SET NOCOUNT OFF`, 실제 서버로 미검증)과 네 DB 의 연결 시험 쓰기 권한 경고(P107-4, `data.warnings`, [ADR-033](ADR/ADR-033-connection-test-write-privilege-warning.md)), P1-12b 리뷰 후속 | 78eb16b (2026-12-11) | 완료 |
+| P1-12e | 설정 경화(기동 설정 검사와 desktop 바인딩 가드: P0B-H1·R14·R15, P103-1, [ADR-034](ADR/ADR-034-startup-configuration-guard.md)) | 4904c35 (2026-12-11) | 완료 |
+| P1-12e1 | Windows CI 의 selftest d11(러너 이미지 갱신 뒤) | 7ba3e45 (2026-12-12) | 완료 |
+| P1-12e2 | Windows CI 의 selftest d11 진단 빼기 | 86d33d4 (2026-12-12) | 완료 |
+| P1-12e3 | Windows CI 의 selftest EXIT trap 정리 단계 보강 | 0210516 (2026-12-12) | 완료 |
+| P1-12f | 원격 Docker 데몬의 통합 시험(사람의 결정 K3) | 10144eb (2026-12-13) | 완료 |
+| P1-08c | 마스터 키 교체(P104-4, P108-7, 사람의 결정 K1·K4, [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md) 결정 8) | e8d358a (2026-12-13) | 완료 |
+| P1-12g | Gradle 의존성 검증(CI-2, [ADR-035](ADR/ADR-035-gradle-dependency-verification.md)) | e2a4c3f (2026-12-18) | 완료 |
+| P1-12h | Phase 1 보고([PHASE1-REPORT.md](PHASE1-REPORT.md))와 마무리 (T-20261218-211004-8ecb) | 커밋 전 | 커밋 전 |
+
+팩토리 태스크 ID, 공개 커밋, 태스크마다의 CI 실행은 [Phase 1 보고](PHASE1-REPORT.md) 「태스크별 요약」에 있다. 테스트 수는 [CHANGELOG.md](../CHANGELOG.md)와 [TEST_PLAN.md](TEST_PLAN.md)에 있다.
 
 ## 위험 요소
 

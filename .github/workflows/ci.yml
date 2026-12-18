@@ -51,7 +51,7 @@
 #   기준: 14일 이상 지난 가장 새 릴리스.
 # - 러너 레이블은 -latest 를 쓰지 않는다. -latest 레이블은 예고 없이 새 이미지(예: Ubuntu 26.04)로 옮겨 간다.
 # - Rust 는 1.97.1 이다(로컬 기준 버전). Rust 1.100 은 Cargo 의 build-dir 배치를 바꾸었고, 이 크레이트가 쓰는 tauri-build 2.6.3 은
-#   그 배치를 가정한다(NexTerm 의 같은 문제). 제3자 Rust action 대신 러너에 있는 rustup 을 쓴다.
+#   그 배치를 가정한다(검증된 다른 Tauri 프로젝트에서 본 같은 문제). 제3자 Rust action 대신 러너에 있는 rustup 을 쓴다.
 # - 캐시는 의존성 캐시뿐이고 빌드 산출물은 없다(Gradle, pnpm store, cargo registry·git). target, node_modules, dist, build 는
 #   캐시하지 않으므로 매 실행이 새 빌드다. 다만 setup-java 의 cache: gradle 은 ~/.gradle/caches 와 ~/.gradle/wrapper 를 담고,
 #   그 안에는 Gradle 이 만든 데이터(transforms, 컴파일된 빌드 스크립트)도 있다. P1-12g 부터 Gradle 은 빌드가 해석하는 의존성의
@@ -99,7 +99,7 @@ jobs:
           id -u
           test "$(id -u)" -ne 0
 
-      # Tauri(WebKitGTK) 빌드에 필요한 패키지. NexTerm build.yml 과 같은 목록이다.
+      # Tauri(WebKitGTK) 빌드에 필요한 패키지. 검증된 다른 Tauri 프로젝트의 CI 와 같은 목록이다.
       - name: Linux desktop 의존 패키지 (WebKitGTK)
         run: |
           sudo apt-get update

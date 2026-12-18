@@ -10,9 +10,11 @@ SQL 을 저장하고 API 엔드포인트와 연결해, 외부 시스템이 HTTP 
 
 이 README 는 입구다. 자세한 내용은 아래 [문서](#문서)의 각 파일에 있다.
 
-## 현재 상태: Phase 0 완료, Phase 1 진행 중
+## 현재 상태: Phase 1 마무리 (P1-12h 커밋 전)
 
-Phase 0 은 마지막 태스크 P0-D 의 커밋(d0b0f0f, 2026-11-20)으로 완료됐다. Phase 1 의 첫 태스크 P1-01(P0-D 리뷰 후속, 99040c0, 2026-11-21)은 게이트의 두 점검기가 다루지 못하는 입력을 거부하게 했다. 둘째 태스크 P1-02(P1-01 리뷰 5회차 후속, 9fc70db (2026-11-22))는 워크플로 점검이 셸 시작 env 이름과 더 많은 표현식 모양을 거부하게 하고, 데스크톱 셸의 포트 확인이 macOS 에서 연결 시간에 기대지 않게 했다(P101-T1). CI 워크플로는 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. Linux 와 macOS 작업은 통과했고 Windows 작업은 실패한다([docs/BACKLOG.md](docs/BACKLOG.md) CI-1).
+Phase 1(DB 연결)의 마지막 태스크 P1-12h(Phase 1 보고와 마무리)를 사람이 검토하고 커밋하면 Phase 1 이 끝난다. 결과, 통과 기준과 근거(SQL Server, 쓰기 거부, 로그의 비밀번호 평문은 부분 충족이고, 그대로 닫을지는 커밋 때 사람이 정한다), 태스크별 커밋과 CI 실행, 사람의 결정, 미검증 항목은 [Phase 1 보고](docs/PHASE1-REPORT.md)에 있다.
+
+Phase 0 은 마지막 태스크 P0-D 의 커밋(d0b0f0f, 2026-11-20)으로 완료됐다. Phase 1 의 첫 태스크 P1-01(P0-D 리뷰 후속, 99040c0, 2026-11-21)은 게이트의 두 점검기가 다루지 못하는 입력을 거부하게 했다. 둘째 태스크 P1-02(P1-01 리뷰 5회차 후속, 9fc70db (2026-11-22))는 워크플로 점검이 셸 시작 env 이름과 더 많은 표현식 모양을 거부하게 하고, 데스크톱 셸의 포트 확인이 macOS 에서 연결 시간에 기대지 않게 했다(P101-T1). CI 워크플로는 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. 늘 통과하지는 않았다: Linux `gates` 작업은 P1-10 코드(실행 47789847400)에서 실패해 P1-10a 가 고쳤고, 1회차만 실패하고 다시 돌려 통과한 실행도 있다. Windows 작업(desktop 단계만 돈다)은 P1-07c 코드에서 처음 통과했고, 러너 이미지가 바뀐 뒤 P1-12e–P1-12e2 코드에서 다시 실패했다가 P1-12e3 코드(실행 48926434405)부터 다시 통과한다. 마지막 실행 50290338350(P1-12g 코드)은 세 작업이 모두 성공했다. 실행마다의 결과는 [Phase 1 보고](docs/PHASE1-REPORT.md) 「태스크별 요약」과 [docs/BACKLOG.md](docs/BACKLOG.md) CI-1 에 있다.
 
 셋째 태스크 P1-03(2698115 (2026-11-22))은 Phase 1 본래 범위의 첫 태스크로, 관리 API 에 관리자 토큰(Bearer)과 desktop 의 루프백 전용·Host 허용 목록을 더했다.
 
@@ -24,7 +26,7 @@ Phase 0 은 마지막 태스크 P0-D 의 커밋(d0b0f0f, 2026-11-20)으로 완�
 
 일곱째 태스크 P1-07(bb0cd8c (2026-11-23))은 업무 DB 연결의 첫 부분이다. 공통 모듈 `adapter-dbprovider` 와 MariaDB·PostgreSQL Provider 가 검사한 필드로 URL 을 만들고, TLS 모드 말고는 드라이버 옵션을 거부하고, `Driver.connect` 로 연결을 시험하고, 연결마다 읽기 전용 풀을 연다([ADR-027](docs/ADR/ADR-027-database-provider.md)). P1-06 리뷰 후속 N1–N7 로 Metadata 저장소의 롤백 저널 안내, 파일 규칙, `open_mode=2`, UNC 실제 경로 검사도 고쳤다.
 
-그 뒤의 태스크도 끝났다(아래 표). P1-07a(1bcf01b (2026-11-24))·P1-07b(019a9b8 (2026-11-24))·P1-07c(e842b66 (2026-11-28))는 Windows CI 의 실패를 고쳤고(P1-07c 는 P1-08a 리뷰 후속도 했다), P1-08a(5bd3315 (2026-11-24))는 P1-07 리뷰 후속, P1-08b(1b04434 (2026-12-06))는 연결 저장, P1-09(caf7a72 (2026-12-07))는 관리 API 의 연결 리소스, P1-10(a2b6c39 (2026-12-07))은 Oracle Provider, P1-10a(1b30d29 (2026-12-07))는 Oracle 통합 시험의 이미지를 CI 에서만 받기, P1-11(720bb64 (2026-12-08))은 MSSQL(SQL Server) Provider 다. 지금은 P1-12(Phase 1 마무리)를 진행 중이다. 한 태스크로는 커서 P1-12a → P1-12b → P1-12c → P1-12e → P1-12f → P1-08c → P1-12g → P1-12h 순서의 하위 태스크로 나눴다(P1-12f 는 2026-12-13 에 들어갔다). P1-12a(c1d7884 (2026-12-08))는 풀 경화와 P1-11 후속이다. P1-12a1(b1e3abe (2026-12-09))은 Linux CI 에서 한 번 실패한 desktop 감독 시험(ETXTBSY)을 테스트 코드에서 고쳤다. 그 코드의 CI 실행 48150372807 은 성공했다(macOS 작업은 러너가 배정되지 않아 다시 돌렸다. Linux 의 녹색 실행 한 번이고 경쟁이 없어졌다는 증명은 아니다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1). P1-12b(48fd558 (2026-12-09))는 MariaDB·PostgreSQL·Oracle 의 내부 읽기 전용 조회 경로다([ADR-032](docs/ADR/ADR-032-read-only-query-path.md)). 그 코드의 CI 실행 48223312919 는 1회차에 세 작업이 모두 성공했다(Linux 의 「Text file busy」 없는 녹색 실행이 하나 더 늘었다. 증명은 아니다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1). P1-12c (78eb16b (2026-12-11))는 SQL Server 의 조회를 늘 롤백하는 트랜잭션으로 열고(실제 서버로는 미검증), 연결 시험이 쓰기 권한이 있는 계정에 경고를 더한다([ADR-033](docs/ADR/ADR-033-connection-test-write-privilege-warning.md)). 그 코드의 CI 실행 48742701194 는 1회차에 세 작업이 모두 성공했다(Linux 의 「Text file busy」 없는 녹색 실행이 하나 더 늘었다. 증명은 아니다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1).
+그 뒤의 태스크도 끝났다(아래 표). P1-07a(1bcf01b (2026-11-24))·P1-07b(019a9b8 (2026-11-24))·P1-07c(e842b66 (2026-11-28))는 Windows CI 의 실패를 고쳤고(P1-07c 는 P1-08a 리뷰 후속도 했다), P1-08a(5bd3315 (2026-11-24))는 P1-07 리뷰 후속, P1-08b(1b04434 (2026-12-06))는 연결 저장, P1-09(caf7a72 (2026-12-07))는 관리 API 의 연결 리소스, P1-10(a2b6c39 (2026-12-07))은 Oracle Provider, P1-10a(1b30d29 (2026-12-07))는 Oracle 통합 시험의 이미지를 CI 에서만 받기, P1-11(720bb64 (2026-12-08))은 MSSQL(SQL Server) Provider 다. P1-12(Phase 1 마무리)는 한 태스크로는 커서 P1-12a → P1-12b → P1-12c → P1-12e → P1-12f → P1-08c → P1-12g → P1-12h 순서의 하위 태스크로 나눴다(P1-12f 는 2026-12-13 에 들어갔다). P1-12a(c1d7884 (2026-12-08))는 풀 경화와 P1-11 후속이다. P1-12a1(b1e3abe (2026-12-09))은 Linux CI 에서 한 번 실패한 desktop 감독 시험(ETXTBSY)을 테스트 코드에서 고쳤다. 그 코드의 CI 실행 48150372807 은 성공했다(macOS 작업은 러너가 배정되지 않아 다시 돌렸다. Linux 의 녹색 실행 한 번이고 경쟁이 없어졌다는 증명은 아니다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1). P1-12b(48fd558 (2026-12-09))는 MariaDB·PostgreSQL·Oracle 의 내부 읽기 전용 조회 경로다([ADR-032](docs/ADR/ADR-032-read-only-query-path.md)). 그 코드의 CI 실행 48223312919 는 1회차에 세 작업이 모두 성공했다(Linux 의 「Text file busy」 없는 녹색 실행이 하나 더 늘었다. 증명은 아니다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1). P1-12c (78eb16b (2026-12-11))는 SQL Server 의 조회를 늘 롤백하는 트랜잭션으로 열고(실제 서버로는 미검증), 연결 시험이 쓰기 권한이 있는 계정에 경고를 더한다([ADR-033](docs/ADR/ADR-033-connection-test-write-privilege-warning.md)). 그 코드의 CI 실행 48742701194 는 1회차에 세 작업이 모두 성공했다(Linux 의 「Text file busy」 없는 녹색 실행이 하나 더 늘었다. 증명은 아니다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1).
 
 P1-12e (4904c35 (2026-12-11))는 설정 경화다. 새 기동 설정 검사([ADR-034](docs/ADR/ADR-034-startup-configuration-guard.md))가 설정을 모두 읽은 뒤, 저장소를 열고 포트를 열기 전에 받지 않는 설정을 거부한다: 운영 설정에서 온 `spring.autoconfigure.exclude`, 런타임이 쓰지 않는 Metadata 저장소 접속 설정 여섯 개(`spring.datasource.url`·`username`·`password`, `spring.flyway.url`·`user`·`password`), 허용 목록 밖의 `spring.datasource.hikari.*`. desktop 프로파일은 루프백이 아닌 `server.address` 로 기동하지 않는다(Tomcat 커넥터 검사가 두 번째 방어선이다). server 프로파일은 Phase 4 까지 모든 인터페이스에 바인딩한다(사람의 결정 E1–E4, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-11). 앞 태스크의 리뷰 후속(시험 셋, Javadoc 하나, 문서)도 함께 했다.
 
@@ -58,11 +60,11 @@ P1-12e (4904c35 (2026-12-11))는 설정 경화다. 새 기동 설정 검사([ADR
 | 구현됨 (P1-12e3, 0210516 (2026-12-12)) | Windows CI 의 selftest EXIT trap: chmod 는 돕는 단계다(실패하면 그 오류와 경고 한 줄을 남기고 정리를 계속한다). `rm -rf` 가 실패하면 selftest 는 그대로 실패한다. 그 코드의 CI 실행 48926434405 는 세 작업이 모두 성공했다(Windows 에서 chmod 는 실패하고 경고 줄 뒤 `rm -rf` 가 성공했다, [docs/BACKLOG.md](docs/BACKLOG.md) CI-1) |
 | 구현됨 (P1-12f, 10144eb (2026-12-13)) | 업무 DB 통합 시험을 다른 작업과 함께 쓰는 원격 Docker 데몬에서도 돌린다(사람의 결정 K3 「서버 LAN 주소로 열기」, 권장안이 아니었다). Testcontainers 의 호스트 주소(`TESTCONTAINERS_HOST_OVERRIDE`, 또는 `docker.host`/`DOCKER_HOST=tcp://…`)가 사설 IPv4 리터럴이면 컨테이너 포트를 그 LAN 주소의 18000-18999 에 열고, 그 밖에는 그대로 127.0.0.1 이다. 두 방식 모두 샌드박스 이름 `sbx-queryhub-it-<db>-<16진 8 자>`, 라벨 `sandbox=claude`, 2 GiB/CPU 2 개 한도, 메모리 예산 4 GiB, 시작 청소, 게이트 출력의 방식 줄 `[it-docker] mode=…` 이다. 원격 방식에서는 시험이 도는 동안 같은 LAN 의 누구나 시험 DB 에 닿을 수 있다([docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「integration.sh」, [docs/BACKLOG.md](docs/BACKLOG.md) P112F-1–P112F-7). 그 코드의 CI 실행 49053275598 은 세 작업이 모두 성공했고, 로컬 방식이 처음 실제로 돌았다(통합 230, [docs/BACKLOG.md](docs/BACKLOG.md) P112F-4) |
 | 구현됨 (P1-08c, e8d358a (2026-12-13)) | server 의 마스터 키 교체([ADR-024](docs/ADR/ADR-024-secret-cipher-format-and-rotation.md) 결정 8): 복호화 전용 이전 키 `QUERYHUB_MASTER_KEY_PREVIOUS` 나 `QUERYHUB_MASTER_KEY_PREVIOUS_FILE`(없거나 하나, 현재 키와 같은 규칙에 현재 키와 같지 않음). 이전 키가 있으면 기동 때 포트를 열기 전에 저장된 접속 비밀번호를 현재 키로 다시 암호화한다(사람의 결정 K1 「기동 때 자동 (권장)」, 관리 엔드포인트 없음). 행마다 `row_version` 과 저장 값을 확인하는 UPDATE 하나(버전 + 1, `updated_at` 그대로)이고, 줄은 수와 키 ID 만이며 기동을 멈추지 않는다(K4 「기동은 막지 않음 (권장)」). 포트 `SecretCipher.keyId`(P108-7). 절차는 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 「키 교체」. desktop 은 그대로다(P104-5). 남은 위험은 [docs/BACKLOG.md](docs/BACKLOG.md) P108C-1, P108C-2. 앞 태스크(P1-12e, P1-12f)와 selftest EXIT trap 연쇄의 리뷰 후속도 함께 했다. 그 코드의 CI 실행 49076251358 은 세 작업이 모두 성공했다([docs/BACKLOG.md](docs/BACKLOG.md) CI-1) |
-| 구현됨 (P1-12g, 커밋 전) | Gradle 의존성 검증([ADR-035](docs/ADR/ADR-035-gradle-dependency-verification.md), BACKLOG CI-2): Gradle 이 만든 `runtime/gradle/verification-metadata.xml`(sha256, 엄격 모드, 서명은 보지 않음). 게이트와 CI 의 Gradle 이 해석하는 jar·POM·`.module` 을 그 기록과 대조하고, 다르거나 기록에 없으면 실패한다. 빈 Gradle 홈에서 만들었고(사람의 결정 Q3 「빈 홈에서 다시 생성 (권장)」, 2026-12-18. 이 머신의 캐시로 만든 Q1 의 파일은 빈 캐시가 읽는 메타데이터가 빠져 바꿨다), 체크섬은 그날 받은 파일의 처음 쓸 때 믿기다(공개 체크섬과 대조하지 않았다, P112G-1). 의존성을 바꿀 때마다 빈 홈에서 다시 만든다([docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「Gradle 의존성 검증」). `ci.yml` 은 머리 주석만 고쳤다(Q2 「주석만 고침 (권장)」). P1-08c 의 문서 후속(커밋 표시, CI 실행, 리뷰 2회차 C2-R1–C2-R3, Oracle 제한 시간 분류의 관찰 P108C-3)도 함께 했다 |
-| 진행 중 (P1-12) | Phase 1 마무리. 하위 태스크 순서: P1-12a(풀 경화와 P1-11 후속) → P1-12b(업무 조회 경로: SELECT, JDBC 타입 변환, 문장 제한 시간, Oracle 의 읽기 전용 트랜잭션) → P1-12c(SQL Server 의 읽기 전용, 쓰기 권한 경고) → P1-12e(설정 경화) → P1-12f(원격 Docker 데몬의 통합 시험) → P1-08c(마스터 키 교체) → P1-12g(Gradle 의존성 검증, CI-2) → P1-12h(Phase 1 보고) |
+| 구현됨 (P1-12g, e2a4c3f (2026-12-18)) | Gradle 의존성 검증([ADR-035](docs/ADR/ADR-035-gradle-dependency-verification.md), BACKLOG CI-2): Gradle 이 만든 `runtime/gradle/verification-metadata.xml`(sha256, 엄격 모드, 서명은 보지 않음). 게이트와 CI 의 Gradle 이 해석하는 jar·POM·`.module` 을 그 기록과 대조하고, 다르거나 기록에 없으면 실패한다. 빈 Gradle 홈에서 만들었고(사람의 결정 Q3 「빈 홈에서 다시 생성 (권장)」, 2026-12-18. 이 머신의 캐시로 만든 Q1 의 파일은 빈 캐시가 읽는 메타데이터가 빠져 바꿨다), 체크섬은 그날 받은 파일의 처음 쓸 때 믿기다(공개 체크섬과 대조하지 않았다, P112G-1). 의존성을 바꿀 때마다 빈 홈에서 다시 만든다([docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「Gradle 의존성 검증」). `ci.yml` 은 머리 주석만 고쳤다(Q2 「주석만 고침 (권장)」). P1-08c 의 문서 후속(커밋 표시, CI 실행, 리뷰 2회차 C2-R1–C2-R3, Oracle 제한 시간 분류의 관찰 P108C-3)도 함께 했다. 그 코드의 CI 실행 50290338350 은 세 작업이 모두 성공했고 「Dependency verification failed」 줄이 없었다. Gradle 캐시는 정확한 키로 복원됐으므로 빈 캐시로 도는 CI 실행은 아직 없다([docs/BACKLOG.md](docs/BACKLOG.md) CI-1, P112G-2) |
+| P1-12h (커밋 전) | Phase 1 보고와 마무리: [Phase 1 보고](docs/PHASE1-REPORT.md), BACKLOG 정리(P108-8 (1)–(5) 의 받아들임, 목표가 「Phase 1」인 행의 조건만 남김), P1-12g 의 커밋 표시와 CI 실행, P1-12g 리뷰 후속 L1·I1·I3, `Cargo.lock` 을 복사해 온 다른 프로젝트의 이름 빼기(`ci.yml`·`Cargo.toml` 은 주석 줄만). 사람의 결정 Q1–Q3a 는 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-14. 코드와 시험은 바꾸지 않았다 |
 | 계획 | SQL 저장소(Phase 2), API 관리(Phase 3), API 런타임·API Key(Phase 4), Export(Phase 5), Desktop UI·운영 지표 화면(Phase 6), 모니터링과 운영 지표 수집(Phase 7), 배포·Dockerfile(Phase 8) |
 
-Phase 별 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#phase-계획), 태스크별 변경과 테스트 수는 [CHANGELOG.md](CHANGELOG.md), 남은 문제는 [docs/BACKLOG.md](docs/BACKLOG.md), Phase 0 의 결과·사람의 결정·미검증 항목은 [docs/PHASE0-REPORT.md](docs/PHASE0-REPORT.md)에 있다.
+Phase 별 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#phase-계획), 태스크별 변경과 테스트 수는 [CHANGELOG.md](CHANGELOG.md), 남은 문제는 [docs/BACKLOG.md](docs/BACKLOG.md), Phase 0 의 결과·사람의 결정·미검증 항목은 [docs/PHASE0-REPORT.md](docs/PHASE0-REPORT.md), Phase 1 의 것은 [docs/PHASE1-REPORT.md](docs/PHASE1-REPORT.md)에 있다.
 
 ## 저장소 구조
 
@@ -72,17 +74,20 @@ Phase 별 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 │  ├─ domain/              오류 어휘(ErrorCode, QueryHubException), 실행 모드(RuntimeMode)
 │  ├─ application/         유스케이스와 포트 (GetRuntimeInfoUseCase, RuntimeInfoService, AppSettingRepository)
 │  ├─ adapter-web/         관리 REST, 공통 응답 형식, 요청 ID 필터, 오류 매핑
-│  ├─ adapter-metadata/    Metadata 저장소(내장 SQLite): 저장소 열기와 검사(store/), JdbcAppSettingRepository, Flyway 마이그레이션(db/migration)
+│  ├─ adapter-metadata/    Metadata 저장소(내장 SQLite): 저장소 열기와 검사(store/), JdbcAppSettingRepository, 연결 저장(connection/), Flyway 마이그레이션(db/migration)
+│  ├─ adapter-crypto/      마스터 키와 SecretCipher(AES-256-GCM, 저장 형식 qh1, P1-04)
 │  ├─ adapter-dbprovider/  업무 DB 연결의 공통 JDBC 코드(Provider SPI, Driver.connect, 옵션 허용 목록, 읽기 전용 풀, P1-07)
 │  ├─ provider-mariadb/    MariaDB Provider(Connector/J 3.5.11, P1-07)
 │  ├─ provider-postgresql/ PostgreSQL Provider(pgjdbc 42.7.14, P1-07)
+│  ├─ provider-oracle/     Oracle Provider(ojdbc17 23.26.3.0.0, P1-10)
+│  ├─ provider-mssql/      SQL Server Provider(mssql-jdbc 13.4.0.jre11, P1-11. 통합 시험 없음)
 │  └─ app/                 Spring Boot 조립, 프로파일, Metadata 저장소 설정, 실행 JAR, 아키텍처 테스트, 통합 테스트(src/integrationTest)
 ├─ desktop/                Tauri 데스크톱 셸 (pnpm 프로젝트: package.json, pnpm-lock.yaml, vite.config.ts, components.json)
 │  ├─ src/                 UI: App.tsx, components/RuntimePanel.tsx, components/ui/(shadcn), runtime/(shell.ts, adminApi.ts …)
-│  └─ src-tauri/           Rust 크레이트 queryhub-desktop: Cargo.toml, Cargo.lock(NexTerm 에서 복사), tauri.conf.json,
+│  └─ src-tauri/           Rust 크레이트 queryhub-desktop: Cargo.toml, Cargo.lock(검증된 다른 Tauri 프로젝트에서 복사), tauri.conf.json,
 │                          capabilities/, icons/, src/(lib.rs, commands.rs, runtime/: supervisor, launch, java, health, output, master_key, data_dir, private_dir)
 ├─ deploy/                 java -jar 실행용 환경변수 예시 (env.example)
-├─ docs/                   요구사항, 아키텍처, ADR/, ERD, API 명세, DB 지원, 보안, 배포, 테스트 계획, 백로그
+├─ docs/                   요구사항, 아키텍처, ADR/, ERD, API 명세, DB 지원, 보안, 배포, 테스트 계획, 백로그, Phase 보고
 ├─ scripts/gate/           build · test · lint · integration 게이트 스크립트, JUnit 결과 판정기, cargo test 결과 판정기,
 │                          문서 점검(docs-check.sh), 워크플로 점검(workflow-check.sh), 판정기 자체 검사(selftest.sh)
 ├─ .github/workflows/      CI 워크플로 ci.yml (2026-11-23 부터 실행, 팩토리 게이트와 같은 스크립트를 부른다)
@@ -101,7 +106,7 @@ Phase 별 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 
 - **빌드**: 로컬에 설치된 JDK 17(Gradle toolchain 은 정확히 17 이고 JDK 를 내려받지 않는다). Gradle 9.7.1 은 wrapper 가 내려받는다. 실행(`java -jar`)에는 Java 17 이상이 필요하다.
 - **Metadata 저장소**: 외부 DB 가 필요 없다. 런타임은 데이터 디렉터리(`QUERYHUB_DATA_DIR`) 안의 내장 SQLite 파일을 쓴다. desktop 앱은 셸이 데이터 디렉터리를 정한다.
-- **Docker**: `integration.sh` 의 사전 점검에만 필요하다(다음 DB Provider 태스크의 통합 테스트를 위해 남겼다).
+- **Docker**: `integration.sh` 에 필요하다. 업무 DB 통합 시험이 MariaDB·PostgreSQL·Oracle 컨테이너를 띄운다(SQL Server 는 통합 시험이 없다). 원격 Docker 데몬도 쓸 수 있다([docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「integration.sh」).
 - **Desktop**: Node 24, pnpm 11.9.0, Rust(rustfmt·clippy), Xcode Command Line Tools(macOS), JDK 17 이상(`QUERYHUB_DESKTOP_JAVA`).
 
 게이트 (저장소 루트에서, 모두 성공하면 exit 0. 판정과 거짓 통과 방어는 [docs/TEST_PLAN.md](docs/TEST_PLAN.md)):
@@ -112,8 +117,8 @@ bash scripts/gate/build.sh        # main·test·integrationTest 를 -Xlint:all -
 bash scripts/gate/test.sh         # 단위 테스트를 실제로 실행하고 JUnit XML 로 판정한다 (Docker 불필요)
 bash scripts/gate/lint.sh         # 게이트 스크립트 문법(bash -n), 문서 점검, 워크플로 점검, Spotless 형식 검사, 컴파일
                                   # (spotlessCheck compileJava compileTestJava compileIntegrationTestJava)
-bash scripts/gate/integration.sh  # 통합 테스트(실제 SQLite 파일, 실행 JAR 자식 프로세스)를 실행하고 JUnit XML 로 판정한다
-                                  # (Docker 사전 점검이 있어 Docker 필요)
+bash scripts/gate/integration.sh  # 통합 테스트(실제 SQLite 파일, 실행 JAR 자식 프로세스, MariaDB·PostgreSQL·Oracle
+                                  # 컨테이너)를 실행하고 JUnit XML 로 판정한다 (Docker 필요)
 ```
 
 `build.sh`, `test.sh`, `lint.sh` 에 `--desktop-only` 를 주면 runtime(Gradle) 단계를 빼고 실행한다(Java 가 없는 CI 의 macOS·Windows 작업용). 팩토리 게이트와 CI 의 `gates` 작업은 인자 없이 실행한다.
@@ -143,9 +148,9 @@ pnpm --dir desktop tauri dev
 
 | 문서 | 내용 |
 |---|---|
-| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | 명세 원문(2026-11-15, 그대로 보존)과 승인된 추가 요구사항(AR-0 설계 결정 D1–D4, AR-1 런타임 운영 지표, AR-2 Java 17 과 내장 SQLite) |
+| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | 명세 원문(2026-11-15, 그대로 보존)과 승인된 추가 요구사항(AR-0..AR-14: AR-0 설계 결정 D1–D4, AR-1 런타임 운영 지표, AR-2 Java 17 과 내장 SQLite, AR-3..AR-14 Phase 1 태스크의 사람 결정) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 전체 구조, 단일 포트, Desktop 과 Runtime(셸의 감독, 상태와 버튼, 멈추는 방식), 모듈 규칙, 기술 스택, Phase 계획, 위험, 설계와 다른 구현 |
-| [docs/ADR/README.md](docs/ADR/README.md) | 아키텍처 결정 기록 ADR-001..ADR-034, 상태 규칙과 템플릿 |
+| [docs/ADR/README.md](docs/ADR/README.md) | 아키텍처 결정 기록 ADR-001..ADR-035, 상태 규칙과 템플릿 |
 | [docs/ERD.md](docs/ERD.md) | Metadata 저장소의 파일 배치와 테이블(`app_setting`, SQLite DDL), ERD 초안, 마이그레이션 규칙 |
 | [docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md) | 엔드포인트, 공통 응답 형식, 오류 코드와 HTTP 상태, X-Request-Id, 관리 API CORS, 계획된 데이터·관리 API |
 | [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) | Metadata 저장소(내장 SQLite: 드라이버, 라이선스, 크기, 연결 설정, 네이티브 20개와 검증 상태)와 업무 DB 4종(MariaDB, PostgreSQL, Oracle, SQL Server: 드라이버, 연결 동작, TLS 모드, 시험한 이미지. 네 Provider 모두 연결 시험과 풀이 구현됐다. MariaDB·PostgreSQL·Oracle 의 조회 경로와 관찰한 형식 표는 P1-12b, SQL Server 의 조회 틀(미검증)과 연결 시험의 쓰기 권한 경고는 P1-12c) |
@@ -154,6 +159,7 @@ pnpm --dir desktop tauri dev
 | [docs/TEST_PLAN.md](docs/TEST_PLAN.md) | 테스트 계층, 게이트 스크립트와 거짓 통과 방어, 게이트 범위, CI 와 그 실행 결과, 테스트 수, 명세 12절 기준, 문서 점검 절차 |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | 리뷰에서 넘어온 후속 과제와 목표 Phase |
 | [docs/PHASE0-REPORT.md](docs/PHASE0-REPORT.md) | Phase 0 보고: 통과 기준과 근거, 태스크별 요약, 사람의 결정, 남은 문제, 미검증 항목, 다음 단계 |
+| [docs/PHASE1-REPORT.md](docs/PHASE1-REPORT.md) | Phase 1 보고: 통과 기준과 근거, 태스크별 커밋·공개 커밋·CI 실행, 테스트 수의 변화, 사람의 결정, 남은 문제, 미검증 항목, 다음 단계 |
 | [CHANGELOG.md](CHANGELOG.md) | 태스크별 변경, 테스트 수, 남은 문제 |
 
 ## 라이선스

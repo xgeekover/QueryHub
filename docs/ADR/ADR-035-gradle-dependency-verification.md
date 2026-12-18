@@ -2,7 +2,7 @@
 
 - 상태: 제안 (넣는 것과 공개 체크섬 대조를 미룬 것은 사람의 결정 AR-8 Q4(2026-12-08), 생성 방법은 사람의 결정 Q3(2026-12-18, Q1(2026-12-13)을 대체했다), `ci.yml` 주석 Q2 는 사람의 결정(2026-12-13). 파일의 위치와 모양, 생성 명령, 엄격 모드는 Planner 의 제안과 Queen 의 정함이다, 아래 「근거」)
 - 날짜: 2026-12-13 (생성 방법은 2026-12-18 에 바꿨다, Q3)
-- 구현: 구현됨 (P1-12g (커밋 전)) — 파일은 macOS arm64 로컬에서 빈 Gradle 홈으로 한 번 만들었다(2026-12-18). 그 홈에서 검증을 켠 오프라인 `help spotlessCheck compileJava compileTestJava compileIntegrationTestJava` 가 통과했고, 캐시에서 지운 메타데이터 파일을 온라인으로 다시 받은 빌드도 검증을 통과했으며, jar 체크섬 하나를 바꾼 버리는 사본에서는 `compileJava` 가 실패했다. CI(Linux)에서는 아직 돌지 않았다(push 뒤 첫 실행, [BACKLOG](../BACKLOG.md) P112G-2)
+- 구현: 구현됨 (P1-12g (e2a4c3f (2026-12-18))) — 파일은 macOS arm64 로컬에서 빈 Gradle 홈으로 한 번 만들었다(2026-12-18). 그 홈에서 검증을 켠 오프라인 `help spotlessCheck compileJava compileTestJava compileIntegrationTestJava` 가 통과했고, 캐시에서 지운 메타데이터 파일을 온라인으로 다시 받은 빌드도 검증을 통과했으며, jar 체크섬 하나를 바꾼 버리는 사본에서는 `compileJava` 가 실패했다. CI(Linux)에서는 P1-12g 코드의 실행 50290338350(2026-12-18 UTC)의 `gates` 가 통과했다: Gradle 캐시는 정확한 키로 복원됐고 로그에 「Dependency verification failed」 줄은 없었다([BACKLOG](../BACKLOG.md) CI-1). 빈 Gradle 캐시로 도는 CI 실행은 아직 없다(P112G-2)
 
 ## 맥락
 
@@ -31,7 +31,7 @@
    - 까닭: Gradle 은 그 실행이 실제로 읽은 파일만 적는다. 캐시가 반쯤 차 있으면 빈 캐시가 읽는 파일(`.pom` 대신 `.module`, 부모 POM)이 빠진다(위 「맥락」의 테스터 1회차 발견: junit-bom 5.14.3 의 `.module`, guava-parent 32.1.3-jre 의 POM). 빈 홈은 빈 캐시로 도는 CI 와 같은 조건이다. 새 파일을 받아야 하므로 `--offline` 은 붙이지 않는다.
    - 배포판을 다시 받지 않으려면: `-g "$H"` 는 Gradle 사용자 홈만 바꾼다. 이미 설치된 Gradle 9.7.1(wrapper 와 같은 버전, 예: wrapper 가 풀어 둔 배포판의 `bin/gradle`)을 직접 돌리면 배포판을 받지 않는다. wrapper 로 하려면 `GRADLE_USER_HOME="$H" sh runtime/gradlew -p runtime --no-daemon --console=plain --write-verification-metadata sha256 help spotlessCheck` 이고, 이때는 배포판도 빈 홈에 다시 받는다(wrapper 가 `distributionSha256Sum` 으로 확인한다).
    - 빈 홈에는 `~/.gradle/gradle.properties` 가 없다. JDK 17 은 Gradle 의 자동 감지(지금 JVM, `JAVA_HOME` 등)로 찾아야 한다(2026-12-18 에는 그 홈의 오프라인 `compileJava` 가 통과했으므로 자동 감지가 JDK 17 을 찾았다. 어느 JDK 였는지는 기록에 없다).
-   - `-g "$H"` 는 Gradle 이 받아 둔 JDK(`~/.gradle/jdks`)와 `~/.gradle/gradle.properties` 의 `org.gradle.java.installations.paths`, 프록시의 `systemProp.…` 설정도 가린다. 평소 그곳에 둔다면 명령줄에 `-Porg.gradle.java.installations.paths=<JDK 17 경로>` 와 필요한 프록시의 `-D…` 속성을 붙인다.
+   - `-g "$H"` 는 Gradle 이 받아 둔 JDK(`~/.gradle/jdks`)와 `~/.gradle/gradle.properties` 의 `org.gradle.java.installations.paths`, 프록시의 `systemProp.…` 설정도 가린다. `~/.gradle` 의 초기화 스크립트(`~/.gradle/init.gradle` 과 `~/.gradle/init.d` 의 스크립트. 예: 저장소를 미러로 바꾸는 설정)도 가려서 읽히지 않는다. 평소 그곳에 둔다면 명령줄에 `-Porg.gradle.java.installations.paths=<JDK 17 경로>` 와 필요한 프록시의 `-D…` 속성을 붙인다.
    - 쓰기 모드의 `help` 는 모든 프로젝트의 해석 가능한 구성과 빌드 스크립트·플러그인 클래스패스를 해석하게 한다. Spotless 는 서식기를 태스크가 돌 때 따로 만든 구성(detached configuration)으로 해석하므로 `help` 에는 보이지 않는다. 그래서 `spotlessCheck` 를 같은 명령에 넣는다. 빌드 스크립트는 바꾸지 않는다(아래 「검토한 대안」의 `predeclareDeps()`).
 4. **엄격 모드.** Gradle 의 기본값(strict)을 그대로 쓴다. 해석한 파일의 체크섬이 기록과 다르거나 그 파일의 항목이 없으면 그 빌드는 「Dependency verification failed」로 실패한다. 관대 모드(`lenient`: `-Dorg.gradle.dependency.verification=lenient`, `--dependency-verification=lenient`)와 끄기(`off`)는 쓰지 않는다. `runtime/gradle.properties`, `.github/`, `scripts/gate/` 어디에도 두지 않는다. 관대 모드는 실패를 경고로 바꿔 보호를 말없이 없앤다.
 5. **이번 생성 (사람의 결정 Q3 「빈 홈에서 다시 생성 (권장)」, 2026-12-18).** 새로 만든 빈 Gradle 홈에서 설치된 Gradle 9.7.1 로 위 명령을 `--offline` 없이 한 번 돌렸다(exit 0). run A 의 파일은 먼저 치웠다. 받은 것은 파일 587 개(jar 174, POM 306, `.module` 107), 모두 124,366,281 바이트(약 124 MB, 가장 큰 파일은 `testcontainers-2.0.5.jar` 17,789,146 바이트)다. 배포판은 받지 않았다(홈에 `wrapper/` 가 생기지 않았다). 받은 곳은 그 홈의 캐시가 적은 URL 의 호스트 둘뿐이다: `repo.maven.apache.org`(Maven Central, `runtime/settings.gradle` 의 `mavenCentral()`)과 `plugins.gradle.org`(`plugins {}` 의 기본 Gradle Plugin Portal). 받은 POM 가운데 15 개는 항목이 없다. 모두 Gradle 모듈 메타데이터를 내는 구성요소(예: spring-boot-gradle-plugin 4.1.2, spotless-plugin-gradle 8.11.0, guava 32.1.3-jre)이고 파일에는 그 `.module` 이 적혀 있다. 파일의 항목 572 개는 모두 그 홈에 받은 파일의 sha256 과 같다. run A 의 파일과 견주면 더한 항목은 둘(`junit-bom-5.14.3.module`, 새 구성요소 guava-parent 32.1.3-jre 의 `guava-parent-32.1.3-jre.pom`), 뺀 항목은 0 이고, 둘 다에 있는 항목 570 개(jar 174 포함)의 체크섬은 모두 같다. 증명이 끝난 뒤 홈은 지웠다.
@@ -59,7 +59,7 @@
 
 - 좋아지는 점: 로컬 게이트와 CI 가 기록과 다른 jar·POM·`.module` 을 쓰지 않는다. 복원한 Actions 캐시 안의 jar·POM·`.module` 이 기록과 다르면 조용히 통과하지 않는다([BACKLOG](../BACKLOG.md) CI-2 를 닫았다). 같은 캐시 안의 Gradle 이 만든 데이터(transforms(계측한 플러그인 jar 포함), 컴파일된 빌드 스크립트, 파싱해 둔 메타데이터)는 여전히 검증하지 않는다(결정 2, P112G-6).
 - 치르는 값: 의존성·BOM·플러그인·서식기를 바꿀 때마다 빈 홈에서 파일을 다시 만들어야 하고(2026-12-18 에는 약 124 MB 를 받았다), XML 의 큰 차이는 사람이 눈으로 검토하기 어렵다(P112G-4). jar·POM·`.module` 이 오염되었거나 기록과 다른 CI 캐시는 이제 `gates` 를 실패시키고, 사람이 그 캐시를 지워야 한다.
-- 남은 문제: P112G-1(처음 쓸 때 믿기, 공개 체크섬과 대조하지 않았다), P112G-2(push 뒤 첫 CI 실행이 생성 때 해석하지 않은 것을 해석할 수 있다), P112G-3(캐시 정리가 파일을 지우면 개발자 머신의 오프라인 빌드가 실패한다. 온라인 실행은 다시 받아 검증한다), P112G-4(바꿀 때마다 다시 만들기), P112G-5(개발자 셸의 관대 모드), P112G-6(복원한 캐시 안의 Gradle 이 만든 데이터는 검증하지 않는다).
+- 남은 문제: P112G-1(처음 쓸 때 믿기, 공개 체크섬과 대조하지 않았다), P112G-2(빈 Gradle 캐시로 도는 첫 CI 실행이 생성 때 해석하지 않은 것을 해석할 수 있다. 복원한 캐시로 돈 실행 50290338350 은 통과했다), P112G-3(캐시 정리가 파일을 지우면 개발자 머신의 오프라인 빌드가 실패한다. 온라인 실행은 다시 받아 검증한다), P112G-4(바꿀 때마다 다시 만들기), P112G-5(개발자 셸의 관대 모드), P112G-6(복원한 캐시 안의 Gradle 이 만든 데이터는 검증하지 않는다).
 
 ## 근거
 
