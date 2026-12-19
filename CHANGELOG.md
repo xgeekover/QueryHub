@@ -8,9 +8,33 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 
 ### Phase 2 (범위 작업 전)
 
-Phase 2(SQL 저장소)의 범위 작업은 아직 시작하지 않았다. 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 「Phase 계획」에 있고, Phase 2 의 계획은 사람의 검토(제안 상태의 ADR 15 건, 「사람이 고를 것」 다섯)와 사람의 결정을 기다린다([docs/PHASE1-REPORT.md](docs/PHASE1-REPORT.md) 「다음 단계」 3–4). P2-01 은 Phase 2 의 범위가 아니라 P1-12h 의 후속이다(P0-D 뒤의 P1-01 과 같다).
+Phase 2(SQL 저장소)의 범위 작업은 아직 시작하지 않았다. 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 「Phase 계획」에 있다. Phase 1 보고 「다음 단계」 3 의 사람의 검토(제안 상태였던 ADR 15 건, 「사람이 고를 것」 다섯)는 2026-12-19 에 사람이 모두 권장안대로 정했다([docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-15). Phase 2 의 계획은 P2-02 다음이고, 계획안과 질문은 사람에게 먼저 보인다([docs/PHASE1-REPORT.md](docs/PHASE1-REPORT.md) 「다음 단계」 4). P2-01 과 P2-02 는 Phase 2 의 범위가 아니라 후속이다(P0-D 뒤의 P1-01 과 같다).
 
-#### P2-01 P1-12h 의 후속: 커밋 표시, CI 실행, desktop 감독 시험의 기다림 (커밋 전)
+#### P2-02 Phase 2 전의 사람 결정 기록: ADR 15 건 승인, BACKLOG 의 결정, selftest 의 CI-3 (커밋 전)
+
+태스크 T-20261219-103758-0165. Phase 1 보고 「다음 단계」 3 이 사람에게 맡긴 것에 대한 사람의 결정(2026-12-19, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-15)을 적는다. Queen 의 물음 「ADR 15건과 다섯 가지를 권장안대로 정하고, P2-02 후속 태스크를 시작해도 될까요?」에 사람이 「네. 시작해주세요」라고 답했다. 그 결정에 따라 보호 파일 `scripts/gate/selftest.sh` 의 남은 네 가지(BACKLOG CI-3)를 고치고, P2-01 의 커밋 표시와 CI 실행을 적는다. 제품 코드와 runtime·desktop 의 시험 코드, 다른 게이트 스크립트, `.github/` 는 바꾸지 않았다.
+
+##### 추가
+
+- [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-15: 사람의 결정 아홉(A-1, A-2, A-3, B-1–B-5, C)의 표. 모두 권장 선택지이고, 사람에게 보인 다른 선택지도 「고르지 않은 것」으로 적었다.
+- `scripts/gate/selftest.sh` 시나리오(사람의 동의 B-3 「동의 (권장)」, 이 태스크에서만): (d11-os1)–(d11-os8) 은 d11 의 셸 판정 `d11_uses_shims` 를 uname 값 여덟으로 고정한다(MINGW64·MSYS·UCRT64·CLANG64·CLANGARM64 는 심, Darwin·Linux·CYGWIN 은 링크). (c-w5) `unittests srclib.rs` 와 (c-w6) `unittests src-lib.rs` 는 `--require-lib` 에서 `[LIB_WITHOUT_TESTS]` 로 거부되어야 한다.
+
+##### 변경
+
+- `scripts/gate/selftest.sh`(보호 파일, CI-3 의 네 가지만): (1) 머리의 사용법 주석은 SKIP 의 원인을 예로 들고(root 로 실행하면 i1·c-i4, 깨진 심볼릭 링크를 만들지 못하면 i6), `--no-skip` 의 실패 안내는 원인을 root 로 말하지 않고 위의 SKIP 줄을 가리킨다. (2) `SKIP (i6)` 의 이유는 Git Bash 의 원인을 예로 들고, 실제 까닭은 위에 출력된 `ln` 의 오류이거나 오류 없이 `ln` 이 남긴 일반 파일이라고 말한다. i6 픽스처 주석의 낡은 문장을 지웠다. (3) d11 의 MSYS 감지를 함수 `d11_uses_shims` 로 옮기고 `UCRT64*`·`CLANG*` 를 더했다. 두 갈래의 본문은 바뀌지 않았다. (4) 위의 닮은꼴 시나리오. 기존 시나리오의 출력은 SKIP (i6) 와 `--no-skip` 실패 안내의 글을 빼면 그대로다.
+- ADR 15 건(ADR-015, 018, 020, 022, 023, 024, 027, 028, 029, 030, 031, 032, 033, 034, 035): 상태를 「승인됨 (사람의 승인 2026-12-19, 아래 「근거」)」로 바꾸고 「근거」에 물음과 답, 그 ADR 의 권장안을 적었다(A-1, A-2). 승인 전 상태 줄의 괄호는 「근거」로 옮겼고, 제안으로 남아 있다고 적던 문장은 지난 일로 고쳤다. ADR-022 결정 8 에는 P1-09 (caf7a72 (2026-12-07))의 변경(메서드 GET·POST·PUT·DELETE, 요청 헤더 `Authorization`·`Content-Type`, `AdminCorsConfiguration` 의 `ALLOWED_METHODS`·`ALLOWED_HEADERS`)을 적었다. ADR-020·ADR-035 에는 P112G-6 의 받아들임을 적었다. [ADR 목록](docs/ADR/README.md)의 15 행은 「승인됨 (2026-12-19)」이고, 제안 상태인 ADR 은 없다.
+- ADR 사이의 어긋남 7 건(A-3): ADR-022 결정 8, ADR-022·ADR-023 의 없어진 Metadata DB 비밀번호(지금 셸이 가리는 값은 관리자 토큰과 마스터 키), ADR-023 의 함께 쓰는 Metadata DB(P1-06 부터 호스트 하나의 파일), ADR-018 의 `allowLocalInfile=false`(지금은 고정 속성, ADR-027 결정 4), ADR-028 의 P108-1 과 P108-8 (1)–(5)(받아들임으로 닫힘), ADR-024 의 접속 대상 묶기(P1-08b (1b04434 (2026-12-06))에서 구현), ADR 목록의 상태 칸.
+- 「(제안)」 표시: ADR 링크 옆의 「(제안)」을 「(승인됨)」으로 바꿨다([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/TEST_PLAN.md](docs/TEST_PLAN.md), [docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md), [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md), [docs/SECURITY.md](docs/SECURITY.md), ADR-019, ADR-021). 사람의 결정을 덧붙인 「(제안. …)」·「(제안, …)」·「, 제안)」도 「승인됨」으로 바꾸고 덧붙인 글은 그대로 두었다(SECURITY 6 곳, API_SPECIFICATION 1 곳, ARCHITECTURE 2 곳). 표시만 바꿨다. ADR-026 의 「ADR-018 은 제안 그대로다」는 「이 ADR 이 바꾸지 않았다(2026-12-19 에 승인됨)」로 고쳤다.
+- [docs/BACKLOG.md](docs/BACKLOG.md): CI-3 은 이 태스크가 고쳐 완료로 옮겼고, P112G-6 은 사람의 결정 B-2 「받아들인다 (권장)」에 따라 받아들임으로 옮겼다(코드와 `ci.yml` 의 변경은 없다). 열린 P108C-3(B-1. 지금 코드는 예외 연쇄를 남기지 않는다는 확인을 더했고, 목표는 Phase 2 (SQL 시험 실행)), P112F-1(B-4), P108A-R2(B-5)에는 결정을 적었다. 열린 항목은 121 에서 119 다. 출처 범례에 P2-02 를 더했다.
+- [docs/SECURITY.md](docs/SECURITY.md) 「알려진 빈 곳」: P112G-6 의 목표 칸을 「받아들임」(B-2)으로 바꾸고 「Gradle 의존성 검증」 항목에 그 받아들임을 적었다. P112F-1(B-4)과 P108A-R2(B-5)의 목표 칸에는 열린 채 2026-12-19 의 결정을 적었다. 같은 결정을 앞선 기록의 문장에도 맞췄다(REQUIREMENTS AR-11 의 CI-3, AR-13 의 P108C-3, BACKLOG CI-2 의 P112G-6).
+- P2-01 의 커밋 표시: P2-01 을 caf7407 (2026-12-19)로 적었다(이 파일의 P2-01 제목, README 의 현재 상태와 표, REQUIREMENTS AR-14, BACKLOG 의 출처 범례와 P112H-T1, TEST_PLAN 「테스트 수」). 공개 저장소의 커밋은 04b57db 다.
+- 문서(CI): P2-01 코드의 CI 실행 50413954535 을 적었다(BACKLOG CI-1·P112F-4·P112G-2, TEST_PLAN 「CI」(실행 50378650705 은 「앞선 실행」으로), README, ARCHITECTURE 의 미검증 줄, ADR-020 과 ADR 목록, 아래 P2-01 의 「남은 것」).
+- P2-01 리뷰의 R1·R2: BACKLOG P112H-T1 의 고침 문장이 바꾼 두 확인(c1fc824 의 :1191, :902)을 함께 말하고, `wait_file` 을 이미 쓰던 시험을 `stop_sends_sigterm_and_gives_stopped`(c1fc824 의 :540)로 적는다.
+- [docs/PHASE1-REPORT.md](docs/PHASE1-REPORT.md): 보고는 Phase 1 을 닫을 때의 것으로 두고 표시만 더했다(ADR 15 건과 다섯 가지의 결정, 「남은 문제」의 P2-02 뒤 주(열린 항목 119), 「다음 단계」 3 완료).
+
+테스트(macOS arm64 로컬, 2026-12-19, root 가 아닌 사용자): `bash -n scripts/gate/selftest.sh` exit 0. `bash scripts/gate/selftest.sh` 와 `bash scripts/gate/selftest.sh --no-skip` 모두 exit 0 이고 SKIP 줄과 FAIL 줄이 없다((c-w5), (c-w6), (d11), (d11-os1)–(d11-os8) PASS). 대조(작업 트리 밖의 사본): `cargo-test-check.sh` 의 lib 정규식을 `src.?lib\.rs` 로 바꾸면 (c-w3), (c-w5), (c-w6) 이 FAIL 이고 exit 1, `d11_uses_shims` 를 `MINGW*`·`MSYS*` 만으로 되돌리면 (d11-os3)–(d11-os5) 가 FAIL 이고 exit 1 이다. `docs-check.sh` exit 0. runtime·통합·vitest·cargo 의 수는 시험 코드를 바꾸지 않아 P2-01 의 수를 옮겼다([docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「테스트 수」의 P2-02 주). 이 태스크의 게이트 실행 수는 Queen 의 품질 게이트가 센다. 실제 UCRT64·CLANG 셸에서 d11 이 도는지는 확인하지 않았고, Windows CI 의 selftest 는 push 뒤의 실행이 보인다(windows-2025 러너는 MINGW64 다).
+
+#### P2-01 P1-12h 의 후속: 커밋 표시, CI 실행, desktop 감독 시험의 기다림 — caf7407 (2026-12-19)
 
 태스크 T-20261219-073130-52c1. P1-12h 의 커밋 표시(c1fc824 (2026-12-19), 공개 저장소의 e96f53e)와 Phase 1 의 완료, 사람의 결정 E1·A1(2026-12-19, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-14), P1-12h 코드의 CI 실행 50378650705 을 적고, P1-12h 의 품질 게이트에서 한 번 실패한 desktop 감독 시험을 고친다([docs/BACKLOG.md](docs/BACKLOG.md) P112H-T1). 제품 코드, 게이트 스크립트, `.github/`, `Cargo.toml`·`Cargo.lock` 은 바꾸지 않았다.
 
@@ -26,6 +50,8 @@ Phase 2(SQL 저장소)의 범위 작업은 아직 시작하지 않았다. 범위
 - P1-12h 리뷰의 info 지적: 첫 `integration.sh` 시도의 예산 거부를 「…가 쥔 한도에 새 2 GiB 를 더하면 공유 메모리 예산(4 GiB)을 넘어」로 고쳤다(C3-I2. BACKLOG P112F-3, Phase 1 보고, TEST_PLAN, 아래 P1-12h 의 테스트 줄). 아래 P1-12h 의 테스트 줄과 TEST_PLAN 의 P1-12h 주가 `integration.sh` 를 두 번 돌렸다고 적는다(C3-I3). 아래 P1-12h 항목의 첫 문장이 Phase 1 을 닫은 것을 사실로 적는다(C3-I4). BACKLOG P112F-3 의 출처에 「P1-12h 리뷰 2회차 C2-R8」을 더했고(C3-I5), P0A-N1 과 P0B-R7 의 완료 행 끝에 그 뒤 CI-1 에서 확인됐다고 덧붙였다(C2-R4).
 
 테스트(desktop 의 `tests.rs` 만 바꿨다. macOS arm64 로컬, 2026-12-19): 작업 트리의 `cargo test --locked` exit 0(「79 passed」), `cargo fmt --check` 와 `cargo clippy --locked --all-targets -- -D warnings` exit 0, `docs-check.sh` exit 0. runtime 단위 2790, 통합 233, vitest 44 는 그 코드를 바꾸지 않아 P1-12h 의 수를 옮겼다([docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「테스트 수」의 P2-01 주). 이 태스크의 게이트 실행 수는 Queen 의 품질 게이트가 센다. 대조 실행(임시 수정은 되돌렸다): 가짜 java 가 `touch spawned` 전에 1 초 쉬게 하면 c1fc824 의 두 시험은 spawned 확인에서 실패하고 새 시험은 통과했다. stderr 의 `master key=` 줄 하나를 뒤에서 도는 하위 셸이 1 초 늦게 찍게 하면 c1fc824 의 시험 (3) 은 키 줄 수 확인에서 실패하고 새 시험은 통과했다. 녹색 실행은 경쟁이 없어졌다는 증명이 아니다(BACKLOG P112H-T1).
+
+- 남은 것: 이 태스크는 caf7407 (2026-12-19)로 커밋되어 공개 저장소에 push 됐다(공개 커밋 04b57db). 그 커밋 표시와 CI 실행은 다음 태스크 P2-02 가 적었다. push 뒤 P2-01 코드의 CI 실행 50413954535(2026-12-18 UTC, P2-02 에서 적음)은 1회차에 세 작업이 모두 성공했다: `gates (ubuntu-24.04)` 는 build PASS, runtime 단위 2790(JUnit 파일 115 개), vitest 44, cargo test 79(`lib=79`), lint PASS, 통합 233(파일 15 개, 로컬 방식, 239 초)였고, `desktop (macos-15)`(vitest 44, cargo test 79)와 `desktop (windows-2025)`(vitest 44, cargo test 41)도 성공했다. `gates` 의 로그에 「Dependency verification failed」 줄과 「Text file busy」 줄은 없었다. 녹색 실행 하나는 P112H-T1 의 경쟁이 없어졌다는 증명이 아니다.
 
 ### Phase 1 (완료, c1fc824)
 

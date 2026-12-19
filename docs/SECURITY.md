@@ -97,7 +97,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### 업무 DB 연결 (구현됨, P1-07, P1-08a)
 
-결정은 [ADR-027](ADR/ADR-027-database-provider.md)(제안)이다. 이 절은 MariaDB 와 PostgreSQL 이다. Oracle 은 P1-10 (a2b6c39 (2026-12-07))이고 아래 「Oracle 연결」에 있다.
+결정은 [ADR-027](ADR/ADR-027-database-provider.md)(승인됨)이다. 이 절은 MariaDB 와 PostgreSQL 이다. Oracle 은 P1-10 (a2b6c39 (2026-12-07))이고 아래 「Oracle 연결」에 있다.
 
 - **URL 과 옵션:** 사용자는 JDBC URL 을 주지 않는다(P1-09, 사람의 결정 Q3 「받지 않음」: 연결 API 에서 `jdbcUrl` 이 든 요청은 400 `INVALID_REQUEST` 다). 런타임이 검사한 필드(호스트, 포트, 데이터베이스 이름)로 URL 을 만들고 질의 문자열을 붙이지 않는다. 드라이버 옵션은 Provider 마다 TLS 모드 하나(`sslMode`, `sslmode`)만 받고, 목록 밖의 이름(`socketFactory`, `loggerFile`, `allowLocalInfile`, `service` 등)은 연결하기 전에 이름만으로 거부한다. P1-08a 부터 TLS 모드의 값도 허용 목록이다(PostgreSQL `sslmode` 는 disable, allow, prefer, require, verify-ca, verify-full, MariaDB `sslMode` 는 disable, trust, verify-ca, verify-full 가운데 하나를 대소문자까지 정확히). 다른 값도 같은 `OPTION_REJECTED` 로 거부하고 옵션 이름만 말한다. 값은 메시지와 `toString` 에 나오지 않는다.
 - **고정 속성:** MariaDB `allowLocalInfile=false`(클라이언트 파일 읽기 차단, 통합 시험), `readOnlyPropagatesToServer=true`, `permitRedirect=false`. PostgreSQL `readOnlyMode=always`, `sslcert=""`·`sslkey=""`(P1-08a). P1-07 까지 pgjdbc 는 disable 밖의 모든 sslmode(기본 `prefer` 포함)에서 런타임 사용자의 `~/.postgresql/postgresql.crt`·`postgresql.pk8` 로 키 관리자를 만들어, 클라이언트 인증서를 요청하는 서버(공격자의 서버나 중간자 포함)에 그 인증서를 보낼 수 있었다(개인 키는 보내지 않는다). P1-08a 부터 클라이언트 인증서와 키는 어떤 sslmode 에서도 읽지 않는다(단위 시험 `PostgreSqlClientCertificateTest`). verify-ca·verify-full 은 여전히 `~/.postgresql/root.crt` 를 읽는다(아래 「알려진 빈 곳」, P107-6). P1-09 부터 인증 방식의 제한도 고정 속성이다: PostgreSQL `requireAuth`, MariaDB `restrictedAuth`(아래 「연결 관리 API」의 「인증 방식의 제한」). 옵션이 고정 속성, `user`, `password` 를 덮을 수 없다. pgjdbc 는 `.pgpass` 와 `pg_service.conf` 를 쓰지 않는다(연결마다 비밀번호를 넘기고 `service` 옵션은 거부한다, 통합 시험).
@@ -108,7 +108,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### 연결 정보 저장 (구현됨, P1-08b, 1b04434 (2026-12-06))
 
-결정은 [ADR-028](ADR/ADR-028-connection-storage.md)(제안)이다. HTTP API 는 아래 「연결 관리 API」다(P1-09).
+결정은 [ADR-028](ADR/ADR-028-connection-storage.md)(승인됨)이다. HTTP API 는 아래 「연결 관리 API」다(P1-09).
 
 - **저장:** 비밀번호는 `database_connection.encrypted_password` 에 ADR-024 형식 v1 의 암호문으로만 저장한다(CHECK 가 평문과 빈 값을 거부한다). 평문은 `char[]` 로 다루고 쓰고 나면 지운다(최선 노력: JDBC·Cipher 안의 사본은 지울 수 없다, ADR-024). `StoredConnection` 과 저장소 행의 `toString` 에는 비밀번호와 옵션 값이 없다(`encryptedPassword=***`).
 - **AAD 묶기:** 목적 `database_connection.password`, 레코드 id `<connection_id>:b1:<SHA-256(binding) hex>`. binding 은 종류, 호스트, 포트, 데이터베이스 이름, 사용자, 옵션의 이름과 값이다. 저장소에서 그 필드를 바꾸거나 암호문을 다른 행으로 옮기면 복호화가 실패한다(`PASSWORD_DAMAGED`, 앱 시험이 직접 SQL 로 확인). 되돌리기·재생은 막지 못한다(P108-1).
@@ -120,7 +120,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### 연결 관리 API (구현됨, P1-09, caf7a72 (2026-12-07))
 
-결정은 [ADR-029](ADR/ADR-029-connection-admin-api.md)(제안. Q1–Q5 는 사람의 결정)이다. 요청과 응답의 규칙은 [API_SPECIFICATION.md](API_SPECIFICATION.md)의 「연결 리소스」에 있다.
+결정은 [ADR-029](ADR/ADR-029-connection-admin-api.md)(승인됨. Q1–Q5 는 사람의 결정)이다. 요청과 응답의 규칙은 [API_SPECIFICATION.md](API_SPECIFICATION.md)의 「연결 리소스」에 있다.
 
 - **보안 층:** `/admin/api/v1/connections/**` 는 P1-03 의 관리 체인 하나가 그대로 지킨다(요청 ID → 방화벽 → 루프백·Host 검사 → CORS → 토큰, 체인 구성은 바꾸지 않았다). 시험: `AdminPathCoverageTest`(여섯 핸들러 모두 토큰 없이 401), `AdminHostAndLoopbackTest.ConnectionPaths`(여섯 경로 × 다른 Host 의 403, 루프백이 아닌 원격 주소와 위조한 `X-Forwarded-For`·`Forwarded` 의 403, 체인이 하나뿐인지), `AdminCorsTest`.
 - **비밀번호 입력:** 비밀번호는 POST·PUT 의 JSON 본문에서만 받는다. 핸들러는 `@RequestBody` 객체가 아니라 요청의 `InputStream` 을 받고, 전용 엄격 매퍼(`ConnectionRequestReader`)가 비밀번호를 `String` 없이 `char[]` 로 읽는다. 읽는 동안 만든 배열과 요청의 배열은 쓰고 나면 0 으로 지운다(최선 노력). 까닭: 객체 `@RequestBody` 에서는 Spring 의 DEBUG `Resolved [...]` 와 TRACE `HandlerMethod : Arguments: [...]` 가 Jackson 의 원래 메시지(타입이 틀린 값, 깨진 토큰)를, TRACE `Read ... to [...]` 가 읽은 객체를 적는다. `byte[]` 본문은 TRACE 에 바이트 값을 적는다(ADR-029 결정 6).
@@ -133,7 +133,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### Oracle 연결 (구현됨, P1-10 (a2b6c39 (2026-12-07)))
 
-결정은 [ADR-030](ADR/ADR-030-oracle-provider.md)(제안. Q1–Q4 는 사람의 결정, 2026-12-07)이다. 공통 규칙(필드로 만든 URL, 옵션 허용 목록, `Driver.connect`, 고정 메시지, 연결마다 풀)은 위 「업무 DB 연결」과 같다. 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다.
+결정은 [ADR-030](ADR/ADR-030-oracle-provider.md)(승인됨. Q1–Q4 는 사람의 결정, 2026-12-07)이다. 공통 규칙(필드로 만든 URL, 옵션 허용 목록, `Driver.connect`, 고정 메시지, 연결마다 풀)은 위 「업무 DB 연결」과 같다. 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다.
 
 - **로컬 파일:** thin 드라이버는 연결 속성 말고도 TNS 관리 디렉터리의 파일을 읽는다. 디렉터리는 연결 속성 `oracle.net.tns_admin`, JVM 의 `-Doracle.net.tns_admin`, `-DTNS_ADMIN`, 환경 변수 `TNS_ADMIN` 순서로 정해진다(Oracle Instant Client 를 깐 장비에서는 흔히 설정돼 있다).
   - `ojdbc.properties`: 고정하지 않으면 URL 모양과 상관없이 모든 연결에서 읽히고, QueryHub 가 고정하지 않은 속성(전자 지갑 위치, 인증 서비스, `internal_logon`, 액세스 토큰 등)을 넣을 수 있다. 고정 속성 `oracle.jdbc.config.file=""` 이 그 파일을 읽지 않게 한다. 통합 시험의 함정 디렉터리(맞는 비밀번호와 다른 사용자, 표지 program 을 담은 `ojdbc.properties`)를 시스템 속성 `oracle.net.tns_admin`·`TNS_ADMIN` 으로 주어도 Provider 연결은 바뀌지 않았다(틀린 비밀번호는 여전히 `AUTHENTICATION_FAILED`). 고정을 지운 대조에서는 파일이 읽혔다(파일의 비밀번호는 연결 속성의 비밀번호를 덮지 못했다). 환경 변수 `TNS_ADMIN` 은 별도 JVM 확인(run B)만 있다.
@@ -155,7 +155,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### SQL Server 연결 (구현됨, P1-11 (720bb64 (2026-12-08)))
 
-결정은 [ADR-031](ADR/ADR-031-mssql-provider.md)(제안. (a)–(e), Q-A1, Q-A2 는 사람의 결정, 2026-12-07·2026-12-08)이다. 공통 규칙(필드로 만든 연결 대상, 옵션 허용 목록, `Driver.connect`, 고정 메시지, 연결마다 풀)은 위 「업무 DB 연결」과 같다. 드라이버는 `mssql-jdbc` 13.4.0.jre11 이다. 통합 시험은 없고(사람의 결정 「Oracle만, MSSQL은 테스트 생략」), 아래의 관찰은 127.0.0.1 의 가짜 TDS 서버 시험(`SqlServerWireTest`)과 run A 의 바이트코드 조사(javap)에서 나왔다.
+결정은 [ADR-031](ADR/ADR-031-mssql-provider.md)(승인됨. (a)–(e), Q-A1, Q-A2 는 사람의 결정, 2026-12-07·2026-12-08)이다. 공통 규칙(필드로 만든 연결 대상, 옵션 허용 목록, `Driver.connect`, 고정 메시지, 연결마다 풀)은 위 「업무 DB 연결」과 같다. 드라이버는 `mssql-jdbc` 13.4.0.jre11 이다. 통합 시험은 없고(사람의 결정 「Oracle만, MSSQL은 테스트 생략」), 아래의 관찰은 127.0.0.1 의 가짜 TDS 서버 시험(`SqlServerWireTest`)과 run A 의 바이트코드 조사(javap)에서 나왔다.
 
 - **TLS 와 비밀번호:**
   - 고정 속성 `authentication=SqlPassword`(사람의 결정 Q-A1 「SqlPassword 유지」) 때문에 드라이버는 모든 모드에서 PRELOGIN 에서 암호화를 요구한다. 서버가 TLS 를 지원하지 않거나 끄면(NOT_SUP·OFF) LOGIN7 전에 포기한다. 그래서 어느 모드에서도 비밀번호 바이트는 TLS 밖으로 나가지 않았다(날 것, UTF-16LE, TDS 난독화의 세 모양으로 찾았다).
@@ -174,7 +174,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### 읽기 전용 조회 경로 (구현됨, P1-12b (48fd558 (2026-12-09)))
 
-결정은 [ADR-032](ADR/ADR-032-read-only-query-path.md)(제안. B1–B6 은 사람의 결정, 2026-12-09)이다. P1-12b 는 MariaDB·PostgreSQL·Oracle 이고, SQL Server 는 P1-12c (78eb16b (2026-12-11))부터 늘 롤백하는 트랜잭션이다(위 「SQL Server 연결」, 미검증).
+결정은 [ADR-032](ADR/ADR-032-read-only-query-path.md)(승인됨. B1–B6 은 사람의 결정, 2026-12-09)이다. P1-12b 는 MariaDB·PostgreSQL·Oracle 이고, SQL Server 는 P1-12c (78eb16b (2026-12-11))부터 늘 롤백하는 트랜잭션이다(위 「SQL Server 연결」, 미검증).
 
 - **내부 전용:** HTTP 엔드포인트가 없다(사람의 결정 AR-8 Q1 「내부 전용 (권장)」). 코드와 시험만 SQL 을 준다. Phase 1 에는 파서가 없으므로 이것이 DDL·다중문에 대한 Phase 1 의 통제다.
 - **조회마다 읽기 전용 트랜잭션:** autoCommit 끔 → rollback → (MariaDB) `SET SESSION TRANSACTION READ ONLY` → `SET TRANSACTION READ ONLY` → forward-only·read-only PreparedStatement → 제한 시간, `setMaxRows(maxRows + 1)`, fetchSize → `execute()`. 끝은 언제나 rollback 이고 commit 은 없다. 결과 집합이 없는 문장은 `NOT_A_QUERY` 로 되돌리고 그 연결을 풀에서 내보내 세션 변경(`SET SESSION`, `USE`, `ALTER SESSION`)이 다음 조회로 넘어가지 않는다(사람의 결정 B4 「둘 다 적용 (권장)」, 세 DB 의 통합 시험).
@@ -191,7 +191,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### 연결 시험의 쓰기 권한 경고 (구현됨, P1-12c (78eb16b (2026-12-11)))
 
-결정은 [ADR-033](ADR/ADR-033-connection-test-write-privilege-warning.md)(제안. 사람의 결정 AR-8 Q6 「경고만 (권장)」, C1 「데이터·스키마 변경 (권장)」)이다.
+결정은 [ADR-033](ADR/ADR-033-connection-test-write-privilege-warning.md)(승인됨. 사람의 결정 AR-8 Q6 「경고만 (권장)」, C1 「데이터·스키마 변경 (권장)」)이다.
 
 - **세는 것 (C1 과 Queen 의 범위):** 데이터나 스키마를 바꾸는 권한(사람의 결정 C1)과, 리뷰 1회차 A-R1 뒤 Queen 이 C1 의 범위로 읽은 서버 프로그램·서버 파일의 권한(PostgreSQL 의 `pg_execute_server_program`·`pg_write_server_files` 구성원, MariaDB 의 `FILE`). 이런 계정은 조회 경로로 OS 명령을 돌리거나 서버 파일을 쓸 수 있다(P112C-11, P112C-12). 켜지지 않은 역할도 본다: MariaDB 는 쓸 수 있는 역할이 있으면 `PRIVILEGE_CHECK_FAILED`, Oracle 은 켜지지 않은 역할의 시스템 권한을 센다.
 - **권고일 뿐이다.** 경고는 연결 시험을 실패시키지 않고, 연결 저장·풀·조회를 막지 않는다. 경고가 없다고 계정이 쓸 수 없다는 증명도 아니다: 보지 못하는 권한이 있다(MariaDB 의 역할과 PUBLIC, PostgreSQL 의 NOINHERIT·`SET ROLE`·기본 권한, Oracle 의 PUBLIC 과 스키마 권한, P112C-6–P112C-9). SQL Server 는 미검증이다(P112C-10). 읽기 전용 계정을 쓰는 것이 방어다.
@@ -200,7 +200,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 
 ### 기동 설정 검사 (구현됨, P1-12e (4904c35 (2026-12-11)))
 
-결정은 [ADR-034](ADR/ADR-034-startup-configuration-guard.md)(제안, 사람의 결정 E1–E4 2026-12-11, [REQUIREMENTS.md](REQUIREMENTS.md) AR-11)이다. `StartupConfigurationGuard` 는 `META-INF/spring.factories` 에 등록한 EnvironmentPostProcessor 라서 자동 구성이 아니고 `spring.autoconfigure.exclude` 로 뺄 수 없다. 설정 파일, 프로파일 파일, `spring.config.import`, `SPRING_APPLICATION_JSON` 을 모두 읽은 뒤, 컨텍스트를 만들기 전(저장소를 열거나 잠그기 전, 풀과 웹 서버를 만들기 전)에 돈다. 어긴 설정을 모두 한 메시지로 말하고 기동을 멈춘다(종료 코드 1).
+결정은 [ADR-034](ADR/ADR-034-startup-configuration-guard.md)(승인됨, 사람의 결정 E1–E4 2026-12-11, [REQUIREMENTS.md](REQUIREMENTS.md) AR-11)이다. `StartupConfigurationGuard` 는 `META-INF/spring.factories` 에 등록한 EnvironmentPostProcessor 라서 자동 구성이 아니고 `spring.autoconfigure.exclude` 로 뺄 수 없다. 설정 파일, 프로파일 파일, `spring.config.import`, `SPRING_APPLICATION_JSON` 을 모두 읽은 뒤, 컨텍스트를 만들기 전(저장소를 열거나 잠그기 전, 풀과 웹 서버를 만들기 전)에 돈다. 어긴 설정을 모두 한 메시지로 말하고 기동을 멈춘다(종료 코드 1).
 
 - **자동 구성 제외(P0B-R14, E1 「운영 설정에서 오면 거부 (권장)」):** 운영 소스(명령행, `-D`, 환경변수 `SPRING_AUTOCONFIGURE_EXCLUDE` 와 색인, 색인 표기 `[0]`, `SPRING_APPLICATION_JSON`, 설정 파일과 프로파일 파일)의 비어 있지 않은 `spring.autoconfigure.exclude` 는 어느 자동 구성이든 거부한다. 코드만 만들 수 있는 `defaultProperties` 와 spring-test 의 「Inlined Test Properties」 는 받는다(테스트 도우미 `WithoutMetadataDatabase`).
 - **쓰지 않는 접속 설정(P0B-R15, E2 「출처와 상관없이 기동 거부 (권장)」):** `spring.datasource.url`·`username`·`password`, `spring.flyway.url`·`user`·`password` 는 어느 출처에서든(빈 값 포함) 거부한다. 풀을 쓰기 전의 다시 보기(아래)가 두 번째, Flyway 고정과 검사한 접속 정보가 세 번째 방어선이다.
@@ -234,7 +234,7 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 - 게이트를 무력화하는 키도 거부한다: `continue-on-error:`(`CONTINUE_ON_ERROR`)와 `if:`(`IF_CONDITION`)는 워크플로·job·단계 어디서나 값과 상관없이, `shell:` 은 정확히 `bash` 가 아니면(`SHELL_NOT_BASH`) 거부한다. 단계의 run 값(run: 줄과 그보다 깊은 줄, 주석 모양 줄 포함)의 `${{` 는 셸에 들어가기 전에 펼쳐지므로 `RUN_EXPR` 로 거부한다.
 - `run:` 은 단계(`jobs.<job>.steps` 의 항목)의 키로만 두고 한 단계에 하나만 둔다(`RUN_KEY`, P1-01 리뷰 1회차 R2). `env:` 변수나 action 입력(`with:`), matrix 아래의 `run:` 은 실행되지 않으므로 팩토리 명령으로 세지 않고 거부한다. 단계 밖에서 받는 것은 워크플로와 job 의 `defaults:` 바로 아래 값이 빈 `run:`(그 아래 `shell: bash`) 하나다. `persist-credentials: false` 는 checkout 단계(owner/repo 의 대소문자는 가리지 않는다)의 `with:` 바로 아래만 세고, 팩토리 명령은 블록 안의 줄이 아닌 단계의 한 줄짜리 `run:` 값만 센다.
 - 잡지 못하는 것: action 입력 이름이 맞는지, 표현식의 뜻(`name:`, `runs-on:`, `concurrency`, `with:`, `env:`, `defaults:` 값의 표현식은 받는다), 러너 레이블이 있는지, 트리거와 브랜치 필터, `working-directory`, `FORBIDDEN_ENV` 밖의 env 이름(`HOME`, `TMPDIR`, `LANG`·`LC_*`, `JAVA_TOOL_OPTIONS`·`NODE_OPTIONS`·`GRADLE_OPTS`·`RUSTC_WRAPPER` 같은 도구 옵션 변수)으로 도구를 바꿔치기하는 것과 `container:`·`services:` 의 env. 표현식은 `secrets` 와 `github` 문맥만 본다: `inputs`, `vars`, `needs`, `steps`, `matrix`, `env`, `job`, `runner`, `strategy` 문맥의 값은 보지 않는다. 단계 명령이 무엇을 하는지도 보지 않는다: 앞 단계가 게이트 스크립트를 고쳐 쓰거나 `$GITHUB_ENV`·`$GITHUB_PATH`·`$GITHUB_OUTPUT` 에 써서(예: `BASH_ENV` 설정) 뒤 단계를 바꾸는 것, `container:` 와 `services:` 는 잡지 못한다(P1-01 리뷰 3회차 C3-R2). GitHub 이 색인·공백 표현식, 한 줄 `env:`, `GITHUB_*` 같은 예약 이름을 어떻게 다루는지도 확인하지 않았다(CI-1. P1-02 의 규칙은 거부만 더한다). YAML 을 GitHub 와 같게 읽는지도 확인하지 않았다: 전수 점검은 libyaml 0.2.1(Ruby Psych)과 견준 구성에서만 했고 GitHub 의 파서로는 하지 않았다(CI-1). U+0085 가 아닌 C1 제어 문자와 올바르지 않은 UTF-8 은 보지 않는다(줄 나눔을 바꾸지 않는다). 그러니 이 점검을 통과해도 이런 방법으로는 게이트 단계를 무력화할 수 있다. 이것은 리뷰와 첫 CI 실행(CI-1)이 본다. `docs-check.sh` 는 링크를 저장소 루트 안에 가두지만 글자 그대로의 정리라서 루트 밖을 가리키는 저장소 안의 심볼릭 링크는 잡지 못한다([TEST_PLAN.md](TEST_PLAN.md) 「lint 의 저장소 단계」).
-- **Gradle 의존성 검증 (P1-12g (e2a4c3f (2026-12-18)), [ADR-035](ADR/ADR-035-gradle-dependency-verification.md)):** `runtime/gradle/verification-metadata.xml` 로 Gradle 이 해석하는 jar·POM·`.module` 을 sha256 과 대조한다(엄격 모드, 서명은 보지 않는다). 그래서 `gates` 작업이 복원한 Actions 캐시(`setup-java` 의 `cache: gradle`) 안의 그 파일이나 새로 받은 파일이 기록과 다르거나 기록에 없으면 그 Gradle 단계가 실패한다(실패 닫힘. 전에는 복원한 캐시를 그대로 믿었다, [BACKLOG.md](BACKLOG.md) CI-2). 오염되었거나 기록과 다른 캐시는 사람이 GitHub Actions 에서 지우고 다시 돌린다. 관대 모드와 `off` 는 `runtime/gradle.properties`, `.github/`, `scripts/gate/` 에 두지 않는다. 검증은 빌드가 해석하는 jar·POM·`.module` 만 보고, Gradle 이 만든 캐시 데이터(transforms(계측한 플러그인 jar 포함), 컴파일된 빌드 스크립트, 파싱해 둔 메타데이터)는 대상이 아니다. `cache: gradle` 이 복원한 이 데이터는 검증 없이 믿는다(아래 「알려진 빈 곳」, [BACKLOG.md](BACKLOG.md) P112G-6). Gradle 배포판은 wrapper 의 `distributionSha256Sum` 이 확인한다. 체크섬은 처음 쓸 때 믿기다(아래 「알려진 빈 곳」).
+- **Gradle 의존성 검증 (P1-12g (e2a4c3f (2026-12-18)), [ADR-035](ADR/ADR-035-gradle-dependency-verification.md)):** `runtime/gradle/verification-metadata.xml` 로 Gradle 이 해석하는 jar·POM·`.module` 을 sha256 과 대조한다(엄격 모드, 서명은 보지 않는다). 그래서 `gates` 작업이 복원한 Actions 캐시(`setup-java` 의 `cache: gradle`) 안의 그 파일이나 새로 받은 파일이 기록과 다르거나 기록에 없으면 그 Gradle 단계가 실패한다(실패 닫힘. 전에는 복원한 캐시를 그대로 믿었다, [BACKLOG.md](BACKLOG.md) CI-2). 오염되었거나 기록과 다른 캐시는 사람이 GitHub Actions 에서 지우고 다시 돌린다. 관대 모드와 `off` 는 `runtime/gradle.properties`, `.github/`, `scripts/gate/` 에 두지 않는다. 검증은 빌드가 해석하는 jar·POM·`.module` 만 보고, Gradle 이 만든 캐시 데이터(transforms(계측한 플러그인 jar 포함), 컴파일된 빌드 스크립트, 파싱해 둔 메타데이터)는 대상이 아니다. `cache: gradle` 이 복원한 이 데이터는 검증 없이 믿고, 사람이 그 위험을 받아들였다(결정 B-2 「받아들인다 (권장)」, 2026-12-19, [REQUIREMENTS.md](REQUIREMENTS.md) AR-15, 아래 「알려진 빈 곳」, [BACKLOG.md](BACKLOG.md) P112G-6). Gradle 배포판은 wrapper 의 `distributionSha256Sum` 이 확인한다. 체크섬은 처음 쓸 때 믿기다(아래 「알려진 빈 곳」).
 
 ## 알려진 빈 곳
 
@@ -271,13 +271,13 @@ Metadata 저장소는 내장 SQLite 파일이다([ADR-026](ADR/ADR-026-sqlite-em
 | 연결 시험의 쓰기 권한 경고는 권고이고 보지 못하는 권한이 있다(MariaDB 의 역할(쓸 수 있는 역할이면 `PRIVILEGE_CHECK_FAILED`)·PUBLIC, PostgreSQL 14 이하의 모든 계정 경고와 11 전의 확인 실패, NOINHERIT·기본 권한, Oracle 의 PUBLIC·스키마 권한·한 단계보다 깊은 역할(관찰하지 않음), SQL Server 미검증) | P112C-6–P112C-10 | 정하지 않음 |
 | Oracle 의 평문 TCP(sslMode 없음·disable)에서는 중간자가 O3LOGON 으로 낮춰 약하게 암호화된 비밀번호를 받을 수 있다. 막는 드라이버 속성이 없다. Oracle 의 TCPS 는 실제 서버로 시험하지 않았다 | P110-7, P110-3 | 남는 위험 (안내) / 정하지 않음 |
 | 통합 시험은 P1-08a 부터 Ryuk 없이 돈다(P1-07 부터 P1-08a 전까지는 Ryuk 가 8080/tcp 를 모든 인터페이스에 열었다. 2026-11-24 한 번의 실행에서 확인, LAN 에서 닿는지는 확인하지 않았다). 강제로 죽은 실행(시간 초과, SIGKILL)이 남긴 컨테이너는 P1-12f (10144eb (2026-12-13))부터 다음 실행의 시작 청소가 지운다(그때까지 남는다. 그 전에는 사람이 세션 라벨로 지웠다) | P107-11 (완료), P112F-2 | 남는 위험 ([TEST_PLAN.md](TEST_PLAN.md)) |
-| 같은 Docker 데몬에서 Testcontainers 를 쓰는 다른 프로젝트의 실행은 여전히 Ryuk 를 `0.0.0.0`·`::` 에 연다. 그 Ryuk 는 데몬의 어느 컨테이너든(QueryHub 의 것도) 지울 수 있다. 머신 수준의 설정(`~/.testcontainers.properties` 의 `ryuk.disabled`, 방화벽 규칙 등)은 프로젝트 밖의 일이다 | P108A-R2 | 사람 (프로젝트 밖) |
-| 원격 Docker 데몬의 통합 시험(P1-12f (10144eb (2026-12-13)), 사람의 결정 K3 「서버 LAN 주소로 열기」, 권장안이 아니었다)은 버리는 비밀번호의 시험 DB 를 원격 데몬의 LAN 주소의 18000-18999 포트에 연다: 시험이 도는 동안 같은 LAN 의 누구나, 그리고 공용 Docker 호스트에 접근할 수 있는 누구나 시험 DB 에 닿을 수 있다. owner 라벨이 클라이언트의 호스트 이름과 pid 를 원격 데몬의 컨테이너에 남긴다. 로컬 데몬(CI 포함)은 127.0.0.1 그대로다 | P112F-1 | 사람 (K3 를 다시 볼 때) |
+| 같은 Docker 데몬에서 Testcontainers 를 쓰는 다른 프로젝트의 실행은 여전히 Ryuk 를 `0.0.0.0`·`::` 에 연다. 그 Ryuk 는 데몬의 어느 컨테이너든(QueryHub 의 것도) 지울 수 있다. 머신 수준의 설정(`~/.testcontainers.properties` 의 `ryuk.disabled`, 방화벽 규칙 등)은 프로젝트 밖의 일이다 | P108A-R2 | 사람 (프로젝트 밖. 사람의 결정 B-5 「프로젝트 밖의 일로 기록만 유지 (권장)」(2026-12-19, [REQUIREMENTS.md](REQUIREMENTS.md) AR-15)) |
+| 원격 Docker 데몬의 통합 시험(P1-12f (10144eb (2026-12-13)), 사람의 결정 K3 「서버 LAN 주소로 열기」, 권장안이 아니었다)은 버리는 비밀번호의 시험 DB 를 원격 데몬의 LAN 주소의 18000-18999 포트에 연다: 시험이 도는 동안 같은 LAN 의 누구나, 그리고 공용 Docker 호스트에 접근할 수 있는 누구나 시험 DB 에 닿을 수 있다. owner 라벨이 클라이언트의 호스트 이름과 pid 를 원격 데몬의 컨테이너에 남긴다. 로컬 데몬(CI 포함)은 127.0.0.1 그대로다 | P112F-1 | 사람 (K3 를 다시 볼 때. 사람의 결정 B-4 「그대로 둠, K3 유지 (권장)」(2026-12-19, [REQUIREMENTS.md](REQUIREMENTS.md) AR-15)로 지금은 그대로 둔다) |
 | 내장 백업 명령이 없다. 운영자가 `sqlite3` 나 멈추고 복사로 백업하고, 사본의 권한과 보관을 직접 관리한다 | P106-2 | 정하지 않음 |
 | `.gitignore` 의 `*.key`, `*.p12`, `*.pem` 이 경로 고정 없이 걸려 정상 파일도 커밋에서 말없이 빠진다 | P0A-N4 | TLS 키 저장소나 `.key` 파일을 처음 넣기 전에 (사람의 결정 AR-14 Q2 「조건만 남김 (권장)」, 2026-12-18) |
 | `desktop/pnpm-workspace.yaml` 의 `minimumReleaseAgeExclude` 에 `lucide-react@1.74.0` 예외가 남아 있다 | P0C-R5 | Phase 6 |
 | Gradle 의존성의 체크섬(P1-12g (e2a4c3f (2026-12-18)), [ADR-035](ADR/ADR-035-gradle-dependency-verification.md))은 처음 쓸 때 믿기다: 모두 2026-12-18 에 빈 Gradle 홈으로 받은 파일(Maven Central, Gradle Plugin Portal)에서 적었고(사람의 결정 Q3 「빈 홈에서 다시 생성 (권장)」), 공개 저장소가 낸 체크섬과 대조하지 않았다. 그 전에 이 머신의 캐시로 만든 파일(Q1, 2026-12-13)과 같은 항목의 체크섬은 모두 같았다(때가 다른 두 다운로드). 기록하기 전에 이미 틀린 파일은 막지 못하고 서명(PGP)도 보지 않는다. 저장소에는 관대 모드가 없지만 개발자 자신의 셸이나 Gradle 사용자 설정의 관대 모드는 막지 못한다 | P112G-1, P112G-5 | 정하지 않음 (공개 체크섬 대조. 사람의 결정 AR-8 Q4 에서 나중으로 미뤘다) |
-| `gates` 작업이 `cache: gradle` 로 복원하는 Gradle 이 만든 캐시 데이터(transforms(계측한 플러그인 jar 포함), 컴파일된 빌드 스크립트, 파싱해 둔 메타데이터)는 Gradle 의존성 검증(P1-12g (e2a4c3f (2026-12-18)), [ADR-035](ADR/ADR-035-gradle-dependency-verification.md) 결정 2)의 대상이 아니라 검증 없이 믿는다. 그 일부(컴파일된 빌드 스크립트, 계측한 플러그인 jar)는 게이트에서 실행된다. 검증이 막는 것은 기록과 다른 jar·POM·`.module` 뿐이다 | P112G-6 | 정하지 않음 (게이트 작업의 Gradle 캐시 끄기, 기본 브랜치의 캐시만 읽기 전용 복원, 받아들이기 가운데 사람이 고른다) |
+| `gates` 작업이 `cache: gradle` 로 복원하는 Gradle 이 만든 캐시 데이터(transforms(계측한 플러그인 jar 포함), 컴파일된 빌드 스크립트, 파싱해 둔 메타데이터)는 Gradle 의존성 검증(P1-12g (e2a4c3f (2026-12-18)), [ADR-035](ADR/ADR-035-gradle-dependency-verification.md) 결정 2)의 대상이 아니라 검증 없이 믿는다. 그 일부(컴파일된 빌드 스크립트, 계측한 플러그인 jar)는 게이트에서 실행된다. 검증이 막는 것은 기록과 다른 jar·POM·`.module` 뿐이다 | P112G-6 | 받아들임 (사람의 결정 B-2 「받아들인다 (권장)」, 2026-12-19, [REQUIREMENTS.md](REQUIREMENTS.md) AR-15) |
 | `JAVA_HOME` 은 java 를 고르는 데만 쓰고 자식에게 넘기지 않는다. 고른 java 가 macOS 의 `/usr/bin/java` 스텁이면 기본 JDK 가 뜬다 | P0C-C2-3 | Phase 8 |
 | 거부된 CORS 요청은 공통 오류 형식이 아니라 Spring 의 403 본문(`Invalid CORS request`)이다. `X-Request-Id` 는 붙는다. 브라우저는 CORS 로 거부된 응답의 본문을 화면 코드에 보이지 않으므로 그대로 두기로 정했고, `AdminCorsTest.rejectedCorsRequestsKeepSpringsInvalidCorsRequestBody` 가 여섯 가지 거부로 고정한다 | — | 정함 (P1-09, 사람의 결정 Q2 「지금 본문 유지, '정함'으로 기록 (권장)」, 2026-12-06) |
 | tomcat-embed-core 11.0.27 의 `org.apache.coyote.http11.Http11InputBuffer` 는 Logback TRACE(`org.apache.coyote`, `org.apache.coyote.http11` 이나 그 클래스)에서 받은 원시 요청 버퍼를 `Received [...]` 로 적는다. 줄의 수준 표시는 DEBUG 다(JULI 의 trace → JUL FINER → jul-to-slf4j 의 DEBUG). 한 기록에 요청 줄, `Authorization: Bearer` 의 **관리자 토큰**, JSON 본문의 **평문 연결 비밀번호**가 함께 들어 있다(본문을 따로 쓰는 클라이언트면 본문만 든 기록이 하나 더 생긴다). 같은 로거의 DEBUG 에서는 이 버전이 적지 않는다. 애플리케이션 코드로 막을 수 없으므로 실제 토큰이나 비밀번호가 오가는 곳에서는 이 로거를 TRACE 로 켜지 않는다. `ConnectionPasswordLeakTest` 의 `residualRiskTomcatCoyoteDebugDoesNotLogTheRawRequestBody`·`residualRiskTomcatCoyoteTraceLogsTheRawRequestBody` 가 지금 동작을 고정하므로 Tomcat 을 올려 동작이 바뀌면 시험이 알린다 | P109-1 | 남는 위험 (Tomcat 을 올릴 때 다시 본다) |

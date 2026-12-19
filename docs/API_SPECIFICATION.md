@@ -96,7 +96,7 @@
 
 ### 관리자 토큰 인증 (구현됨, P1-03, 2698115)
 
-결정은 [ADR-021](ADR/ADR-021-admin-token-bearer.md)(승인됨)과 [ADR-022](ADR/ADR-022-admin-token-implementation.md)(제안)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/security/`.
+결정은 [ADR-021](ADR/ADR-021-admin-token-bearer.md)(승인됨)과 [ADR-022](ADR/ADR-022-admin-token-implementation.md)(승인됨)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/security/`.
 
 - **대상:** `/admin` 과 `/admin/` 아래의 모든 경로(대소문자 무관)와 `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` 밖의 모든 `/actuator/**`. health 세 경로, `/api/v1/**`, 그 밖의 경로는 토큰을 보지 않는다.
 - **헤더:** `Authorization: Bearer <토큰>` 하나. scheme 은 대소문자를 가리지 않고 토큰 앞 공백은 하나다. 헤더가 없거나 둘 이상이거나, 토큰이 비었거나, Basic 이거나, 토큰을 쿼리 파라미터로 보내면 401 이다.
@@ -109,7 +109,7 @@
 
 ### 관리 API CORS (desktop 프로파일, 구현됨 P0-C, P1-03·P1-09 변경)
 
-결정과 이유는 [ADR-015](ADR/ADR-015-desktop-fixed-port-and-cors.md)(제안)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/cors/AdminCorsConfiguration.java`, `AdminCorsProperties.java`, 설정 `runtime/app/src/main/resources/application-desktop.yml` 의 `queryhub.admin.cors.allowed-origins`.
+결정과 이유는 [ADR-015](ADR/ADR-015-desktop-fixed-port-and-cors.md)(승인됨)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/cors/AdminCorsConfiguration.java`, `AdminCorsProperties.java`, 설정 `runtime/app/src/main/resources/application-desktop.yml` 의 `queryhub.admin.cors.allowed-origins`.
 
 - 허용 출처: `tauri://localhost`(macOS·Linux 의 WebView), `http://tauri.localhost`(Windows, 미검증) 두 개뿐이다.
 - 범위: `/admin/api/v1/**` 만(`PATH_PATTERN`). 메서드는 GET, POST, PUT, DELETE(`ALLOWED_METHODS`, P1-09, caf7a72 (2026-12-07), 사람의 결정 Q1. P1-08b 까지는 GET 만). 사전 요청의 `Access-Control-Allow-Methods` 는 `GET,POST,PUT,DELETE` 한 줄이다. PATCH 와 HEAD 의 사전 요청은 거부된다.
@@ -123,7 +123,7 @@
 
 ### 연결 리소스 (구현됨, P1-09, caf7a72 (2026-12-07))
 
-결정은 [ADR-029](ADR/ADR-029-connection-admin-api.md)(제안. CORS, JDBC URL, 인증 제한은 사람의 결정 Q1–Q5)에 있고, 저장 규칙과 새 비밀번호 없는 수정의 정책은 [ADR-028](ADR/ADR-028-connection-storage.md)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/connection/`. 모든 경로는 위 「관리자 토큰 인증」의 토큰과 desktop 의 루프백·Host 검사를 거친다(토큰이 없으면 매핑하지 않은 메서드도 401). 응답 본문과 헤더, 로그에는 비밀번호와 암호문이 나오지 않는다([SECURITY.md](SECURITY.md) 「연결 관리 API」).
+결정은 [ADR-029](ADR/ADR-029-connection-admin-api.md)(승인됨. CORS, JDBC URL, 인증 제한은 사람의 결정 Q1–Q5)에 있고, 저장 규칙과 새 비밀번호 없는 수정의 정책은 [ADR-028](ADR/ADR-028-connection-storage.md)에 있다. 코드: `runtime/adapter-web/src/main/java/com/queryhub/adapter/web/admin/connection/`. 모든 경로는 위 「관리자 토큰 인증」의 토큰과 desktop 의 루프백·Host 검사를 거친다(토큰이 없으면 매핑하지 않은 메서드도 401). 응답 본문과 헤더, 로그에는 비밀번호와 암호문이 나오지 않는다([SECURITY.md](SECURITY.md) 「연결 관리 API」).
 
 | 메서드·경로 | 성공 | 본문 |
 |---|---|---|

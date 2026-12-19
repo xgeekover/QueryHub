@@ -1,6 +1,6 @@
 # ADR-028 연결 정보 저장: V2 테이블, 접속 대상에 묶은 비밀번호, 새 비밀번호 없는 수정의 정책, 짧은 쓰기 트랜잭션
 
-- 상태: 제안
+- 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-11-28
 - 구현: 구현됨 (P1-08b, 1b04434 (2026-12-06)). HTTP API 는 P1-09 다([ADR-029](ADR-029-connection-admin-api.md), caf7a72 (2026-12-07)). 실행해 본 곳은 macOS arm64 로컬(내장 SQLite, sqlite-jdbc 3.53.4.0 의 Mac/aarch64 네이티브, 로컬 컨테이너 mariadb:12.3·postgres:16-alpine)과 P1-08b 코드(공개 저장소의 9b65886)의 CI 실행 47635943964 다: `gates (ubuntu-24.04)` 의 build, test(runtime 단위 1537), lint, integration 58 이 모두 통과했다. Windows 작업은 desktop 만 돌므로 Windows 의 저장소는 미검증이다(PLAT-1). 결정 9 의 기동 때 재암호화와 `keyId` 는 P1-08c (e8d358a (2026-12-13))다
 
@@ -79,18 +79,19 @@
   - **롤백도 같다 (P1-08b 리뷰 RA1).** sqlite-jdbc 3.53.4.0 의 `rollback()` 도 `rollback;` 바로 뒤에 `begin immediate;` 를 실행한다(javap). 쓰기 트랜잭션 안에서 `NAME_TAKEN`, `VERSION_CONFLICT`, `NOT_FOUND` 를 던져 롤백하는 순간 다른 연결이 쓰기 잠금을 잡고 5 초보다 오래 쥐면 롤백이 SQLITE_BUSY 로 실패하고, Spring 이 원래 예외 대신 롤백 예외를 던진다(ERROR 로그 「Application exception overridden by rollback exception」, 고정 메시지만). 원인 사슬에 SQLITE_BUSY 가 있으므로 BUSY 로 보고되고, HTTP 로는 409·404 대신 503 `STORE_BUSY` 다(ADR-029). 아무것도 쓰이지 않고 풀 연결은 일관된 상태로 돌아간다. 잘못된 보고일 뿐이라 고치지 않았다(P108-8, `JdbcConnectionRepository` 의 Javadoc).
   - 성공한 쓰기마다 쓰기 잠금을 짧게 한 번 더 잡는다(커밋 뒤의 다시 BEGIN). 경합 때 기다림만 늘고, 8 스레드 동시성 시험은 통과했다.
   - 시각 해석은 SMART 이라 저장소에서 직접 고친 `2026-02-30…` 은 GLOB 과 julianday 검사를 지나 2월 28일로 읽힌다. `row_version` 이 `Long.MAX_VALUE` 에서 넘치면 STRICT 가 거부해 FAILED 다(시험하지 않았다, 실제로는 닿지 않는다).
-  - 호스트를 문자열로 비교하므로 같은 서버의 다른 표기도 비밀번호를 다시 받는다(P108-3). 행의 되돌리기와 재생은 감지하지 못한다(P108-1).
+  - 호스트를 문자열로 비교하므로 같은 서버의 다른 표기도 비밀번호를 다시 받는다(P108-3). 행의 되돌리기와 재생은 감지하지 못한다(P108-1, 사람의 결정 Q8 로 받아들임, 2026-12-08, [BACKLOG](../BACKLOG.md) 완료).
   - 검증하지 않는 TLS 모드(PostgreSQL 의 verify-ca 아래, MariaDB 의 verify-ca 아래)에서는 네트워크 중간자가 서버인 척 비밀번호를 받을 수 있었다(P108-5). Q1 은 TLS 를 약하게 바꿀 때 비밀번호를 다시 받게 할 뿐 이 노출 자체를 막지 않는다. **P1-09 의 결과 (사람의 결정 Q4, 「검증 없는 TLS에서만 평문 차단 (권장)」):** 검증하지 않는 모드에서는 드라이버가 평문 비밀번호를 보내는 인증(PostgreSQL `password`, MariaDB `mysql_clear_password`·PAM `dialog`·`caching_sha2_password`)을 그 방식에 아무것도 보내기 전에 거부하고, GSS/SSPI 는 모든 모드에서 거부한다(고정 속성 pgjdbc `requireAuth`, Connector/J `restrictedAuth`, 값과 근거는 [ADR-029](ADR-029-connection-admin-api.md) 결정 10). P1-08b 의 「Connector/J 의 PAM dialog 플러그인에는 TLS 검사가 없다」는 틀렸다: Connector/J 3.5.11 은 `mysql_clear_password` 와 `dialog` 를 TLS 나 유닉스 소켓 없이는 이미 거부했다. 또 `caching_sha2_password` 는 trust 에서 전체 인증이면 평문을 보낸다(P1-09 리뷰 RA1, cycle 1 문서의 「S1010 으로 평문을 보내지 않는다」는 틀렸다). 그래서 MariaDB 에서 평문이 나갈 수 있던 곳은 검증 없는 TLS 인 `trust` 였고, P1-09 는 그 모드에서 세 플러그인을 모두 막는다. pgjdbc 는 disable, allow, prefer, require 모두에서 평문 요청에 답했다. 남은 것: verify-ca·verify-full 의 신뢰 출처(`root.crt`, P107-6), 거부가 연결 시험의 `UNREACHABLE` 로 보이는 것(P109-2).
   - 비밀번호의 키를 바꾸면 이전 키 입력이 생길 때까지(P104-4) 비밀번호를 다시 입력해야 한다. P1-08c (e8d358a (2026-12-13))부터 server 는 이전 키를 두고 재시작하면 옮겨진다(결정 9). 옮긴 행은 버전이 하나 오르므로 그 전에 읽은 버전으로 보낸 수정은 한 번 `VERSION_CONFLICT` 다. 이전 키로도 풀지 못하는 행은 다시 입력해야 한다(P108C-2). desktop 은 그대로다(P104-5).
 - 확인됨 (P1-09, P108-2): Spring JDBC 의 TRACE 매개변수 로그(`org.springframework.jdbc.core.StatementCreatorUtils`)는 만들기와 고치기마다 저장하는 암호문(`qh1.…`)을 한 번씩 적는다. 평문은 없다(`ConnectionPasswordLeakTest`). 안내는 [SECURITY.md](../SECURITY.md)에 있다.
 - 미검증: Windows 실행(PLAT-1), 실제 TLS 서버(P107-6), 실행 JAR 자식 프로세스의 `System.Logger` 경로.
-- 남은 문제([BACKLOG](../BACKLOG.md)): P108-1, P108-2(확인됨, 안내), P108-4, P108-6, P108-8, P109-2, P108C-1, P108C-2. P108-3(안내)과 P108-5(Q4)는 P1-09 에서 닫혔다. P104-4 와 P108-7 은 P1-08c (e8d358a (2026-12-13))에서 닫혔다.
+- 남은 문제([BACKLOG](../BACKLOG.md)): P108-2(확인됨, 안내), P108-4, P108-6, P108-8 (6), P109-2, P108C-1, P108C-2. P108-3(안내)과 P108-5(Q4)는 P1-09 에서 닫혔다. P104-4 와 P108-7 은 P1-08c (e8d358a (2026-12-13))에서 닫혔다. P108-1 은 받아들임으로 닫혔고(사람의 결정 Q8, 2026-12-08), P108-8 (1)–(5) 도 받아들임으로 닫혔다(사람의 결정 Q1, 2026-12-18). P108-8 (6) 은 남는다(Phase 6).
 
 ## 근거
 
+- 사람의 승인 (2026-12-19, P2-02 에서 적음): Queen 이 「ADR 15건과 다섯 가지를 권장안대로 정하고, P2-02 후속 태스크를 시작해도 될까요?」라고 물었고 사람이 「네. 시작해주세요」라고 답했다([REQUIREMENTS.md](../REQUIREMENTS.md) AR-15). 이 ADR 은 A-1 「함께 승인해도 되는 10건」에 들어 있었고 권장안은 「한꺼번에 승인」이었다.
 - 사람의 결정 (2026-11-24, P1-08 Planner 질문, T-20261124-054704-a729):
   - Q1(새 비밀번호 없이 비밀번호에 묶인 필드를 고칠 때): 「계획안 + TLS 약화 시 재입력 (권장)」. 선택지의 글: 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면(예: verify-full → disable) 비밀번호를 다시 받습니다. DB 이름만 바꾸거나 TLS를 강하게 바꾸면 자동으로 다시 암호화합니다. TLS를 끄면 네트워크 중간자가 서버인 척 평문 비밀번호를 요청할 수 있어서 계획안에 이 한 가지를 더했습니다. 「약함」의 순서(PostgreSQL disable < allow < prefer < require < verify-ca < verify-full, MariaDB disable < trust < verify-ca < verify-full, 옵션을 지우면 드라이버 기본값 pgjdbc prefer, Connector/J disable)는 Queen 의 제안이고 P1-08b 계획에서 확인했다.
   - Q2(키 교체 도구, P104-4): 「나중에 (권장)」. P1-08b 는 다른 kid 의 행을 보고만 하고(행 하나마다 오류, 기동 때 개수), 이전 키 입력과 일괄 재암호화는 Phase 1 을 닫기 전의 나중 태스크(P1-12 또는 작은 P1-08c)에서 한다. P1-12 의 사람의 결정 Q5 「별도 태스크 P1-08c (권장)」(2026-12-08)로 P1-08c 가 한다.
 - 사람의 결정 (2026-12-13, P1-08c Planner 질문, T-20261212-171619-e389, [REQUIREMENTS.md](../REQUIREMENTS.md) AR-12): K1 「기동 때 자동 (권장)」(이전 키가 있으면 기동 때 포트를 열기 전에 다시 암호화, 관리 엔드포인트 없음), K4 「기동은 막지 않음 (권장)」(남은 행은 WARN 의 수, 이전 키와 맞는 행이 없으면 INFO). 행마다의 비교 후 바꾸기, 버전 올리기, `updated_at` 을 두는 것, 줄의 글은 P1-08c 의 계획과 개발이 정했다(사람의 결정이 아니다).
-- AAD 의 인코딩, 스키마의 더한 검사, STORE_FAILED, 도메인의 서로게이트 규칙, BEGIN 을 지키는 트랜잭션 관리자와 자동 구성 배선, 키 보고의 줄은 P1-08b(T-20261128-080107-692d)의 계획·개발 중에 Planner, 개발자, Queen 이 정했다. 사용자의 명시적 결정이 아니므로 상태는 제안이다.
+- AAD 의 인코딩, 스키마의 더한 검사, STORE_FAILED, 도메인의 서로게이트 규칙, BEGIN 을 지키는 트랜잭션 관리자와 자동 구성 배선, 키 보고의 줄은 P1-08b(T-20261128-080107-692d)의 계획·개발 중에 Planner, 개발자, Queen 이 정했다. 사용자의 명시적 결정이 아니어서 상태는 제안이었고, 2026-12-19 에 사람이 승인했다(위 「사람의 승인」).
 - P1-09(T-20261206-190802-7617, 2026-12-06): 결정 8 의 최종 매핑은 Planner 가 제안하고 Queen 이 받아들였다. Q4(인증 제한)와 Q5(MariaDB `allow` 를 계속 뺀다)는 사람의 결정이고 원문은 [ADR-029](ADR-029-connection-admin-api.md) 「근거」에 있다. RA1 과 RA2 는 P1-08b 리뷰의 후속이고 문서로 처리했다.

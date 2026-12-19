@@ -1,6 +1,6 @@
 # ADR-030 Oracle Provider: 서비스 이름 URL, 해석하는 TLS 옵션 sslMode, 드라이버 파일을 막는 고정 속성, 따옴표 없는 사용자 이름, 읽기 전용은 P1-12 의 트랜잭션
 
-- 상태: 제안 (Q1–Q4 는 사람의 결정, 2026-12-07)
+- 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-12-07
 - 구현: 구현됨 (P1-10 (a2b6c39 (2026-12-07))). 드라이버는 Oracle JDBC thin `ojdbc17` 23.26.3.0.0 이다. 실행해 본 곳은 macOS arm64 로컬뿐이다: 단위 시험(닫힌 루프백 포트에 실제 드라이버)과 로컬 이미지 `gvenzl/oracle-free:23-slim`(서버 Oracle AI Database 26ai Free Release 23.26.4.0.0)의 통합 시험. 실제 TCPS 서버, 19c·21c 서버는 미검증이다(아래 「미검증」). P1-10 코드의 CI 실행 47789847400 에서 Oracle 통합 시험은 CI 러너에 이미지가 없어 돌지 않았다(`initializationError`, `No such image`). P1-10a (1b30d29 (2026-12-07))부터 Oracle 이미지는 CI 에서만 받고(결정 10), 그 코드의 CI 실행 47817723214 에서 통합 시험 86 건이 모두 통과했다(클래스별 목록은 요약에 없다). P1-11 (720bb64 (2026-12-08))부터는 `CI` 와 `GITHUB_ACTIONS` 가 둘 다 `true` 일 때만 받는다([ADR-031](ADR-031-mssql-provider.md) 결정 10). 결정 6 의 쓰기 거부는 P1-12b (48fd558 (2026-12-09))의 조회 경로가 구현했다([ADR-032](ADR-032-read-only-query-path.md), BACKLOG P110-1 완료)
 
@@ -96,12 +96,13 @@
 
 ## 근거
 
+- 사람의 승인 (2026-12-19, P2-02 에서 적음): Queen 이 「ADR 15건과 다섯 가지를 권장안대로 정하고, P2-02 후속 태스크를 시작해도 될까요?」라고 물었고 사람이 「네. 시작해주세요」라고 답했다([REQUIREMENTS.md](../REQUIREMENTS.md) AR-15). 이 ADR 은 A-1 「함께 승인해도 되는 10건」에 들어 있었고 권장안은 「한꺼번에 승인」이었다. 승인 전 상태 줄의 괄호는 「Q1–Q4 는 사람의 결정, 2026-12-07」였다.
 - 사람의 결정 (2026-12-07, P1-10 Planner 질문, T-20261207-090631-62a8). 네 가지 모두 권장 선택지다. 선택지의 글을 그대로 옮긴다.
   - Q1 dependency download: 「ojdbc17 + Testcontainers 모듈 (권장)」. Option text: 두 개를 받습니다. MariaDB·PostgreSQL과 같은 방식으로 통합 시험을 만들 수 있고, 받은 파일의 크기·SHA-256·라이선스를 문서에 남깁니다. The question named the artifacts: com.oracle.database.jdbc:ojdbc17:23.26.3.0.0 (Spring Boot BOM 버전, 약 7MB 추정, Oracle Free Use Terms) and org.testcontainers:testcontainers-oracle-free:2.0.5 (약 15-20KB, MIT); the Oracle image gvenzl/oracle-free:23-slim is already local and is not pulled; CI runners pull it themselves (약 715MB). Approval covers exactly these two artifacts (and their POM dependencies only if they are already in the local cache or are part of these artifacts; anything else must be reported to the Queen first).
   - Q2 Oracle TLS: 「disable < verify-ca < verify-full (권장)」. Option text: 기본값 disable(일반 TCP; 서버가 요구하면 Oracle 자체 암호화는 됨, 단 서버 인증 없음). verify-ca는 TCPS + 인증서 체인 확인, verify-full은 거기에 호스트 확인까지. 자체 서명 인증서는 JDK 신뢰 저장소에 넣어야 합니다(다른 DB와 같음).
   - Q3 Oracle read-only: 「P1-12의 조회에서 트랜잭션으로 (권장)」. Option text: P1-10에서는 드라이버 동작을 확인·기록하고, SET TRANSACTION READ ONLY가 INSERT를 거부하는 것을 통합 시험으로 증명합니다. 실제 조회를 만드는 P1-12에서 모든 Oracle 조회를 이 트랜잭션 안에서 돌립니다(19c 이상에서 동작). 읽기 전용 계정 사용 권장은 유지.
   - Q4 Oracle username: 「따옴표 없는 식별자만 허용 (권장)」. Option text: 영문자로 시작하고 영문·숫자·_$#만(C## 공통 사용자 포함). 'sys as sysdba', 프록시, 띄어쓰기, 큰따옴표 이름은 400으로 거부. 큰따옴표 대소문자 이름은 BACKLOG로.
-- Planner 가 제안하고 Queen 이 받아들인 것: 서비스 이름만(SID 없음), 해석하는 옵션의 SPI 훅, Provider 필드 검사 훅과 공개 도메인 팩토리, ORA-28000·28001·1045 → `CONNECTION_FAILED`, 새 ADR-030. 개발 중에 Queen 이 정한 것: `oracle.net.tns_admin` 과 `oracle.jdbc.config.file` 의 고정(run A 의 발견. run B 가 `tns_admin` 은 17869 로 불가능함을 보였고 Queen 이 `config.file` 만 고정하는 것을 받아들였다), `allowedLogonVersion=12`, TLS 오류 번호를 표에 넣지 않는 것, 통합 시험의 함정 디렉터리. 사용자의 명시적 결정이 아니므로 상태는 제안이다. Q1–Q4 의 부분은 사람의 결정이다.
+- Planner 가 제안하고 Queen 이 받아들인 것: 서비스 이름만(SID 없음), 해석하는 옵션의 SPI 훅, Provider 필드 검사 훅과 공개 도메인 팩토리, ORA-28000·28001·1045 → `CONNECTION_FAILED`, 새 ADR-030. 개발 중에 Queen 이 정한 것: `oracle.net.tns_admin` 과 `oracle.jdbc.config.file` 의 고정(run A 의 발견. run B 가 `tns_admin` 은 17869 로 불가능함을 보였고 Queen 이 `config.file` 만 고정하는 것을 받아들였다), `allowedLogonVersion=12`, TLS 오류 번호를 표에 넣지 않는 것, 통합 시험의 함정 디렉터리. 사용자의 명시적 결정이 아니어서 상태는 제안이었고, 2026-12-19 에 사람이 승인했다(위 「사람의 승인」). Q1–Q4 의 부분은 사람의 결정이다.
 - 증거 (팩토리 보고서 `runtime/reports/T-20261207-090631-62a8/ojdbc-findings.md`, 저장소 밖):
   - run A(바이트코드): 「Changes to the design」 1–6, 「F3 answers」 (a)–(f), 「TLS error numbers」, 「Property names」, 「Jar facts」.
   - run B(닫힌 포트의 실제 드라이버): B1 allowedLogonVersion, B2 빈 tns_admin 의 17869, B3 `config.file=""` 의 함정, B4 TLS 오류 코드, B5 닫힌 포트.

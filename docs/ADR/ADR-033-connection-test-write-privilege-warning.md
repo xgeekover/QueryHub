@@ -1,6 +1,6 @@
 # ADR-033 연결 시험의 쓰기 권한 경고: 경고만, 데이터·스키마를 바꾸는 권한, Provider 의 고정 쿼리
 
-- 상태: 제안 (AR-8 Q6 은 사람의 결정 2026-12-08, C1 은 P1-12c 의 사람의 결정 2026-12-09. 서버 프로그램·서버 파일까지 넓힌 C1 의 범위는 리뷰 1회차 뒤 Queen 의 정함 2026-12-09)
+- 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-12-09
 - 구현: 구현됨 (P1-12c (78eb16b (2026-12-11))) — 네 Provider 모두. 실행해 본 곳은 macOS arm64 로컬의 단위 시험과 로컬 이미지 `mariadb:12.3`(MariaDB 12.3), `postgres:16-alpine`(PostgreSQL 16.15), `gvenzl/oracle-free:23-slim`(Oracle 23 Free)의 통합 시험이다(개발 2회차 run 1 의 전체 통합 실행 155 건). SQL Server 는 쿼리의 글과 Provider 연결만 단위 시험이 고정하고 실제 서버로는 미검증이다(사람의 결정 AR-3 「Oracle만, MSSQL은 테스트 생략」, BACKLOG P112C-10). P1-12c 코드의 CI 실행 48742701194(공개 저장소의 2f5c0c9 = 78eb16b, 2026-12-11 UTC)는 1회차에 모두 성공했다: `gates (ubuntu-24.04)` 의 runtime 단위 2567(JUnit 파일 111 개), vitest 44, cargo test 79, 통합 155(파일 12 개, 213 초), `desktop` windows-2025·macos-15 성공([TEST_PLAN.md](../TEST_PLAN.md) 「CI」)
 
@@ -74,6 +74,7 @@
 
 ## 근거
 
+- 사람의 승인 (2026-12-19, P2-02 에서 적음): Queen 이 「ADR 15건과 다섯 가지를 권장안대로 정하고, P2-02 후속 태스크를 시작해도 될까요?」라고 물었고 사람이 「네. 시작해주세요」라고 답했다([REQUIREMENTS.md](../REQUIREMENTS.md) AR-15). 이 ADR 은 A-2 에서 따로 봤고 권장안은 「승인 (확장도 함께 받아들임)」이었다. Queen 이 넓힌 C1 의 범위(PostgreSQL 의 서버 프로그램 실행·서버 파일 쓰기 역할, MariaDB 의 FILE 권한)도 함께 승인했다. 승인 전 상태 줄의 괄호는 「AR-8 Q6 은 사람의 결정 2026-12-08, C1 은 P1-12c 의 사람의 결정 2026-12-09. 서버 프로그램·서버 파일까지 넓힌 C1 의 범위는 리뷰 1회차 뒤 Queen 의 정함 2026-12-09」였다.
 - 앞선 사람의 결정: AR-8 Q6 「경고만 (권장)」(2026-12-08, [REQUIREMENTS.md](../REQUIREMENTS.md) AR-8).
 - P1-12c 의 사람의 결정 (2026-12-09, T-20261209-130945-1253 의 Planner 질문, Queen 이 물었고 권장 선택지, [REQUIREMENTS.md](../REQUIREMENTS.md) AR-10): C1 쓰기 경고의 기준 「데이터·스키마 변경 (권장)」(결정 2).
 - Planner 가 제안하고 Queen 이 받아들인 것: 경고는 코드의 목록과 고정 메시지, 새 ADR-033.

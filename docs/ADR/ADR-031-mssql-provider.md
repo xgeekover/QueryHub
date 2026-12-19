@@ -1,6 +1,6 @@
 # ADR-031 SQL Server Provider: 상수 URL 과 고정 속성, 해석하는 TLS 옵션 sslMode(기본 verify-full), SqlPassword 고정, 역슬래시 사용자 이름 거부, 통합 시험 없음
 
-- 상태: 제안 ((a)–(e) 는 사람의 결정 2026-12-07, Q-A1·Q-A2 는 사람의 결정 2026-12-08, 결정 2 의 순서 변경은 P1-12 의 사람의 결정 Q3 2026-12-08)
+- 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-12-08
 - 구현: 구현됨 (P1-11 (720bb64 (2026-12-08))). 드라이버는 Microsoft JDBC Driver for SQL Server `mssql-jdbc` 13.4.0.jre11 이다. 실행해 본 곳은 단위 시험뿐이다: macOS arm64 로컬과 CI(Linux, P1-11 코드의 실행 47959311733)에서 닫힌 루프백 포트의 실제 드라이버와 127.0.0.1 의 가짜 TDS 서버(`SqlServerWireTest`). 통합 시험은 없다(사람의 결정 2026-11-23 「Oracle만, MSSQL은 테스트 생략」). 실제 SQL Server, 실제 TLS 핸드셰이크는 미검증이다(아래 「미검증」). P1-12a (c1d7884 (2026-12-08))이 TLS 순서를 trust < disable < verify-full < strict 로 바꿨고(결정 2, Q3), 풀 연결은 로그인 뒤 읽기 제한을 330 초로 올린다(결정 3, [ADR-027](ADR-027-database-provider.md) 결정 5). P1-12c (78eb16b (2026-12-11))이 늘 롤백하는 조회 경로(결정 6)와 연결 시험의 쓰기 권한 경고([ADR-033](ADR-033-connection-test-write-privilege-warning.md))를 더했다. 둘 다 단위 시험과 javap 만이고 실제 서버로는 미검증이다
 
@@ -105,6 +105,7 @@
 
 ## 근거
 
+- 사람의 승인 (2026-12-19, P2-02 에서 적음): Queen 이 「ADR 15건과 다섯 가지를 권장안대로 정하고, P2-02 후속 태스크를 시작해도 될까요?」라고 물었고 사람이 「네. 시작해주세요」라고 답했다([REQUIREMENTS.md](../REQUIREMENTS.md) AR-15). 이 ADR 은 A-1 「함께 승인해도 되는 10건」에 들어 있었고 권장안은 「한꺼번에 승인」이었다. 승인 전 상태 줄의 괄호는 「(a)–(e) 는 사람의 결정 2026-12-07, Q-A1·Q-A2 는 사람의 결정 2026-12-08, 결정 2 의 순서 변경은 P1-12 의 사람의 결정 Q3 2026-12-08」였다.
 - 사람의 결정 (2026-12-07, P1-11 Planner 질문, T-20261207-212402-bede). 다섯 가지 모두 권장 선택지다. 답은 사람이 고른 글자 그대로이고, 뜻은 Queen 의 기록 그대로다.
   - (a) 내려받을 파일: 「JAR+POM 두 개만 (권장)」. `com.microsoft.sqlserver:mssql-jdbc:13.4.0.jre11` 의 JAR 과 POM 만 Maven Central 에서 Gradle 로 받는다. 다른 파일(부모 POM, .module, 다른 의존성)을 요구하면 멈추고 다시 묻는다.
   - (b) TLS sslMode: 「기본 verify-full (권장)」. 순서 disable < trust < verify-full < strict, 기본(옵션 없음) verify-full = 드라이버 기본값.
@@ -117,7 +118,7 @@
   - 질문의 선택지 글로 사람에게 알린 결과: 실제 보호 수준은 trust 가 disable 보다 약할 수 있는데 선언한 순서는 (b) 그대로라, disable → trust 는 비밀번호 재입력을 요구하지 않는다(남는 위험, P111-1). 순서를 바꾸는 것은 사람의 결정이다.
 - 사람의 결정 (2026-12-08, P1-12 Planner 질문, T-20261208-162612-c633): Q3 「trust < disable로 변경 (권장)」. SQL Server TLS 순서를 trust < disable < verify-full < strict 로 바꾼다. disable → trust 는 비밀번호를 다시 받는다. 저장된 연결은 그대로. P1-11 결정 (b) 의 순서를 바꾸는 것이다(결정 2, [REQUIREMENTS.md](../REQUIREMENTS.md) AR-8).
 - 기존 결정: 「Oracle만, MSSQL은 테스트 생략」(2026-11-23, [REQUIREMENTS.md](../REQUIREMENTS.md) AR-3). 통합 시험 없음.
-- Planner 가 제안하고 Queen 이 받아들인 것: 상수 URL 과 속성의 연결 대상, 고정 속성 목록(`connectRetryCount=0`, `multiSubnetFailover=false`, `columnEncryptionSetting=Disabled`, `applicationIntent=ReadWrite`, `applicationName`), 오류 코드 표, 가짜 TDS 서버 시험, 새 ADR-031. 사용자의 명시적 결정이 아니므로 상태는 제안이다. (a)–(e), Q-A1, Q-A2 의 부분은 사람의 결정이다.
+- Planner 가 제안하고 Queen 이 받아들인 것: 상수 URL 과 속성의 연결 대상, 고정 속성 목록(`connectRetryCount=0`, `multiSubnetFailover=false`, `columnEncryptionSetting=Disabled`, `applicationIntent=ReadWrite`, `applicationName`), 오류 코드 표, 가짜 TDS 서버 시험, 새 ADR-031. 사용자의 명시적 결정이 아니어서 상태는 제안이었고, 2026-12-19 에 사람이 승인했다(위 「사람의 승인」). (a)–(e), Q-A1, Q-A2 의 부분은 사람의 결정이다.
 - 증거 (팩토리 보고서 `runtime/reports/T-20261207-212402-bede/`, 저장소 밖):
   - `download-record.md`: 정확히 두 파일(JAR, POM), 크기, SHA-256, 라이선스, POM 의 의존성 범위.
   - `mssql-jdbc-findings.md`(run A): 속성 이름과 기본값, URL 과 우선순위, TLS(`TDSChannel.enableSSL`), 비밀번호와 로그, 사용자 이름, `setReadOnly`, 경로 바꾸기와 장애 조치, 실행 중에 읽는 파일, 오류와 예외 사슬, 선택 의존성, JAR.

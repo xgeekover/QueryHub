@@ -1,6 +1,6 @@
 # ADR-034 기동 설정 검사: spring.factories 의 EnvironmentPostProcessor, 운영 소스의 자동 구성 제외 거부, 쓰지 않는 접속 설정 거부, Hikari 허용 목록, desktop 의 바인딩 가드
 
-- 상태: 제안 (E1–E4 는 사람의 결정 2026-12-11. 등록 방법과 메시지, 개발 중의 정함은 Planner 의 제안과 Queen 의 정함이다, 아래 「근거」)
+- 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-12-11
 - 구현: 구현됨 (P1-12e (4904c35 (2026-12-11))) — 실행해 본 곳은 macOS arm64 로컬의 단위 시험(개발 2회차 run 1 의 전체 단위 2718 건)과 통합 시험(전체 159 건, 이 검사의 실행 JAR 시험 네 건 포함, Spring Boot 4.1.2, HikariCP 7.0.2, sqlite-jdbc 3.53.4.0, Java 17)이다. 리뷰 1회차의 REQUEST_CHANGES(A-R1, 서블릿 컨텍스트 매개변수로 들어오는 Hikari 키) 뒤 2회차에 결정 5 를 고치고 결정 11–14 를 더했다. P1-12e 코드의 CI 실행 48787264910(공개 저장소의 cd39286 = 4904c35, 2026-12-11 UTC)은 1회차에 실패했다: `gates (ubuntu-24.04)` 는 성공했고(runtime 단위 2718(JUnit 파일 114 개), vitest 44, cargo test 79, 통합 159(파일 12 개, 218 초)) `desktop` macos-15 도 성공했으며, windows-2025 는 selftest d11 에서 실패했다(원인은 확인하지 않은 추론, 고침은 P1-12e1 (7ba3e45 (2026-12-12)), [TEST_PLAN.md](../TEST_PLAN.md) 「CI」). Windows 는 미검증이다(PLAT-1)
 
@@ -112,6 +112,7 @@
 
 ## 근거
 
+- 사람의 승인 (2026-12-19, P2-02 에서 적음): Queen 이 「ADR 15건과 다섯 가지를 권장안대로 정하고, P2-02 후속 태스크를 시작해도 될까요?」라고 물었고 사람이 「네. 시작해주세요」라고 답했다([REQUIREMENTS.md](../REQUIREMENTS.md) AR-15). 이 ADR 은 A-1 「함께 승인해도 되는 10건」에 들어 있었고 권장안은 「한꺼번에 승인」이었다. 승인 전 상태 줄의 괄호는 「E1–E4 는 사람의 결정 2026-12-11. 등록 방법과 메시지, 개발 중의 정함은 Planner 의 제안과 Queen 의 정함이다, 아래 「근거」」였다.
 - 사람의 결정 (2026-12-11, P1-12e Planner 질문, T-20261211-171232-8d06. Queen 이 AskUserQuestion 으로 물었고 네 가지 모두 권장 선택지다. 답은 사람이 고른 글자 그대로이고 질문은 Queen 의 요약이다, [REQUIREMENTS.md](../REQUIREMENTS.md) AR-11):
   - E1 (P0B-R14, `spring.autoconfigure.exclude`): 「운영 설정에서 오면 거부 (권장)」(결정 3). 보인 질문: 운영자가 정할 수 있는 출처(명령행, `-D`, 환경변수, `SPRING_APPLICATION_JSON`, 설정 파일)에서 비어 있지 않은 값이 오면 어느 자동 구성을 말하든 기동을 거부한다. 코드만 만들 수 있는 출처(기본 속성, 테스트 속성)는 받는다. 기존 테스트 도우미는 그대로 동작한다.
   - E2 (P0B-R15, 무시되는 접속 설정): 「출처와 상관없이 기동 거부 (권장)」(결정 4). 보인 질문: `spring.datasource.url`·`username`·`password` 나 `spring.flyway.url`·`user`·`password` 가 어느 출처에든 있으면 기동을 거부한다. 메시지는 설정과 출처를 말하고 값은 말하지 않는다.

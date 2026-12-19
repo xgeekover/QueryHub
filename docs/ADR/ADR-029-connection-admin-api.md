@@ -1,6 +1,6 @@
 # ADR-029 관리 API 의 연결 리소스: 계약, 오류 코드 22개, PUT 본문의 version, char[] 비밀번호 입력, CORS 쓰기 메서드, Provider 인증 제한
 
-- 상태: 제안 (Q1–Q5 는 사람의 결정, 2026-12-06)
+- 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-12-06
 - 구현: 구현됨 (P1-09, caf7a72 (2026-12-07)). 실행해 본 곳은 macOS arm64 로컬(실제 Tomcat 위의 단위·웹 시험, 로컬 컨테이너 mariadb:12.3·postgres:16-alpine 의 HTTP 끝-끝 시험)과 P1-09 코드(공개 저장소의 fdffdaa)의 CI 실행 47720014539 다: `gates (ubuntu-24.04)` 의 build, test(runtime 단위 1913), lint, integration 60 이 모두 통과했다. Windows 작업은 desktop 만 돌므로 Windows 의 런타임, Linux·Windows 의 실제 앱 실행, Windows 출처 `http://tauri.localhost`, 실제 TLS 서버는 미검증이다(PLAT-1, P107-6)
 
@@ -112,10 +112,11 @@
 
 ## 근거
 
+- 사람의 승인 (2026-12-19, P2-02 에서 적음): Queen 이 「ADR 15건과 다섯 가지를 권장안대로 정하고, P2-02 후속 태스크를 시작해도 될까요?」라고 물었고 사람이 「네. 시작해주세요」라고 답했다([REQUIREMENTS.md](../REQUIREMENTS.md) AR-15). 이 ADR 은 A-2 에서 따로 봤고(Q4 선택지의 글보다 더 막는다) 권장안은 「승인」이었다. 승인 전 상태 줄의 괄호는 「Q1–Q5 는 사람의 결정, 2026-12-06」였다.
 - 사람의 결정 (2026-12-06, P1-09 Planner 질문, T-20261206-190802-7617). 다섯 가지 모두 권장 선택지다. 선택지의 글을 그대로 옮긴다.
   - Q1 CORS for write methods: 「Tauri 출처에만 쓰기 허용 (권장)」. Option text: desktop 프로파일에서 Tauri 출처 두 개에만 GET·POST·PUT·DELETE와 Authorization·Content-Type 헤더를 허용합니다. 쓰기에도 관리자 토큰이 필요하고, 다른 출처는 막히며, 토큰 없는 요청은 401입니다. server 프로파일은 지금처럼 CORS가 없습니다.
   - Q2 rejected-CORS body: 「지금 본문 유지, '정함'으로 기록 (권장)」. Option text: Spring의 403 'Invalid CORS request'를 그대로 두고 시험으로 고정합니다. 브라우저는 CORS로 거부된 응답 본문을 화면 코드에 보여 주지 않고, 요청 ID 헤더는 이미 붙습니다. 보안 체인 코드를 바꾸지 않습니다.
   - Q3 raw JDBC URL (P107-1): 「받지 않음 (권장)」. Option text: Phase 1에서는 받지 않습니다. jdbcUrl이 든 요청은 400입니다. 드라이버 옵션이 더 필요하면 옵션을 하나씩 허용 목록에 더하고 보안 분류를 합니다.
   - Q4 authentication restriction (P108-5, P108A-R3): 「검증 없는 TLS에서만 평문 차단 (권장)」. Option text: 서버를 검증하지 않는 모드(verify-ca 미만)에서만 평문 계열(PG password, MariaDB clear_password·PAM dialog)을 막고, GSS/Kerberos는 늘 막습니다. verify-ca/verify-full에서는 평문·PAM 인증이 계속 됩니다. scram-sha-256, md5, mysql_native_password 같은 일반 방식은 영향이 없습니다.
   - Q5 MariaDB allow (P108A-R5): 「계속 받지 않음 (권장)」. Option text: 지금처럼 받지 않고 까닭을 문서에 적습니다. 기회적 TLS는 중간자를 막지 못하고, 암호화만 원하면 trust, 보호가 필요하면 verify-ca/verify-full을 쓰면 됩니다. PostgreSQL의 allow·prefer는 드라이버 기본값과 맞추기 위해 둡니다.
-- 오류 코드의 이름과 HTTP 상태, PUT 본문의 `version` 과 409 `VERSION_CONFLICT`, 버전 없는 DELETE, 요청 DTO 의 `char[]` 비밀번호, `ObjectProvider<ConnectionCatalog>` 는 P1-09 Planner 가 제안하고 Queen 이 받아들였다. `InputStream` 과 전용 매퍼(결정 6, 7), `field` 의 형식, 503 의 WARN 규칙, `parsec` 의 허용은 P1-09 개발 중에 개발자와 Queen 이 정했다. 사용자의 명시적 결정이 아니므로 상태는 제안이다. Q1–Q5 의 부분은 사람의 결정이다.
+- 오류 코드의 이름과 HTTP 상태, PUT 본문의 `version` 과 409 `VERSION_CONFLICT`, 버전 없는 DELETE, 요청 DTO 의 `char[]` 비밀번호, `ObjectProvider<ConnectionCatalog>` 는 P1-09 Planner 가 제안하고 Queen 이 받아들였다. `InputStream` 과 전용 매퍼(결정 6, 7), `field` 의 형식, 503 의 WARN 규칙, `parsec` 의 허용은 P1-09 개발 중에 개발자와 Queen 이 정했다. 사용자의 명시적 결정이 아니어서 상태는 제안이었고, 2026-12-19 에 사람이 승인했다(위 「사람의 승인」). Q1–Q5 의 부분은 사람의 결정이다.

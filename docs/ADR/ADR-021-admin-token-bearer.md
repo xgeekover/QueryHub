@@ -18,7 +18,7 @@ P0-A 부터 관리 API(`GET /admin/api/v1/runtime`)에는 인증이 없었다([B
 - **Desktop 의 루프백 전용:** desktop 프로파일의 관리 요청은 소켓의 원격 주소가 루프백일 때만 받는다(`queryhub.admin.allow-remote=false`, server 프로파일은 true). `X-Forwarded-For`, `Forwarded` 는 읽지 않는다(이를 켜는 설정이면 기동을 거부한다, ADR-022 §6).
 - **Host 허용 목록:** desktop 은 늘 `localhost`, `127.0.0.1`, `[::1]` 과 `queryhub.admin.allowed-hosts` 의 이름만 받는다(DNS 리바인딩 방어). server 는 `queryhub.admin.allowed-hosts` 를 설정할 때만 검사한다.
 
-세부 규칙(토큰 형식, 필터 순서, Host 문법, CORS, 경로 방화벽)은 [ADR-022](ADR-022-admin-token-implementation.md)(제안)에 있다.
+세부 규칙(토큰 형식, 필터 순서, Host 문법, CORS, 경로 방화벽)은 [ADR-022](ADR-022-admin-token-implementation.md)(승인됨)에 있다.
 
 ## 결과
 

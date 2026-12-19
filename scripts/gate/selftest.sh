@@ -8,7 +8,8 @@
 # 같은 방식으로 검증한다.
 #
 # 사용법: bash scripts/gate/selftest.sh [--no-skip]
-#   인자 없음: 이 환경에서 만들 수 없는 시나리오(root 의 읽기 권한 시나리오)는 SKIP 으로 세고 나머지로 판정한다(P0-D 전과 같다).
+#   인자 없음: 이 환경에서 만들 수 없는 시나리오는 SKIP 으로 세고 나머지로 판정한다(P0-D 전과 같다). 예: root 로 실행하면 읽기
+#     권한 시나리오(i1, c-i4), ln -s 가 대상이 없는 링크를 만들지 못하면 깨진 심볼릭 링크 시나리오(i6). 까닭은 SKIP 줄이 말한다.
 #   --no-skip: SKIP 이 하나라도 있으면 실패한다(P0A-N1). CI 의 gates 작업이 쓴다. test.sh 와 integration.sh 는 인자 없이 부른다.
 
 set -euo pipefail
@@ -94,7 +95,7 @@ mkdir -p "$WORK/i5-not-regular/TEST-dir.xml"
 write_xml "$WORK/i6-dangling-link" com.example.GoodTest 2 0 0 0
 # (i6) Git Bash(MSYS2) 의 ln -s 는 기본으로 대상을 복사하므로 대상이 없는 링크를 만들지 못한다. MSYS=winsymlinks:native 는
 #   대상이 없어도 Windows 네이티브 심볼릭 링크를 만든다. 이 명령에만 준다(macOS·Linux 의 ln 은 MSYS 를 읽지 않는다).
-#   그래도 만들지 못하면 여기서 멈추지 않고 아래 (i6) 기대에서 SKIP 으로 센다(P1-07a). Windows 동작은 push 뒤 CI 실행 전까지 미검증이다.
+#   그래도 만들지 못하면 여기서 멈추지 않고 아래 (i6) 기대에서 SKIP 으로 센다(P1-07a).
 MSYS=winsymlinks:native ln -s "$WORK/no-such-file.xml" "$WORK/i6-dangling-link/TEST-link.xml" || true
 
 # 속성이 여러 줄에 걸친 <testsuite 시작 태그. (ml) 는 통과해야 하고, (ml-s) 는 뒤쪽 줄의 skipped 를 읽어 거부해야 한다.
@@ -173,7 +174,7 @@ if [ -L "$WORK/i6-dangling-link/TEST-link.xml" ]; then
   expect reject INVALID '(i6) 깨진 심볼릭 링크인 TEST-link.xml' --require-each "$WORK/i6-dangling-link"
 else
   # 위 ln -s 가 깨진 링크를 만들지 못했다(그 오류는 위에 출력된다). --no-skip(CI 의 Linux gates 작업)에서는 실패한다.
-  echo "SKIP (i6) 깨진 심볼릭 링크를 만들 수 없다: 이 환경의 ln -s 는 대상이 없는 링크를 만들지 못한다 (Git Bash 에서 네이티브 심볼릭 링크 권한이 없음)"
+  echo "SKIP (i6) 깨진 심볼릭 링크를 만들 수 없다: 이 환경의 ln -s 가 대상이 없는 링크를 남기지 않았다 (예: Git Bash 에서 네이티브 심볼릭 링크 권한이 없음. 실제 까닭은 위에 출력된 ln 의 오류이거나, 오류 없이 ln 이 남긴 일반 파일이다)"
   skipped_scenarios=$((skipped_scenarios + 1))
 fi
 expect pass - '(ml) 속성이 여러 줄에 걸친 <testsuite' --require-each --newer "$MARKER" "$WORK/ml-clean"
@@ -344,6 +345,10 @@ write_cargo_win win-lib-empty 'unittests src\lib.rs' 0 0 0 0
 write_cargo_win win-lookalike 'unittests src_lib.rs' 3 0 0 0
 # (c-w4) 역슬래시 두 개(src\\lib.rs): 구분자를 한 글자보다 많이 받는 정규식이면 통과해 버린다.
 write_cargo_win win-double-sep 'unittests src\\lib.rs' 3 0 0 0
+# (c-w5) 구분자가 없는 닮은꼴 srclib.rs, (c-w6) 구분자 자리에 '-' 가 있는 닮은꼴 src-lib.rs (CI-3 (4), P2-02):
+#   구분자를 빼도 되거나 아무 글자나 받는 정규식이면 통과해 버린다.
+write_cargo_win win-no-sep 'unittests srclib.rs' 3 0 0 0
+write_cargo_win win-dash-sep 'unittests src-lib.rs' 3 0 0 0
 
 # expect_cargo WANT REASON LABEL ARGS...: expect 와 같지만 cargo-test-check.sh 를 실행한다.
 expect_cargo() {
@@ -394,6 +399,8 @@ expect_cargo pass - '(c-w1) Windows 형식 머리 줄 unittests src\lib.rs (lib 
 expect_cargo reject LIB_WITHOUT_TESTS '(c-w2) Windows 형식, --require-lib 에서 lib 블록 0 건' --require-lib "$CARGO_WORK/win-lib-empty.txt"
 expect_cargo reject LIB_WITHOUT_TESTS '(c-w3) 닮은꼴 unittests src_lib.rs 는 lib 블록이 아니다' --require-lib "$CARGO_WORK/win-lookalike.txt"
 expect_cargo reject LIB_WITHOUT_TESTS '(c-w4) 역슬래시 두 개 unittests src\\lib.rs 는 lib 블록이 아니다' --require-lib "$CARGO_WORK/win-double-sep.txt"
+expect_cargo reject LIB_WITHOUT_TESTS '(c-w5) 구분자가 없는 닮은꼴 unittests srclib.rs 는 lib 블록이 아니다' --require-lib "$CARGO_WORK/win-no-sep.txt"
+expect_cargo reject LIB_WITHOUT_TESTS '(c-w6) 닮은꼴 unittests src-lib.rs 는 lib 블록이 아니다' --require-lib "$CARGO_WORK/win-dash-sep.txt"
 
 # ---- P0-D: 게이트 범위 해석기, docker_preflight, docs-check.sh, workflow-check.sh ----
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
@@ -562,7 +569,7 @@ mkdir -p "$NO_SHA_BIN"
 #   나왔다. 그 러너는 이미지 windows-2025-vs2026 20261207.335.1 과 Git 2.56.1.windows.2 였고, 직전 녹색 실행 48742701194 는
 #   20261129.326.1 과 2.56.1.windows.1 이었다. 그 사이 scripts/, .github/, desktop/ 은 바뀌지 않았다(78eb16b..4904c35). 그래서 새
 #   Git for Windows 에서 복사한 도구가 msys-*.dll 말고 다른 파일도 필요하다고 추정한다(확인하지 않은 추정이다).
-# Git Bash(MSYS 또는 MINGW)에서만 (P1-12e1): 도구를 복사하지 않는다. d11 의 docs-check 를 하위 셸에서 실행하고, 그 하위 셸에서만
+# Git Bash 와 MSYS2 셸(d11_uses_shims: uname -s 가 MINGW*, MSYS*, UCRT64*, CLANG*)에서만 (P1-12e1): 도구를 복사하지 않는다. d11 의 docs-check 를 하위 셸에서 실행하고, 그 하위 셸에서만
 #   도구 이름의 bash 함수(심)를 정의해 export -f 로 자식 bash 에 넘긴다. 각 심은 픽스처를 만들 때 찾은 진짜 도구를 절대 경로로
 #   부르므로 도구는 자기 디렉터리에서 DLL 을 찾는다. PATH 는 빈 NO_SHA_BIN 이므로 command -v sha256sum 과 shasum 은 여전히
 #   실패한다. export 한 함수는 bash 만 보므로, docs-check.sh 와 lib.sh 가 이 도구들을 직접 부를 때만 맞는 방법이다(지금은 xargs,
@@ -571,8 +578,21 @@ mkdir -p "$NO_SHA_BIN"
 #   방식으로 복사한 dirname 은 PATH 가 그 디렉터리뿐일 때 exit 127 이고 표준 출력과 표준 오류가 비어 있었으며, ldd 와 cygcheck 는
 #   찾지 못한 DLL 을 보고하지 않았다(복사한 도구가 시작하지 못하는 까닭은 여전히 모른다). P1-12e2 에서 진단을 뺐다. 그 무렵 Windows 의
 #   selftest 가 PASS 뒤 exit 1 로 끝난 원인은 진단이 아니라 EXIT trap 의 chmod 였다(위 trap 주석). 실행 기록은 docs/TEST_PLAN.md 「CI」에 있다.
-case "$(uname -s)" in
-  MINGW* | MSYS*)
+# d11_uses_shims UNAME: UNAME(uname -s 의 출력)이 MSYS 런타임의 셸이면 0 이다(CI-3 (3), P2-02). MSYS2 는 uname -s 를 셸마다
+#   <MSYSTEM>_NT-… 로 찍는다(MINGW64, MSYS, UCRT64, CLANG64, CLANG32, CLANGARM64). 아래 (d11-os) 시나리오가 판정을 고정한다.
+d11_uses_shims() {
+  case "$1" in
+    MINGW* | MSYS* | UCRT64* | CLANG*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+if d11_uses_shims "$(uname -s)"; then
+  d11_tools=shims
+else
+  d11_tools=links
+fi
+case "$d11_tools" in
+  shims)
     # 심은 '/' 로 시작하는 경로(진짜 파일)만 받는다. 찾지 못했거나 같은 이름의 함수·내장 명령이라 이름만 나오면 심을 만들지 않고,
     #   d11 은 docs-check 를 돌리지 않고 그 까닭 한 줄을 출력한 뒤 0 으로 끝나 FAIL 로 센다(reject 를 기대하므로).
     D11_SHIMS=''
@@ -608,6 +628,26 @@ case "$(uname -s)" in
     }
     ;;
 esac
+# (d11-os1..8) d11_uses_shims 의 판정 (CI-3 (3), P2-02). 이 판정은 어느 OS 에서나 같으므로 여기서 uname 값을 바꿔 가며 본다.
+#   Cygwin 은 MSYS 런타임이 아니므로 심을 쓰지 않는다. 실제 UCRT64·CLANG 셸에서 d11 이 도는지는 이 시나리오가 보이지 않는다.
+d11_os_n=0
+for d11_case in 'shims MINGW64_NT-10.0-26100' 'shims MSYS_NT-10.0' 'shims UCRT64_NT-10.0-19045' 'shims CLANG64_NT-10.0' \
+  'shims CLANGARM64_NT-10.0' 'links Darwin' 'links Linux' 'links CYGWIN_NT-10.0'; do
+  d11_os_n=$((d11_os_n + 1))
+  d11_want="${d11_case%% *}"
+  d11_uname="${d11_case#* }"
+  if d11_uses_shims "$d11_uname"; then
+    d11_got=shims
+  else
+    d11_got=links
+  fi
+  if [ "$d11_got" = "$d11_want" ]; then
+    echo "PASS (d11-os$d11_os_n) uname -s 가 $d11_uname 이면 d11 은 $d11_want 방식이다"
+  else
+    echo "FAIL (d11-os$d11_os_n) uname -s 가 $d11_uname 이면 d11 은 $d11_want 방식이어야 하는데 $d11_got 방식이다"
+    unmet=$((unmet + 1))
+  fi
+done
 
 expect_run pass 'docs-check: OK' '(d-ok) 깨끗한 문서 픽스처' bash "$DOCS_CHECK" --root "$DOCS_WORK/ok"
 expect_run reject '[SPEC_HASH]' '(d1) REQUIREMENTS.md 의 원문 블록에서 한 바이트를 바꿈' bash "$DOCS_CHECK" --root "$DOCS_WORK/byte"
@@ -1537,7 +1577,7 @@ if [ "$unmet" -ne 0 ]; then
 fi
 if [ "$skipped_scenarios" -ne 0 ]; then
   if [ "$NO_SKIP" -eq 1 ]; then
-    echo "selftest: FAIL (--no-skip: 건너뛴 시나리오 $skipped_scenarios 개. 이 환경에서는 모든 시나리오를 실행해야 한다. root 가 아닌 사용자로 실행한다)"
+    echo "selftest: FAIL (--no-skip: 건너뛴 시나리오 $skipped_scenarios 개. 이 환경에서는 모든 시나리오를 실행해야 한다. 건너뛴 까닭은 위의 SKIP 줄에 있다)"
     exit 1
   fi
   echo "selftest: PASS (실행한 시나리오는 모두 기대대로 동작한다. 이 환경에서 만들 수 없어 건너뛴 시나리오 $skipped_scenarios 개)"
