@@ -54,7 +54,7 @@
   - desktop 셸이 강제 종료되면 남은 런타임이 부모 감시에 걸려 끝날 때까지(약 5 초) 잠금을 잡고 있어, 그 사이의 재시작은 잠금 메시지로 실패한다(P106-7).
   - Windows 에서는 데이터 디렉터리와 파일의 권한을 확인하지 않는다(PLAT-1).
 - 미검증: Mac/aarch64 와 Linux/x86_64(CI) 밖의 네이티브, Windows 실행(PLAT-1. CI 의 Windows 작업은 통과하지만 desktop 단계만 돌아 런타임과 SQLite 를 실행하지 않는다, CI-1), `noexec` 와 백신, 실제 네트워크 마운트, 닫힌 사내망에서의 실행.
-- [ADR-009](ADR-009-mariadb-metadata-db.md)(Metadata DB 는 MariaDB), [ADR-011](ADR-011-metadata-secrets-env-only.md)(Metadata DB 비밀 값 규칙), [ADR-017](ADR-017-desktop-metadata-settings-from-env.md)(desktop 이 Metadata DB 설정을 셸 환경에서 읽는다)은 이 ADR 이 대체한다. [ADR-012](ADR-012-flyway-connection-pin.md)(Flyway 고정)와 [ADR-013](ADR-013-desktop-child-env-allowlist.md)(자식 환경 허용 목록)은 그대로이고 SQLite 에 맞춘 주를 달았다. [ADR-018](ADR-018-mariadb-connector-j-override.md)은 이 ADR 이 바꾸지 않았다(2026-12-19 에 승인됨). P1-06 에서는 MariaDB 드라이버가 어떤 클래스패스에도 없었고, P1-07 에서 Connector/J 3.5.11 이 업무 DB 드라이버로 다시 들어왔다([ADR-027](ADR-027-database-provider.md)).
+- [ADR-009](ADR-009-mariadb-metadata-db.md)(Metadata DB 는 MariaDB), [ADR-011](ADR-011-metadata-secrets-env-only.md)(Metadata DB 비밀 값 규칙), [ADR-017](ADR-017-desktop-metadata-settings-from-env.md)(desktop 이 Metadata DB 설정을 셸 환경에서 읽는다)은 이 ADR 이 대체한다. [ADR-012](ADR-012-flyway-connection-pin.md)(Flyway 고정)와 [ADR-013](ADR-013-desktop-child-env-allowlist.md)(자식 환경 허용 목록)은 그대로이고 SQLite 에 맞춘 주를 달았다. [ADR-018](ADR-018-mariadb-connector-j-override.md) 의 결정은 그대로이고 P1-06 의 주를 달았다(2026-12-19 에 승인됨). P1-06 에서는 MariaDB 드라이버가 어떤 클래스패스에도 없었고, P1-07 에서 Connector/J 3.5.11 이 업무 DB 드라이버로 다시 들어왔다([ADR-027](ADR-027-database-provider.md)).
 - 남은 문제([BACKLOG](../BACKLOG.md)): P106-1–P106-7, PLAT-1, CI-1.
 
 ## 근거

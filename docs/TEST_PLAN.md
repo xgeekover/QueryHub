@@ -191,7 +191,20 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 
 ## CI (P0-D, 2026-11-23 부터 실행)
 
-`.github/workflows/ci.yml` 은 P0-D 에서 정의했고, 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. push 는 사람이 한다. 결정과 이유는 [ADR-020](ADR/ADR-020-ci-runs-gate-scripts.md)(승인됨)에 있다. P2-01 (caf7407 (2026-12-19), 공개 저장소의 04b57db) 코드를 돌린 실행 50413954535(push 2026-12-18 UTC, 워크플로 CI)의 결과는 다음과 같다(P2-02 에서 적음). 1회차에 세 작업이 모두 성공했다. Queen 이 GitHub 작업 로그에서 뽑은 요약으로 확인했다([BACKLOG.md](BACKLOG.md) CI-1).
+`.github/workflows/ci.yml` 은 P0-D 에서 정의했고, 2026-11-23 부터 공개 저장소(github.com/xgeekover/QueryHub)에서 push 로 실행된다. push 는 사람이 한다. 결정과 이유는 [ADR-020](ADR/ADR-020-ci-runs-gate-scripts.md)(승인됨)에 있다. P2-02 (1441bba (2026-12-19), 공개 저장소의 7dbc16e) 코드를 돌린 실행 50442509840(push 2026-12-19 UTC, 워크플로 CI)의 결과는 다음과 같다(P2-03 에서 적음). 1회차에 세 작업이 모두 성공했다. Queen 이 GitHub 작업 로그에서 뽑은 요약으로 확인했다([BACKLOG.md](BACKLOG.md) CI-1).
+
+| 작업 | 결과 |
+|---|---|
+| `gates (ubuntu-24.04)` | 1회차 성공(04:18:37Z–04:31:17Z): selftest `--no-skip` PASS. `build.sh` PASS. `test.sh`: runtime 단위 2790(JUnit 파일 115 개), vitest 44, cargo test 79(cargo-test-check `lib=79`). `lint.sh` PASS. `integration.sh`: 로컬 방식(`mode=local`)으로 통합 233(JUnit 파일 15 개), 265 초 |
+| `desktop (macos-15, --desktop-only)` | 1회차 성공(04:18:38Z–04:23:01Z). vitest 44, cargo test 79(cargo-test-check `lib=79`). selftest PASS |
+| `desktop (windows-2025, --desktop-only)` | 1회차 성공(04:18:37Z–04:25:26Z). vitest 44, cargo test 41(cargo-test-check `lib=41`. unix 전용 시험은 Windows 에서 컴파일되지 않는다). selftest 는 P2-02 가 바꾼 `selftest.sh` 로 PASS: d11 PASS(심의 길은 앞선 기록의 MINGW64 와 (d11-os1) 에서 한 추론이고 로그는 그 길을 찍지 않는다), (d11-os1)–(d11-os8), (c-w5), (c-w6), (i6) PASS. 건너뛴 시나리오는 (i1) 과 (c-i4) 둘(러너 사용자가 권한 000 인 파일도 읽는다) |
+
+- **P2-02 (1441bba (2026-12-19)):** runtime 단위 2790(JUnit 파일 115 개), 통합 233(파일 15 개), vitest 44, cargo test 79 는 아래 「테스트 수」의 P2-02 줄과 같다.
+- **selftest (CI-3):** P2-02 가 바꾼 보호 파일 `scripts/gate/selftest.sh` 의 첫 CI 실행이다. 실제 UCRT64·CLANG 셸은 여전히 미검증이다([BACKLOG.md](BACKLOG.md) CI-3).
+- **Gradle 의존성 검증 (P112G-2):** `gates` 의 로그에 「Dependency verification failed」 줄은 없었다. Gradle 캐시는 복원됐다. 그래서 빈 캐시에서 모두 받는 길은 CI 에서 아직 보지 못했다([BACKLOG.md](BACKLOG.md) P112G-2).
+- **`gates` 의 로그에 「Text file busy」 줄은 없었다** (P1-12a1 의 ETXTBSY 경쟁. 녹색 실행이 하나 더 늘었을 뿐 증명은 아니다).
+
+앞선 실행: P2-01 (caf7407 (2026-12-19), 공개 저장소의 04b57db) 코드를 돌린 실행 50413954535(push 2026-12-18 UTC, 워크플로 CI)의 결과는 다음과 같다(P2-02 에서 적음). 1회차에 세 작업이 모두 성공했다. Queen 이 GitHub 작업 로그에서 뽑은 요약으로 확인했다([BACKLOG.md](BACKLOG.md) CI-1).
 
 | 작업 | 결과 |
 |---|---|
@@ -467,7 +480,8 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 | P1-12g | e2a4c3f (2026-12-18) | 2790 | 233 | 44 | 79 |
 | P1-12h | c1fc824 (2026-12-19) | 2790 | 233 | 44 | 79 |
 | P2-01 | caf7407 (2026-12-19) | 2790 | 233 | 44 | 79 |
-| P2-02 | 커밋 전 | 2790 | 233 | 44 | 79 |
+| P2-02 | 1441bba (2026-12-19) | 2790 | 233 | 44 | 79 |
+| P2-03 | 커밋 전 | 3014 | 233 | 44 | 79 |
 
 - P0-D 의 수는 macOS 로컬의 게이트 실행에서 센 값이다. cargo test 의 새 테스트 2건은 모든 플랫폼에서 돈다. `#[cfg(windows)]` 테스트 1건은 macOS 에서 컴파일되지 않아 32 에 들어 있지 않고 미검증이다. `selftest.sh` 는 93 시나리오(P0-D 전 35, 새로 58)를 SKIP 0 으로 통과한다. CI 의 수는 없다(미실행).
 - P1-01 의 수도 macOS 로컬의 게이트 실행에서 센 값이다. 게이트 스크립트, 문서와 주석만 바꿨으므로 runtime·통합·vitest·cargo test 수는 P0-D 와 같다. `selftest.sh` 는 227 시나리오(P0-D 의 93, 새로 134)를 SKIP 0 으로 통과한다. CI 의 수는 없다(미실행).
@@ -571,7 +585,8 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 - P1-12g (e2a4c3f (2026-12-18)): 시험 코드를 바꾸지 않았다(바뀐 것은 `runtime/gradle/verification-metadata.xml`, 문서, `ConnectionCatalog.java` 의 Javadoc 한 줄, `ci.yml` 의 주석이다). runtime·vitest·cargo test 의 시험 코드는 P1-08c 와 같으므로 위 표의 P1-12g 줄은 P1-08c 의 수를 옮긴 것이다(이 태스크의 게이트 실행 수는 테스터와 Queen 의 게이트가 센다).
 - P1-12h (c1fc824 (2026-12-19)): 코드와 시험을 바꾸지 않았다(바뀐 것은 문서와, 사람의 결정 AR-14 Q3a 에 따른 `ci.yml`·`desktop/src-tauri/Cargo.toml` 의 주석 줄이다). 위 표의 P1-12h 줄은 이 태스크의 개발 단계에서 네 게이트(`build.sh`, `test.sh`, `lint.sh`, `integration.sh`)를 돌려(`integration.sh` 는 두 번) 센 값이다(2026-12-18, macOS arm64 로컬. `test.sh`: runtime 단위 2790(JUnit 파일 115 개), vitest 44, cargo test 79. `integration.sh`: 통합 233(JUnit 파일 15 개), 원격 Docker 데몬, 493 초. 첫 `integration.sh` 시도는 다른 작업의 샌드박스 컨테이너가 쥔 한도에 새 2 GiB 를 더하면 공유 메모리 예산(4 GiB)을 넘어 MariaDB·PostgreSQL·Oracle 컨테이너가 거부됐다(139 건 실행, 3 건 실패. 환경의 일이고 결함이 아니다, BACKLOG P112F-3). 예산이 빈 뒤 한 번 더 돌린 실행의 수다. 수는 P1-12g 와 같다). 그 수는 P1-12h 코드의 CI 실행 50378650705 의 2회차 `gates` 의 수와도 같다(위 「CI」, P2-01 에서 적음).
 - P2-01 (caf7407 (2026-12-19)): 바꾼 시험 코드는 desktop 의 `src/runtime/tests.rs` 하나다(시험 셋의 기다림이고, 시험을 더하거나 빼지 않았다. [BACKLOG.md](BACKLOG.md) P112H-T1). runtime·통합·vitest 의 코드는 P1-12h 와 같으므로 위 표의 P2-01 줄의 runtime 단위 2790, 통합 233, vitest 44 는 P1-12h 의 수를 옮긴 것이다. cargo test 79 는 개발자가 작업 트리에서 돌린 `cargo test --locked` 의 수다(2026-12-19, macOS arm64 로컬, 「79 passed」. `cargo fmt --check` 와 `cargo clippy --locked --all-targets -- -D warnings` 도 exit 0). 이 태스크의 게이트 실행 수는 Queen 의 품질 게이트가 센다. 대조 실행(임시 수정은 되돌렸다): 가짜 java(`fake_java_at`)가 `touch spawned` 전에 1 초 쉬게 하면 c1fc824 의 `java_17_passes_the_version_check_and_spawns_the_runtime` 과 `an_allow_listed_shell_env_spawns_the_runtime_and_the_missing_data_dir_is_created_0700` 은 spawned 확인에서 실패하고(cargo exit 101) 새 시험은 통과했다. `EXIT_WITH_SECRETS` 의 stderr `master key=` 줄을 뒤에서 도는 하위 셸이 1 초 늦게 찍게 하면 c1fc824 의 시험 (3) 은 키 줄 수 확인에서 실패하고(1 개, 기대 2 개) 새 시험은 통과했다. 대조 실행은 기다림이 늦은 표식과 늦은 줄을 덮는다는 것만 보인다. 부하에 달린 원래 실패는 마음대로 다시 낼 수 없으므로, 녹색 실행은 경쟁이 없어졌다는 증명이 아니다.
-- P2-02 (커밋 전): runtime·desktop 의 제품 코드와 시험 코드를 바꾸지 않았으므로 위 표의 P2-02 줄은 P2-01 의 수를 옮긴 것이다. 이 태스크의 게이트 실행 수는 Queen 의 품질 게이트가 센다. 바꾼 시험 쪽 파일은 보호 파일 `scripts/gate/selftest.sh` 하나이고(사람의 동의 B-3, [BACKLOG.md](BACKLOG.md) CI-3), 더한 것은 selftest 시나리오 (c-w5), (c-w6), (d11-os1)–(d11-os8) 이다. selftest 시나리오는 위 표의 칸에 들지 않는다.
+- P2-02 (1441bba (2026-12-19)): runtime·desktop 의 제품 코드와 시험 코드를 바꾸지 않았으므로 위 표의 P2-02 줄은 P2-01 의 수를 옮긴 것이다. 이 태스크의 게이트 실행 수는 Queen 의 품질 게이트가 센다. 바꾼 시험 쪽 파일은 보호 파일 `scripts/gate/selftest.sh` 하나이고(사람의 동의 B-3, [BACKLOG.md](BACKLOG.md) CI-3), 더한 것은 selftest 시나리오 (c-w5), (c-w6), (d11-os1)–(d11-os8) 이다. selftest 시나리오는 위 표의 칸에 들지 않는다.
+- P2-03 (커밋 전): runtime 단위 3014(JUnit 파일 127 개, 건너뜀 0) = P2-02 의 2790 + domain 의 새 패키지 `com.queryhub.domain.sql` 의 단위 시험 221(새 JUnit 파일 11 개, domain 270 → 491) + provider-postgresql 의 차분 시험 `PgJdbcParserDifferentialTest` 3(새 JUnit 파일 1 개, provider-postgresql 75 → 78. 실제 pgjdbc 42.7.14 의 `Parser.parseJdbcSql` 과 렉서를 비교한다). 코드 리뷰 1·2회차의 지적(PostgreSQL 식별자 경계, 이름 경계, 서버와 pgjdbc 가 다르게 읽는 곳)을 고친 뒤의 `test.sh`(2026-12-19, macOS arm64 로컬, ArchUnit 의 `ArchitectureTest` 포함)에서 센 값이고, 같은 실행의 vitest 는 44 였으며 cargo test 는 exit 0(lib 79)이었다. 221 은 `SqlLexerCommonTest` 39, `SqlLexerMariaDbTest` 9, `SqlLexerPostgreSqlTest` 19, `SqlLexerOracleTest` 7, `SqlLexerSqlServerTest` 5, `SqlLexerNameRulesTest` 42, `SqlLexerUnterminatedTest` 23, `SqlLexerInListTest` 12, `NamedParameterRewriteTest` 46, `NamedParameterNoSqlTextTest` 13, `SqlLexerRobustnessTest` 6 이다(대상 실행 `runtime/gradlew -p runtime :domain:test --tests 'com.queryhub.domain.sql.*'` 도 221 건, 건너뜀 0). 통합 233 과 cargo test 79 는 통합 시험과 desktop 을 바꾸지 않아 P2-02 의 수를 옮겼다. 실제 DB 시험은 없다(렉서는 DB 에 닿지 않는다). 이 태스크의 게이트 실행 수는 Queen 의 품질 게이트가 센다.
 - **병렬 실행 주의 (P1-08b 리뷰 RB4):** JVM 전체의 기본값을 바꾸는 시험(`TimeZone.setDefault`: `SqliteTransactionBoundaryTest`, `SqliteConnectionRepositoryTest`, `SqliteAppSettingRepositoryTest`. `Locale.setDefault`: `ConnectionNameTest`)은 값을 되돌리지만, JUnit 병렬 실행을 켜면 `@Isolated` 나 `@ResourceLock`(`Resources.TIME_ZONE`, `Resources.LOCALE`)이 있어야 한다. P1-09 의 로그 시험도 같다(P1-09 리뷰 RB6): `ConnectionPasswordLeakTest`, `ConnectionParseErrorLeakTest`, `DatabaseProviderContainerTest.connectionLifecycleOverRealHttpAgainstTheRealServer`(`RAW_REQUEST_LOGGERS`, `SecretCapture`)는 JVM 전체의 Logback 수준을 바꾸고(finally 에서 되돌린다) 표준 출력을 잡으므로, 병렬 실행을 켜면 `@Isolated` 나 사용자 자원 `@ResourceLock("logback-levels")` 와 `Resources.SYSTEM_OUT` 이 있어야 한다. 지금은 병렬 실행 설정이 없다.
 
 ## 명세 12절 테스트 기준과 Phase
@@ -579,7 +594,7 @@ sh runtime/gradlew -p runtime :app:test --tests 'com.queryhub.architecture.*'
 | 명세 12절 | 항목 | Phase | 상태 |
 |---|---|---|---|
 | Database Test | MSSQL, Oracle, MariaDB, PostgreSQL 연결 및 SELECT (실제 컨테이너, 쓰기 거부와 타입 변환 포함) | 1 | 일부 구현. 연결은 P1-07(MariaDB·PostgreSQL)과 P1-10(Oracle)의 컨테이너 시험. SELECT, 타입 변환, 단일 쓰기 문장의 거부는 P1-12b (48fd558 (2026-12-09))의 내부 조회 경로가 MariaDB·PostgreSQL·Oracle 컨테이너에서 확인한다(위 「테스트 수」의 P1-12b). 한 호출이 쓰기를 커밋하는 길은 통합 시험이 고정한 남는 위험이다: Oracle 의 DDL 과 PL/SQL 안의 COMMIT, PostgreSQL 의 여러 문장, MariaDB 의 겹친 `SET STATEMENT` 의 DDL([BACKLOG.md](BACKLOG.md) P112B-1, P112B-10–P112B-12). SQL Server 의 조회(늘 롤백하는 트랜잭션)는 P1-12c (78eb16b (2026-12-11))의 호출 순서 단위 시험과 javap 만이다. 연결 시험의 쓰기 권한 경고는 P1-12c 가 세 DB 컨테이너에서 확인한다(쓰기 가능한 계정은 경고, SELECT 만 있는 계정은 경고 없음). MSSQL 은 실제 컨테이너 시험이 없다(사람의 결정 「Oracle만, MSSQL은 테스트 생략」, P1-11, 가짜 TDS 서버의 단위 시험만). P0-B 부터 P1-05 까지 통합 테스트가 다룬 MariaDB 12.3 은 Metadata DB 였고 업무 DB 테스트가 아니다. P1-06 부터 Metadata 저장소는 내장 SQLite 다 |
-| Parameter Test | 정상, 필수 누락, 잘못된 타입, NULL, 기본값, SQL Injection 시도, 컬렉션 (7종, 인젝션은 4개 DB) | 2 | 계획 |
+| Parameter Test | 정상, 필수 누락, 잘못된 타입, NULL, 기본값, SQL Injection 시도, 컬렉션 (7종, 인젝션은 4개 DB) | 2 | 계획. 파서 쪽 부분은 P2-03 (커밋 전)의 이름 있는 파라미터 렉서와 JDBC `?` 변환(컬렉션 펼침과 상한, 단위 시험만. 위 「테스트 수」의 P2-03, [ADR-037](ADR/ADR-037-named-parameters-and-binding.md)). 값의 검증·변환·바인딩과 7종은 P2-07 이다 |
 | API Test | GET, POST, 잘못된 URL, 비활성 API, 인증 실패, 파라미터 검증 실패, SQL 오류, Timeout (8종) | 4 | 계획. 잘못된 URL 의 공통 404 는 P0-A 테스트가 다룬다 |
 | Export Test | JSON, XML, CSV, XLSX, HTML, 한글, NULL, 날짜 및 숫자, 대용량 (10만 행, 제한된 힙 예: 256 MB) | 5 | 계획 |
 | Performance Test | 1,000건, 10,000건, 100,000건, 동시 요청, Connection Pool 한계, 메모리 사용량, 응답 시간 | 8 | 계획. 결과는 문서로 남긴다 |

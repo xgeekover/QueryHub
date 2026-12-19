@@ -1,0 +1,695 @@
+package com.queryhub.domain.sql;
+
+import com.queryhub.domain.connection.DatabaseType;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 방언을 아는 이름 붙은 매개변수 스캐너 (P2-03 F1-F6). {@link NamedParameterSql#parse} 만 쓴다. 한 번 쓰고 버린다.
+ *
+ * <p>입력을 앞에서 뒤로 한 번만 읽는다 (O(n)). 정규식과 재귀를 쓰지 않는다: 중첩 블록 주석의 깊이는 정수 하나로 센다. 문자열, 따옴표 식별자, 주석, 달러 인용,
+ * q-quote 안의 {@code :}, {@code ?}, {@code ;} 는 보지 않는다. SQL 의 오류는 발견 사항으로 남기고 예외를 던지지 않는다.
+ *
+ * <p>방언별 규칙 (각 서버의 기본 인용 모드를 가정한다):
+ *
+ * <ul>
+ *   <li>모든 방언: {@code '...'} 문자열({@code ''} 는 따옴표 하나), {@code "..."} 따옴표 식별자({@code ""}), {@code
+ *       --} 줄 주석, {@code /* *}{@code /} 블록 주석, {@code ::} 연산자.
+ *   <li>MARIADB: {@code '...'} 와 {@code "..."} 는 백슬래시 이스케이프가 있는 문자열이다. {@code `...`} 식별자({@code
+ *       ``}), {@code #} 줄 주석. {@code --} 는 뒤에 공백, 제어 문자, 입력 끝이 올 때만 주석이다. {@code /*!} 와 {@code
+ *       /*M!} 은 실행되는 주석으로 표시한다.
+ *   <li>POSTGRESQL: {@code E'...'} 는 백슬래시 이스케이프가 있고 표준 {@code '...'} 에서 백슬래시는 그냥 글자다. 달러 인용 {@code
+ *       $$...$$}, {@code $tag$...$tag$} (식별자 글자 바로 뒤의 {@code $} 는 달러 인용을 열지 않는다). 블록 주석은 중첩된다. 식별자
+ *       글자는 서버의 렉서(scan.l 의 {@code ident_cont})와 같이 ASCII 글자·숫자, {@code _}, {@code $} 와 ASCII 밖의 모든
+ *       글자다. 그래서 ASCII 밖의 글자는 공백이 아니고, 그 바로 뒤의 {@code $tag$} 와 {@code E'} 는 달러 인용이나 {@code E} 문자열을
+ *       열지 않는다. 문장을 나누고 {@code ?} 를 자리표로 바꾸는 것은 PgJDBC 42.7.14 ({@code org.postgresql.core.Parser})
+ *       이고 그 규칙은 서버와 다르다({@code $} 앞과 태그 글자는 {@code Character.isJavaIdentifierPart/Start}, {@code
+ *       E'} 는 {@code E} 앞이 {@code "}·ASCII 공백 다섯·연산자 글자일 때만, {@code /*}{@code /} 는 바로 닫힘, {@code
+ *       {...}} 는 JDBC 이스케이프로 고쳐 씀). 렉서는 두 규칙을 모두 보고 다를 수 있는 자리에 {@code AMBIGUOUS_QUOTE} 를 남긴다:
+ *       {@code $} 앞 글자나 태그 글자를 두 쪽이 다르게 읽을 때, 숫자·{@code $n}·닫힌 달러 인용 바로 뒤의 {@code $tag$}, 두 쪽이 다르게
+ *       여는 {@code E'}, 숫자 바로 뒤의 {@code E'}, {@code ''} 뒤에 역슬래시가 있는 E 문자열, 공백·줄 주석만 지나 {@code '} 가
+ *       이어지는 E 문자열, {@code /*}{@code /}, 따옴표·주석 밖의 <code>&#123;</code>.
+ *   <li>ORACLE: {@code q'X...X'}, {@code Q'}, {@code nq'}, {@code NQ'} (짝 구분자 {@code [] {} () <>} 나
+ *       같은 글자). 블록 주석은 중첩되지 않는다. {@code q'}·{@code nq'}·{@code N'} 바로 앞이 글자·숫자가 아닌 ASCII 밖의 글자이면
+ *       {@code AMBIGUOUS_QUOTE} 를 남긴다 (렉서는 식별자 글자로 보지 않지만 Oracle 은 볼 수 있다).
+ *   <li>MSSQL: {@code [식별자]} ({@code ]]} 는 {@code ]} 하나). 블록 주석은 중첩된다.
+ * </ul>
+ *
+ * <p>매개변수 이름의 경계: {@code :} 바로 뒤나 이름 바로 뒤에 {@code $}, 그 방언의 식별자 글자({@code #}: ORACLE·MSSQL,
+ * {@code @}: MSSQL), 공백이 아닌 ASCII 밖의 글자(POSTGRESQL 은 ASCII 밖의 모든 글자)가 오면 이름을 자르지 않고 {@code
+ * INVALID_PARAMETER_NAME} 을 남긴다.
+ *
+ * <p>IN 목록 판정(R3): 주석과 공백을 빼고 본 토큰 두 개(바로 앞과 그 앞)를 기억한다. 매개변수의 바로 앞 토큰이 {@code (} 이고 그 앞이 따옴표 없는 낱말
+ * {@code IN} (대소문자 무시)이면 후보로 두고, 다음 토큰이 {@code )} 이면 목록의 유일한 항목으로 표시한다.
+ */
+final class SqlLexer {
+
+  // IN 목록 판정에 쓰는 토큰 종류.
+  private static final int NONE = 0;
+  private static final int OPEN_PAREN = 1;
+  private static final int CLOSE_PAREN = 2;
+  private static final int IN_KEYWORD = 3;
+  private static final int OTHER = 4;
+
+  /**
+   * PgJDBC 42.7.14 ({@code Parser.charTerminatesIdentifier}) 가 {@code E} 앞에서 식별자를 끝낸다고 보는 연산자 글자.
+   */
+  private static final String DRIVER_OPERATOR_CHARS = ",()[].;:+-*/%^<>=~!@#&|`?";
+
+  private final DatabaseType type;
+  private final String sql;
+  private final int length;
+
+  private final boolean mariaDb;
+  private final boolean postgreSql;
+  private final boolean oracle;
+  private final boolean sqlServer;
+  private final boolean nestedComments;
+
+  private final List<ParameterOccurrence> occurrences = new ArrayList<>();
+  private final List<SqlLexFinding> findings = new ArrayList<>();
+
+  private int pos;
+  private int separatorCount;
+  private int statementCount;
+  private boolean segmentHasContent;
+  private int previousToken = NONE;
+  private int tokenBeforePrevious = NONE;
+  private boolean lastOccurrenceIsListCandidate;
+
+  SqlLexer(DatabaseType type, String sql) {
+    this.type = type;
+    this.sql = sql;
+    this.length = sql.length();
+    this.mariaDb = type == DatabaseType.MARIADB;
+    this.postgreSql = type == DatabaseType.POSTGRESQL;
+    this.oracle = type == DatabaseType.ORACLE;
+    this.sqlServer = type == DatabaseType.MSSQL;
+    this.nestedComments = postgreSql || sqlServer;
+  }
+
+  /** 입력 끝까지 읽고 결과를 만든다. */
+  NamedParameterSql scan() {
+    while (pos < length) {
+      step();
+    }
+    shiftToken(NONE);
+    if (segmentHasContent) {
+      statementCount++;
+    }
+    return new NamedParameterSql(type, sql, occurrences, findings, separatorCount, statementCount);
+  }
+
+  /** 지금 위치에서 토큰 하나(또는 공백 한 글자, 주석 하나)를 먹는다. */
+  private void step() {
+    char c = sql.charAt(pos);
+    char next = charAt(pos + 1);
+    if (isSpace(c)) {
+      pos++;
+    } else if (c == '\'') {
+      if (postgreSql) {
+        checkPlainQuoteAfterE(pos);
+      }
+      delimited(pos, '\'', mariaDb, SqlLexFindingKind.UNTERMINATED_STRING);
+      token(OTHER);
+    } else if (c == '"') {
+      if (mariaDb) {
+        delimited(pos, '"', true, SqlLexFindingKind.UNTERMINATED_STRING);
+      } else {
+        delimited(pos, '"', false, SqlLexFindingKind.UNTERMINATED_QUOTED_IDENTIFIER);
+      }
+      token(OTHER);
+    } else if (c == '`' && mariaDb) {
+      delimited(pos, '`', false, SqlLexFindingKind.UNTERMINATED_QUOTED_IDENTIFIER);
+      token(OTHER);
+    } else if (c == '[' && sqlServer) {
+      delimited(pos, ']', false, SqlLexFindingKind.UNTERMINATED_QUOTED_IDENTIFIER);
+      token(OTHER);
+    } else if (c == '-' && next == '-' && (!mariaDb || endsMariaDbDashes(pos + 2))) {
+      lineComment();
+    } else if (c == '#' && mariaDb) {
+      lineComment();
+    } else if (c == '/' && next == '*') {
+      blockComment();
+    } else if (c == ':') {
+      colon();
+    } else if (c == '?') {
+      finding(SqlLexFindingKind.POSITIONAL_QUESTION_MARK, pos);
+      pos++;
+      token(OTHER);
+    } else if (c == ';') {
+      pos++;
+      separator();
+    } else if (c == '(') {
+      pos++;
+      token(OPEN_PAREN);
+    } else if (c == ')') {
+      pos++;
+      token(CLOSE_PAREN);
+    } else if (c == '$' && postgreSql) {
+      dollar();
+    } else if (c == '{' && postgreSql) {
+      // 서버에는 { 토큰이 없다. PgJDBC 는 실행 전에 JDBC 이스케이프({fn ...})를 고쳐 쓰며 따옴표를 지울 수 있다.
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, pos);
+      pos++;
+      token(OTHER);
+    } else if (isWordPart(c)) {
+      word();
+    } else {
+      pos++;
+      token(OTHER);
+    }
+  }
+
+  /** 공백 글자. POSTGRESQL 에서 ASCII 밖의 글자는 공백이 아니라 식별자 글자다. */
+  private boolean isSpace(char c) {
+    return Character.isWhitespace(c) && (c < 0x80 || !postgreSql);
+  }
+
+  /** 범위 밖이면 0 (어떤 규칙에도 맞지 않는 글자). */
+  private char charAt(int index) {
+    return index < length ? sql.charAt(index) : '\0';
+  }
+
+  /** MariaDB 의 {@code --} 바로 뒤가 주석을 여는 글자인지: 입력 끝, 공백, 제어 문자. */
+  private boolean endsMariaDbDashes(int index) {
+    if (index >= length) {
+      return true;
+    }
+    char c = sql.charAt(index);
+    return Character.isWhitespace(c) || Character.isISOControl(c);
+  }
+
+  // ---- 토큰과 문장 ----
+
+  /** 주석이 아닌 토큰 하나. 문장에 내용이 있다고 표시한다. */
+  private void token(int kind) {
+    shiftToken(kind);
+    segmentHasContent = true;
+  }
+
+  /** 앞 토큰 두 개를 밀고, 앞의 매개변수가 IN 목록 후보였으면 이 토큰이 {@code )} 인지로 판정한다. */
+  private void shiftToken(int kind) {
+    if (lastOccurrenceIsListCandidate) {
+      lastOccurrenceIsListCandidate = false;
+      if (kind == CLOSE_PAREN) {
+        int last = occurrences.size() - 1;
+        ParameterOccurrence occurrence = occurrences.get(last);
+        occurrences.set(
+            last,
+            new ParameterOccurrence(occurrence.name(), occurrence.start(), occurrence.end(), true));
+      }
+    }
+    tokenBeforePrevious = previousToken;
+    previousToken = kind;
+  }
+
+  /** {@code ;} 하나: 앞 구간에 내용이 있었으면 문장 하나다. */
+  private void separator() {
+    shiftToken(OTHER);
+    separatorCount++;
+    if (segmentHasContent) {
+      statementCount++;
+    }
+    segmentHasContent = false;
+  }
+
+  private void finding(SqlLexFindingKind kind, int start) {
+    findings.add(new SqlLexFinding(kind, start));
+  }
+
+  // ---- 문자열, 따옴표 식별자, 주석 ----
+
+  /**
+   * {@code open} 의 여는 글자부터 {@code close} 로 닫힐 때까지 먹는다. {@code close} 두 개는 글자 하나다. 닫히지 않으면 입력 끝까지 먹고
+   * {@code unterminated} 를 남긴다.
+   */
+  private void delimited(
+      int open, char close, boolean backslashEscapes, SqlLexFindingKind unterminated) {
+    int i = open + 1;
+    while (i < length) {
+      char c = sql.charAt(i);
+      if (backslashEscapes && c == '\\') {
+        i += 2;
+      } else if (c != close) {
+        i++;
+      } else if (i + 1 < length && sql.charAt(i + 1) == close) {
+        i += 2;
+      } else {
+        pos = i + 1;
+        return;
+      }
+    }
+    finding(unterminated, open);
+    pos = length;
+  }
+
+  /** 줄 끝까지 먹는다 (줄 바꿈은 남긴다). */
+  private void lineComment() {
+    int i = pos;
+    while (i < length && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+      i++;
+    }
+    pos = i;
+  }
+
+  /** 블록 주석 하나. PostgreSQL 과 SQL Server 는 중첩을 깊이 하나로 센다. */
+  private void blockComment() {
+    int start = pos;
+    if (postgreSql && charAt(start + 2) == '/') {
+      // 서버는 /*/ 를 여는 것으로만 읽고, PgJDBC 는 여는 * 를 다시 써서 */ 로 닫는다.
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
+    }
+    if (mariaDb
+        && (charAt(start + 2) == '!' || (charAt(start + 2) == 'M' && charAt(start + 3) == '!'))) {
+      finding(SqlLexFindingKind.EXECUTABLE_COMMENT, start);
+    }
+    int depth = 1;
+    int i = start + 2;
+    while (i < length) {
+      char c = sql.charAt(i);
+      if (c == '*' && charAt(i + 1) == '/') {
+        i += 2;
+        depth--;
+        if (depth == 0) {
+          pos = i;
+          return;
+        }
+      } else if (nestedComments && c == '/' && charAt(i + 1) == '*') {
+        i += 2;
+        depth++;
+      } else {
+        i++;
+      }
+    }
+    finding(SqlLexFindingKind.UNTERMINATED_COMMENT, start);
+    pos = length;
+  }
+
+  // ---- 콜론: 매개변수, ::, :1 ----
+
+  private void colon() {
+    int start = pos;
+    int next = start + 1;
+    char c = charAt(next);
+    if (c == ':') {
+      pos = next + 1;
+      token(OTHER);
+    } else if (next < length && ParameterName.isNameStart(c)) {
+      int end = next + 1;
+      while (end < length && ParameterName.isNamePart(sql.charAt(end))) {
+        end++;
+      }
+      if (end < length && breaksName(sql.codePointAt(end))) {
+        invalidName(start, end);
+      } else if (end - next > NamedParameterSql.MAX_NAME_LENGTH) {
+        invalidName(start, end);
+      } else {
+        parameter(start, end);
+      }
+    } else if (isAsciiDigit(c)) {
+      int end = next + 1;
+      while (end < length && isAsciiDigit(sql.charAt(end))) {
+        end++;
+      }
+      finding(SqlLexFindingKind.NUMBERED_COLON_PLACEHOLDER, start);
+      pos = end;
+      token(OTHER);
+    } else if (next < length && breaksName(sql.codePointAt(next))) {
+      invalidName(start, next);
+    } else {
+      pos = next;
+      token(OTHER);
+    }
+  }
+
+  /** 매개변수 하나. 앞 토큰이 {@code IN (} 이면 IN 목록 후보로 둔다. */
+  private void parameter(int start, int end) {
+    boolean candidate = previousToken == OPEN_PAREN && tokenBeforePrevious == IN_KEYWORD;
+    token(OTHER);
+    ParameterName name = new ParameterName(sql.substring(start + 1, end));
+    occurrences.add(new ParameterOccurrence(name, start, end, false));
+    lastOccurrenceIsListCandidate = candidate;
+    pos = end;
+  }
+
+  /** 규칙을 어긴 이름: 이어지는 이름 글자를 모두 먹고 발견 사항 하나를 남긴다 (이름을 잘라 쓰지 않는다). */
+  private void invalidName(int start, int from) {
+    int end = from;
+    while (end < length) {
+      int codePoint = sql.codePointAt(end);
+      boolean namePart =
+          (codePoint < 0x80 && ParameterName.isNamePart((char) codePoint)) || breaksName(codePoint);
+      if (!namePart) {
+        break;
+      }
+      if (postgreSql && codePoint == '$') {
+        checkDollar(end, false, false, false);
+      }
+      end += Character.charCount(codePoint);
+    }
+    finding(SqlLexFindingKind.INVALID_PARAMETER_NAME, start);
+    pos = end;
+    token(OTHER);
+  }
+
+  /**
+   * {@code :} 바로 뒤나 이름 바로 뒤에 오면 이름을 무효로 만드는 글자: {@code $}, 그 방언의 식별자 글자({@code #}: ORACLE·MSSQL,
+   * {@code @}: MSSQL), 공백이 아닌 ASCII 밖의 글자(결합 문자 포함). POSTGRESQL 은 ASCII 밖의 모든 글자가 식별자 글자이므로 모두 깬다.
+   */
+  private boolean breaksName(int codePoint) {
+    if (codePoint < 0x80) {
+      return codePoint == '$'
+          || (codePoint == '#' && (oracle || sqlServer))
+          || (codePoint == '@' && sqlServer);
+    }
+    return postgreSql || !Character.isWhitespace(codePoint);
+  }
+
+  private static boolean isAsciiDigit(char c) {
+    return c >= '0' && c <= '9';
+  }
+
+  // ---- 낱말: 식별자, 키워드, 숫자, 접두사가 붙은 문자열 ----
+
+  /**
+   * 따옴표 없는 식별자·키워드·숫자의 글자. POSTGRESQL 은 서버(scan.l 의 {@code ident_cont})와 같이 ASCII 밖의 모든 글자이고, 다른
+   * 방언은 ASCII 밖에서 글자·숫자와 서로게이트다.
+   */
+  private boolean isWordPart(char c) {
+    if (c < 0x80) {
+      return (c >= 'a' && c <= 'z')
+          || (c >= 'A' && c <= 'Z')
+          || isAsciiDigit(c)
+          || c == '_'
+          || c == '$'
+          || (c == '#' && (oracle || sqlServer))
+          || (c == '@' && sqlServer);
+    }
+    return postgreSql || Character.isLetterOrDigit(c) || Character.isSurrogate(c);
+  }
+
+  private void word() {
+    int start = pos;
+    boolean numeric = isAsciiDigit(sql.charAt(start));
+    int end = start + 1;
+    while (end < length && isWordPart(sql.charAt(end))) {
+      if (postgreSql && sql.charAt(end) == '$') {
+        checkDollar(end, false, false, numeric);
+      }
+      end++;
+    }
+    pos = end;
+    int wordLength = end - start;
+    if (charAt(end) == '\'') {
+      if (postgreSql && wordLength == 1 && isAsciiLetter(sql.charAt(start), 'e')) {
+        escapeString(start, end);
+        token(OTHER);
+        return;
+      }
+      if (oracle && isOracleQuotePrefix(start, wordLength) && start > 0) {
+        char before = sql.charAt(start - 1);
+        if (before >= 0x80 && !Character.isLetterOrDigit(before)) {
+          // 렉서는 이 글자를 식별자 글자로 보지 않지만 Oracle 은 볼 수 있다 (WITH FUNCTION 의 ; 를 숨길 수 있다).
+          finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
+        }
+      }
+      if (oracle && isQQuotePrefix(start, wordLength)) {
+        qQuoted(end);
+        token(OTHER);
+        return;
+      }
+    }
+    boolean in =
+        wordLength == 2
+            && isAsciiLetter(sql.charAt(start), 'i')
+            && isAsciiLetter(sql.charAt(start + 1), 'n');
+    token(in ? IN_KEYWORD : OTHER);
+  }
+
+  /** {@code c} 가 ASCII 소문자 {@code lower} 나 그 대문자인지. */
+  private static boolean isAsciiLetter(char c, char lower) {
+    return c == lower || c == (char) (lower - ('a' - 'A'));
+  }
+
+  /** Oracle q-quote 접두사: {@code q}, {@code Q}, {@code nq}, {@code nQ}, {@code Nq}, {@code NQ}. */
+  private boolean isQQuotePrefix(int start, int wordLength) {
+    if (wordLength == 1) {
+      return isAsciiLetter(sql.charAt(start), 'q');
+    }
+    return wordLength == 2
+        && isAsciiLetter(sql.charAt(start), 'n')
+        && isAsciiLetter(sql.charAt(start + 1), 'q');
+  }
+
+  /** Oracle 에서 뒤의 {@code '} 와 함께 인용을 여는 접두사: q-quote 접두사와 {@code N}, {@code n}. */
+  private boolean isOracleQuotePrefix(int start, int wordLength) {
+    return isQQuotePrefix(start, wordLength)
+        || (wordLength == 1 && isAsciiLetter(sql.charAt(start), 'n'));
+  }
+
+  /**
+   * Oracle q-quote: {@code quote} 는 여는 {@code '} 의 위치다. 구분자가 공백 문자이면 INVALID_QUOTE_DELIMITER 를 남기고
+   * 나머지를 보통 문자열로 읽는다.
+   */
+  private void qQuoted(int quote) {
+    int delimiterAt = quote + 1;
+    if (delimiterAt >= length) {
+      finding(SqlLexFindingKind.UNTERMINATED_STRING, quote);
+      pos = length;
+      return;
+    }
+    char open = sql.charAt(delimiterAt);
+    if (Character.isWhitespace(open)) {
+      finding(SqlLexFindingKind.INVALID_QUOTE_DELIMITER, quote);
+      delimited(quote, '\'', false, SqlLexFindingKind.UNTERMINATED_STRING);
+      return;
+    }
+    char close = closingDelimiter(open);
+    for (int i = delimiterAt + 1; i + 1 < length; i++) {
+      if (sql.charAt(i) == close && sql.charAt(i + 1) == '\'') {
+        pos = i + 2;
+        return;
+      }
+    }
+    finding(SqlLexFindingKind.UNTERMINATED_STRING, quote);
+    pos = length;
+  }
+
+  private static char closingDelimiter(char open) {
+    return switch (open) {
+      case '[' -> ']';
+      case '{' -> '}';
+      case '(' -> ')';
+      case '<' -> '>';
+      default -> open;
+    };
+  }
+
+  // ---- PostgreSQL 의 $ ----
+
+  /** {@code $1}, 달러 인용, 그 밖의 {@code $}. */
+  private void dollar() {
+    int start = pos;
+    int next = start + 1;
+    boolean afterWordPart = start > 0 && isWordPart(sql.charAt(start - 1));
+    int delimiterEnd = afterWordPart ? -1 : serverDelimiterEnd(start);
+    checkDollar(start, delimiterEnd >= 0, true, false);
+    if (afterWordPart) {
+      pos = next;
+      token(OTHER);
+      return;
+    }
+    if (isAsciiDigit(charAt(next))) {
+      int end = next + 1;
+      while (end < length && isAsciiDigit(sql.charAt(end))) {
+        end++;
+      }
+      finding(SqlLexFindingKind.POSITIONAL_DOLLAR, start);
+      pos = end;
+      token(OTHER);
+      return;
+    }
+    if (delimiterEnd >= 0) {
+      dollarQuoted(start, delimiterEnd + 1);
+      token(OTHER);
+      return;
+    }
+    pos = next;
+    token(OTHER);
+  }
+
+  /** 달러 인용 태그의 첫 글자 (PostgreSQL 과 같이 ASCII 밖의 글자는 모두 글자로 본다). */
+  private static boolean isTagStart(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+  }
+
+  /**
+   * 서버(scan.l 의 {@code dolqdelim}: {@code $} 다음 [A-Za-z_\200-\377] 하나와 [A-Za-z_0-9\200-\377] 여럿,
+   * 그리고 {@code $})가 {@code dollar} 의 {@code $} 에서 읽는 구분자의 닫는 {@code $} 위치. 없으면 -1.
+   */
+  private int serverDelimiterEnd(int dollar) {
+    int i = dollar + 1;
+    if (i < length && isTagStart(sql.charAt(i))) {
+      i++;
+      while (i < length && (isTagStart(sql.charAt(i)) || isAsciiDigit(sql.charAt(i)))) {
+        i++;
+      }
+    }
+    return charAt(i) == '$' && i < length ? i : -1;
+  }
+
+  /**
+   * PgJDBC 42.7.14 ({@code Parser.parseDollarQuotes}) 가 {@code dollar} 의 {@code $} 에서 달러 인용을 여는지: 앞
+   * 글자가 없거나 {@link Character#isJavaIdentifierPart(char)} 가 아니고, 뒤가 {@code $} 이거나 {@link
+   * Character#isJavaIdentifierStart(char)} 인 글자 하나와 {@code isJavaIdentifierPart} 인 글자 여럿, 그리고
+   * {@code $} 이다 ({@code $} 는 태그 글자가 아니다).
+   */
+  private boolean driverOpensDollarQuote(int dollar) {
+    if (dollar + 1 >= length
+        || (dollar > 0 && Character.isJavaIdentifierPart(sql.charAt(dollar - 1)))) {
+      return false;
+    }
+    char first = sql.charAt(dollar + 1);
+    if (first == '$') {
+      return true;
+    }
+    if (!Character.isJavaIdentifierStart(first)) {
+      return false;
+    }
+    for (int i = dollar + 2; i < length; i++) {
+      char c = sql.charAt(i);
+      if (c == '$') {
+        return true;
+      }
+      if (!Character.isJavaIdentifierPart(c)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * POSTGRESQL 의 {@code $} 하나를 서버와 PgJDBC 가 다르게 읽을 수 있으면 {@code AMBIGUOUS_QUOTE} 를 남긴다 (리뷰 R1).
+   *
+   * @param dollar {@code $} 의 위치. 따옴표와 주석 밖이다.
+   * @param lexerOpens 렉서(서버 규칙)가 여기서 달러 인용을 여는지
+   * @param tokenStart 렉서가 여기서 토큰을 시작하는지 (낱말이나 무효 이름 안이 아닌지)
+   * @param numericWord 숫자로 시작한 낱말 안인지 (서버는 숫자 뒤에서 토큰을 끊는다: {@code 0x1F$a$})
+   */
+  private void checkDollar(
+      int dollar, boolean lexerOpens, boolean tokenStart, boolean numericWord) {
+    boolean ambiguous = driverOpensDollarQuote(dollar) != lexerOpens;
+    if (!ambiguous && !lexerOpens && dollar > 0 && serverDelimiterEnd(dollar) >= 0) {
+      // 렉서와 드라이버는 열지 않지만 서버는 숫자·$n·닫힌 달러 인용 바로 뒤의 $tag$ 를 연다.
+      char before = sql.charAt(dollar - 1);
+      ambiguous = numericWord || isAsciiDigit(before) || (tokenStart && before == '$');
+    }
+    if (ambiguous) {
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, dollar);
+    }
+  }
+
+  // ---- PostgreSQL 의 E 문자열 ----
+
+  /**
+   * PgJDBC 42.7.14 ({@code Parser.parseSingleQuotes}) 가 {@code quote} 의 {@code '} 에서 E 문자열을 여는지: 앞이
+   * {@code e}/{@code E} 이고 그 앞 글자(입력의 첫 글자가 아니어야 한다)가 {@code "}, ASCII 공백 다섯(공백, \t, \n, \r, \f),
+   * 연산자 글자 중 하나다.
+   */
+  private boolean driverOpensEscapeString(int quote) {
+    if (quote < 2 || !isAsciiLetter(sql.charAt(quote - 1), 'e')) {
+      return false;
+    }
+    char c = sql.charAt(quote - 2);
+    return c == '"'
+        || c == ' '
+        || c == '\t'
+        || c == '\n'
+        || c == '\r'
+        || c == '\f'
+        || DRIVER_OPERATOR_CHARS.indexOf(c) >= 0;
+  }
+
+  /**
+   * 렉서가 표준 문자열로 여는 {@code '} 가 {@code E} 바로 뒤이면, 드라이버가 E 문자열로 열거나 서버가 숫자 뒤의 {@code E'} 를 E 문자열로 읽을
+   * 수 있는지 본다 ({@code :E'}, {@code 1E'}).
+   */
+  private void checkPlainQuoteAfterE(int quote) {
+    if (quote > 0
+        && isAsciiLetter(sql.charAt(quote - 1), 'e')
+        && (driverOpensEscapeString(quote)
+            || (quote >= 2 && isAsciiDigit(sql.charAt(quote - 2))))) {
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, quote - 1);
+    }
+  }
+
+  /**
+   * PostgreSQL E 문자열: {@code prefix} 는 {@code E} 의 위치, {@code quote} 는 여는 {@code '} 의 위치다. 서버와 같이
+   * 역슬래시는 다음 글자를 숨기고 {@code ''} 는 따옴표 하나다. 다음 경우 {@code AMBIGUOUS_QUOTE} 하나를 남긴다: 드라이버가 E 문자열로 열지
+   * 않는다, {@code ''} 뒤에 역슬래시가 있다(드라이버는 {@code ''} 에서 닫고 표준 문자열로 다시 연다), 닫힌 뒤 공백과 줄 주석만 지나 {@code '}
+   * 가 온다(서버는 줄 바꿈을 넘어 E 문자열을 잇는다).
+   */
+  private void escapeString(int prefix, int quote) {
+    boolean ambiguous = !driverOpensEscapeString(quote);
+    boolean doubled = false;
+    int i = quote + 1;
+    while (i < length) {
+      char c = sql.charAt(i);
+      if (c == '\\') {
+        ambiguous |= doubled;
+        i += 2;
+      } else if (c != '\'') {
+        i++;
+      } else if (i + 1 < length && sql.charAt(i + 1) == '\'') {
+        doubled = true;
+        i += 2;
+      } else {
+        pos = i + 1;
+        if (ambiguous || continuesString(pos)) {
+          finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, prefix);
+        }
+        return;
+      }
+    }
+    if (ambiguous) {
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, prefix);
+    }
+    finding(SqlLexFindingKind.UNTERMINATED_STRING, quote);
+    pos = length;
+  }
+
+  /** {@code from} 부터 ASCII 공백과 {@code --} 줄 주석만 지나 {@code '} 가 오는지 (서버의 문자열 이음). */
+  private boolean continuesString(int from) {
+    int i = from;
+    while (i < length) {
+      char c = sql.charAt(i);
+      if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == 0x0B) {
+        i++;
+      } else if (c == '-' && charAt(i + 1) == '-') {
+        while (i < length && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+          i++;
+        }
+      } else {
+        return c == '\'';
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 달러 인용의 본문: {@code start} 부터 {@code bodyStart} 앞까지가 구분자({@code $tag$})다. 같은 구분자가 다시 나올 때까지 먹는다.
+   * 태그에는 {@code $} 가 없으므로 {@code $} 마다 비교해도 전체가 O(n) 이다.
+   */
+  private void dollarQuoted(int start, int bodyStart) {
+    int delimiterLength = bodyStart - start;
+    for (int i = bodyStart; i < length; i++) {
+      if (sql.charAt(i) == '$' && sql.regionMatches(i, sql, start, delimiterLength)) {
+        pos = i + delimiterLength;
+        return;
+      }
+    }
+    finding(SqlLexFindingKind.UNTERMINATED_DOLLAR_QUOTE, start);
+    pos = length;
+  }
+}

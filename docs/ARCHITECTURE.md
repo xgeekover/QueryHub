@@ -72,7 +72,7 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 
 - **앱 종료**(창 닫기, Cmd+Q): `RunEvent::Exit` 에서 셸이 런타임에 SIGTERM 을 보내고(Spring 의 정상 종료), 10 초(`stop_grace`) 안에 끝나지 않으면 SIGKILL 한다(`desktop/src-tauri/src/lib.rs`). 중지·재시작 버튼도 같다.
 - **셸이 비정상 종료**(SIGKILL, 크래시)되면 셸은 아무것도 할 수 없다. 대신 런타임의 부모 감시가 `QUERYHUB_DESKTOP_PARENT_PID` 의 프로세스가 끝난 것을 감지해(JDK 가 최대 5 초 간격으로 확인하고 PID 재사용도 확인한다) INFO 로그 한 줄을 남기고 종료한다(exit 0). 30 초(`HALT_AFTER`) 안에 끝나지 않으면 `Runtime.halt`(종료 코드 3). 값이 잘못되었으면(숫자가 아님, 0 이하, 살아 있지 않은 PID, 런타임 자신의 PID) 포트를 열기 전에 종료 코드 2 로 끝난다. 변수가 없으면(server 모드, 손으로 실행한 `java -jar`) 감시하지 않는다(`runtime/app/src/main/java/com/queryhub/app/desktop/ParentProcessWatch.java`, `QueryHubApplication.java` 의 `EXIT_INVALID_PARENT_WATCH`, [ADR-014](ADR/ADR-014-runtime-parent-watch.md)).
-- **미검증**: Windows 와 Linux(정상 종료 신호가 없는 Windows 의 즉시 종료, `java.exe` 콘솔 창, Windows 출처 `http://tauri.localhost`, WebKitGTK). CI 의 Windows 작업(desktop 단계만 돈다. P1-07c 코드에서 처음 통과했고, P1-12e–P1-12e2 코드에서 다시 실패한 뒤 P1-12e3 코드(실행 48926434405)부터 다시 통과한다. P1-12g 코드의 실행 50290338350, P1-12h 코드의 실행 50378650705 의 1회차, P2-01 코드의 실행 50413954535 에서도 통과)과 Phase 8 에서 확인한다([BACKLOG.md](BACKLOG.md) PLAT-1, CI-1).
+- **미검증**: Windows 와 Linux(정상 종료 신호가 없는 Windows 의 즉시 종료, `java.exe` 콘솔 창, Windows 출처 `http://tauri.localhost`, WebKitGTK). CI 의 Windows 작업(desktop 단계만 돈다. P1-07c 코드에서 처음 통과했고, P1-12e–P1-12e2 코드에서 다시 실패한 뒤 P1-12e3 코드(실행 48926434405)부터 다시 통과한다. P1-12g 코드의 실행 50290338350, P1-12h 코드의 실행 50378650705 의 1회차, P2-01 코드의 실행 50413954535, P2-02 코드의 실행 50442509840 에서도 통과)과 Phase 8 에서 확인한다([BACKLOG.md](BACKLOG.md) PLAT-1, CI-1).
 
 ## 모듈과 의존 규칙
 
@@ -107,7 +107,7 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 | `ConnectionRepository`, `ConnectionCatalog` (`application.connection`) | 연결 정보 저장소 포트(`insert`, `find`, `findAll`, `update`, `delete`, 원시 값 `StoredConnectionRow`, 예외 `ConnectionStoreException`)와 그 위의 카탈로그(입력 검증, 접속 대상에 묶은 비밀번호 암호화, 새 비밀번호 없는 수정의 정책 `PasswordRebindPolicy`, 다시 읽기 검사, 저장 후 풀 닫기, 키 보고). 포트는 JDBC·Spring 형식을 쓰지 않는다. `JdbcConnectionRepository`(`adapter-metadata`)가 구현하고 앱의 자동 구성 `ConnectionCatalogConfiguration` 이 엮는다([ADR-028](ADR/ADR-028-connection-storage.md)). `DatabaseProvider` 는 P1-08b 부터 `checkSettings`·`tlsModeOrder` 도 보인다 | 구현됨 (P1-08b, 1b04434 (2026-12-06)). HTTP API 는 P1-09(caf7a72 (2026-12-07)): `adapter.web.admin.connection` 의 `ConnectionAdminController`([ADR-029](ADR/ADR-029-connection-admin-api.md)) |
 | `QueryExecutor`, `RowConsumer` (`application.query`) | 쿼리를 실행해 행을 콜백(`RowConsumer`: 열 목록 한 번, 행마다 한 번, `STOP`)으로 넘긴다. List 를 반환하지 않고 `QueryResultSummary`(행 수, 잘림, 걸린 시간)만 돌려준다. JDBC 형식을 쓰지 않는다. `JdbcQueryExecutor`(`adapter-dbprovider`)가 구현하고(조회마다 읽기 전용 트랜잭션과 늘 rollback, `setQueryTimeout`, `setMaxRows(maxRows + 1)`, fetchSize, JDK 형식의 값), 유스케이스 `RunReadOnlyQueryUseCase` 가 카탈로그(`ConnectionCatalog.openPoolForQuery`, `ConnectionPools.ensureOpen`)와 엮는다([ADR-032](ADR/ADR-032-read-only-query-path.md)) | 일부 구현 (P1-12b (48fd558 (2026-12-09))): MariaDB·PostgreSQL·Oracle 의 내부 경로(HTTP 없음). SQL Server 는 P1-12c (78eb16b (2026-12-11))부터 늘 롤백하는 트랜잭션(`ROLLBACK_ONLY_TRANSACTION`, 미검증, ADR-032 결정 8, 11). HTTP 와 `ResultWriter` 는 Phase 4 |
 | `ResultWriter` | 형식별 구현체. 컬럼 정보·행·종료 메타를 `OutputStream` 에 바로 쓴다 | 계획 (Phase 4, 5) |
-| `SqlInspector` | 파라미터 추출, SELECT 전용 검증([ADR-004](ADR/ADR-004-select-only-defense.md)) | 계획 (Phase 2) |
+| `SqlInspector` | SELECT 전용 검증([ADR-004](ADR/ADR-004-select-only-defense.md)) | 계획 (Phase 2). 처음 설계는 파라미터 추출도 이 포트에 두었지만, 파라미터 추출은 이 포트가 아니라 domain 의 `com.queryhub.domain.sql`(`NamedParameterSql`)에 있다(P2-03 (커밋 전), [ADR-037](ADR/ADR-037-named-parameters-and-binding.md)). SELECT 전용 검사는 P2-04 의 계획이다 |
 | `SecretCipher` (`application.secret`) | 비밀 값 암호화(`encrypt`, `decrypt`, `needsReencryption`, `reencrypt`, P1-08b 부터 `char[]` 의 `encrypt`·`decryptChars`, 문맥 `SecretContext`). `AesGcmSecretCipher`(`adapter-crypto`)가 구현한다([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md), [ADR-024](ADR/ADR-024-secret-cipher-format-and-rotation.md)) | 구현됨 (P1-04). 연결 저장에서 쓰는 것은 다음 태스크 |
 | `ApiKeyHasher` | API Key 해시([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 계획 (Phase 4) |
 | `RouteRegistry` | (HTTP Method, 경로) → API Definition. 등록·수정 즉시 반영([ADR-003](ADR/ADR-003-single-dispatcher-route-registry.md)) | 계획 (Phase 3) |
@@ -151,7 +151,7 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 |---|---|---|---|
 | 0 기반 | 모듈 골격, Gradle, Flyway, 공통 오류·응답, 게이트 스크립트, CI 정의, Desktop 셸 스파이크(D4) | 새 clone 에서 build·test·lint 가 exit 0, ArchUnit 의존 규칙 통과, 런타임 기동 후 health 200, Tauri 에서 런타임 기동·중지 | 완료(P0-D, d0b0f0f, 2026-11-20). CI 는 Phase 0 에서는 정의만 했고 2026-11-23 부터 실행된다(아래 표, [Phase 0 보고](PHASE0-REPORT.md), [BACKLOG.md](BACKLOG.md) CI-1) |
 | 1 DB 연결 | Provider 4종, 연결 CRUD·테스트, 풀, 비밀번호 암호화, 관리자 토큰 | 4개 DB 실제 컨테이너에서 연결·SELECT·타입 변환·쓰기 거부 통과. 비밀번호 평문이 DB·로그·응답에 없음 | 완료(P1-12h, c1fc824 (2026-12-19)). 태스크는 아래 「Phase 1 태스크」 표, 결과·통과 기준과 근거·미검증 항목은 [Phase 1 보고](PHASE1-REPORT.md)에 있다. SQL Server 는 실제 서버 시험이 없어 부분 충족이고(사람의 결정 「Oracle만, MSSQL은 테스트 생략」, [REQUIREMENTS.md](REQUIREMENTS.md) AR-3), 쓰기 거부에는 한 호출이 쓰기를 커밋하는 남은 길이 있으며(아래 첫 항목), 로그의 비밀번호 평문도 부분 충족이다(Tomcat `org.apache.coyote` 의 TRACE 가 원시 요청 본문을 적는다, [BACKLOG.md](BACKLOG.md) P109-1). 사람은 P1-12h 를 커밋할 때 이 셋을 부분 충족인 채로 닫는 것을 받아들였다(사람의 결정 A1 「받아들이고 커밋·병합·push (권장)」, 2026-12-19, [REQUIREMENTS.md](REQUIREMENTS.md) AR-14) |
-| 2 SQL 저장소 | SQL CRUD, 파라미터 파서·정의, SELECT 전용 검증, 테스트 실행, 버전 이력 | 명세 12절 Parameter Test 7종 통과. 인젝션 문자열이 값으로만 바인딩됨을 4개 DB 에서 확인. DML·DDL·다중문 거부 | 계획 |
+| 2 SQL 저장소 | SQL CRUD, 파라미터 파서·정의, SELECT 전용 검증, 테스트 실행, 버전 이력 | 명세 12절 Parameter Test 7종 통과. 인젝션 문자열이 값으로만 바인딩됨을 4개 DB 에서 확인. DML·DDL·다중문 거부 | 진행 중 (P2-03 부터). 태스크는 아래 「Phase 2 태스크」 표, 사람의 결정 R0–R15 는 [REQUIREMENTS.md](REQUIREMENTS.md) AR-16 에 있다 |
 | 3 API 관리 | API CRUD, 매핑, 라우트 레지스트리, 활성·비활성 | 중복·예약 경로 거부, 수정 즉시 라우팅 반영 | 계획 |
 | 4 API 런타임 | 동적 실행, JSON·XML, GET·POST, API Key, 오류 처리 | 명세 12절 API Test 8종 통과. 오류 응답에 DB 메시지·스택 없음 | 계획 |
 | 5 Export | CSV·XLSX·HTML, 스트리밍 | 10만 행 추출이 제한된 힙(예: 256 MB)에서 통과. 한글·NULL·날짜·숫자 왕복 검증 | 계획 |
@@ -210,6 +210,22 @@ Tauri 2 셸 (Rust)                            java -jar (Docker 는 계획, Phas
 | P1-12h | Phase 1 보고([PHASE1-REPORT.md](PHASE1-REPORT.md))와 마무리 (T-20261218-211004-8ecb) | c1fc824 (2026-12-19) | 완료 |
 
 팩토리 태스크 ID, 공개 커밋, 태스크마다의 CI 실행은 [Phase 1 보고](PHASE1-REPORT.md) 「태스크별 요약」에 있다. 테스트 수는 [CHANGELOG.md](../CHANGELOG.md)와 [TEST_PLAN.md](TEST_PLAN.md)에 있다.
+
+### Phase 2 태스크
+
+분할과 순서는 사람이 2026-12-19 에 정했다(R0 「위 분할과 순서대로 진행」, [REQUIREMENTS.md](REQUIREMENTS.md) AR-16). 모든 태스크는 standard 트랙이고 차례로 진행한다. 큰 태스크는 리뷰가 한 번에 어려우면 그때 더 나눈다. P2-01 과 P2-02 는 Phase 2 의 범위가 아니라 Phase 1 의 후속이다([CHANGELOG.md](../CHANGELOG.md)).
+
+| 태스크 | 내용 | 커밋 | 상태 |
+|---|---|---|---|
+| P2-03 | 이름 있는 파라미터(`:name`) 렉서와 JDBC `?` 변환([ADR-037](ADR/ADR-037-named-parameters-and-binding.md)), Phase 2 결정 기록(AR-16), P2-02 후속 문서 항목 (T-20261219-163724-fa4d) | — | 커밋 전 |
+| P2-04 | SQL 검사기(`SqlInspector` 포트, 새 모듈 `adapter-sql`, JSqlParser): 단일 SELECT 만 허용 | — | 계획 |
+| P2-05 | 검사기를 조회 경로에 연결하고, 한 호출이 쓰기를 커밋하는 길(BACKLOG 의 medium 7 건)이 닫혔음을 실제 DB 에서 증명 | — | 계획 |
+| P2-06 | SQL 정의 저장(Flyway V3), 파라미터 정의, 불변 버전 | — | 계획 |
+| P2-07 | 파라미터 값의 검증·변환·바인딩(명세 12절 Parameter Test 7종, 인젝션) | — | 계획 |
+| P2-08 | SQL 저장소 관리 API(HTTP CRUD, 버전, 초안 검사) | — | 계획 |
+| P2-09 | SQL 시험 실행 HTTP(미리보기), 오류 진단, B-1 진단 | — | 계획 |
+| P2-10 | Query History(시험 실행 이력, V4) | — | 계획 |
+| P2-11 | Phase 2 보고와 마무리 | — | 계획 |
 
 ## 위험 요소
 
