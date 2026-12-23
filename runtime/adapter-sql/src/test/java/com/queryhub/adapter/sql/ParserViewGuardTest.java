@@ -1,0 +1,306 @@
+package com.queryhub.adapter.sql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.queryhub.application.sql.SqlInspection;
+import com.queryhub.application.sql.SqlRejectionReason;
+import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.NamedParameterSql;
+import com.queryhub.domain.sql.SqlParserView;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import net.sf.jsqlparser.parser.CCJSqlParser;
+import net.sf.jsqlparser.parser.CCJSqlParserConstants;
+import net.sf.jsqlparser.parser.CCJSqlParserUtil;
+import net.sf.jsqlparser.parser.Token;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * P2-04 cycle 2: 파서용 글을 JSqlParser 가 DB 와 같은 경계로 읽는지 보는 두 단계 ({@link ParserViewGuard}). 두 번째 단계(토큰
+ * 줄)는 첫 번째 단계를 거치지 않은 글로도 시험한다: 첫 단계가 모르는 규칙이 있어도 두 번째 단계가 거부한다.
+ */
+class ParserViewGuardTest {
+
+  private static final DatabaseType PG = DatabaseType.POSTGRESQL;
+  private static final DatabaseType ORA = DatabaseType.ORACLE;
+  private static final DatabaseType MS = DatabaseType.MSSQL;
+  private static final DatabaseType MARIA = DatabaseType.MARIADB;
+
+  private static ExecutorService executor;
+
+  @BeforeAll
+  static void startExecutor() {
+    executor = Executors.newSingleThreadExecutor();
+  }
+
+  @AfterAll
+  static void stopExecutor() {
+    executor.shutdownNow();
+  }
+
+  private static SqlParserView view(DatabaseType type, String sql) {
+    return NamedParameterSql.parse(type, sql).parserView();
+  }
+
+  /** 검사기와 같은 설정으로 파서용 글을 읽고 두 번째 단계의 답을 돌려준다. */
+  private static boolean parsedTokensMatch(DatabaseType type, SqlParserView view) throws Exception {
+    CCJSqlParser parser =
+        JSqlParserSqlInspector.configure(type, CCJSqlParserUtil.newParser(view.text()), 5_000);
+    Token first = parser.token;
+    CCJSqlParserUtil.parseStatements(parser, executor);
+    return ParserViewGuard.tokensMatch(first, view);
+  }
+
+  private static Token token(int kind, String image, int zeroBasedStart) {
+    Token token = new Token(kind, image);
+    token.absoluteBegin = zeroBasedStart + 1;
+    token.absoluteEnd = zeroBasedStart + image.length();
+    return token;
+  }
+
+  private static Token chain(Token... tokens) {
+    Token first = new Token();
+    Token previous = first;
+    for (Token token : tokens) {
+      previous.next = token;
+      previous = token;
+    }
+    return first;
+  }
+
+  private static Token eof(int zeroBasedStart) {
+    return token(CCJSqlParserConstants.EOF, "", zeroBasedStart);
+  }
+
+  // ---- 1 단계: 코드에 남은 JSqlParser 만의 여는 글자 ----
+
+  @Test
+  void parserOnlyOpenersInDbCodeAreFound() {
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(MARIA, view(MARIA, "SELECT 1 --1")))
+        .isTrue();
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(PG, view(PG, "SELECT 1 // x"))).isTrue();
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(PG, view(PG, "SELECT `a` FROM t"))).isTrue();
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(ORA, view(ORA, "SELECT $$ a $$ FROM t")))
+        .isTrue();
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(MS, view(MS, "SELECT 1 `x` FROM t")))
+        .isTrue();
+  }
+
+  @Test
+  void dbCommentsLiteralsAndOrdinaryOperatorsAreNotOpeners() {
+    assertThat(
+            ParserViewGuard.codeHasParserOnlyOpener(
+                MARIA, view(MARIA, "SELECT '--', \"//\", `a` FROM t -- x")))
+        .isFalse();
+    assertThat(
+            ParserViewGuard.codeHasParserOnlyOpener(
+                PG, view(PG, "SELECT 2 - -1, 4 / 2, a[1] FROM t")))
+        .isFalse();
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(PG, view(PG, "SELECT $$ -- $$, $t$ ' $t$")))
+        .isFalse();
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(MS, view(MS, "SELECT [a-b] FROM [t]")))
+        .isFalse();
+    // 보호 구간을 사이에 둔 두 글자는 한 쌍이 아니다.
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(PG, view(PG, "SELECT 1 -'0'-1"))).isFalse();
+  }
+
+  @Test
+  void aBracketIsAnOpenerOnlyForTheSqlServerSettings() {
+    SqlParserView pg = view(PG, "SELECT a[1] FROM t");
+
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(PG, pg)).isFalse();
+    assertThat(ParserViewGuard.codeHasParserOnlyOpener(MS, pg)).isTrue();
+  }
+
+  // ---- 2 단계: 실제로 읽은 토큰의 줄 ----
+
+  @Test
+  void parsedViewsOfOrdinarySqlMatch() throws Exception {
+    assertThat(
+            parsedTokensMatch(
+                PG,
+                view(
+                    PG, "SELECT 'a', E'b', $$c$$, N'd', X'0F', \"q\" /* x */ FROM t WHERE e = :e")))
+        .isTrue();
+    assertThat(
+            parsedTokensMatch(
+                ORA, view(ORA, "SELECT q'[a]', nq'{b}', DATE '2020-01-01' FROM dual")))
+        .isTrue();
+    assertThat(parsedTokensMatch(MS, view(MS, "SELECT N'x', [a b], 0x1F FROM [t] -- c"))).isTrue();
+    assertThat(
+            parsedTokensMatch(
+                MARIA, view(MARIA, "SELECT 'a' 'b', \"c\", _utf8mb4'd', b'01', `e` FROM t # c")))
+        .isTrue();
+  }
+
+  @Test
+  void aParserOnlyCommentInDbCodeIsCaughtWithoutTheFirstStage() throws Exception {
+    // 1 단계를 건너뛰고 읽어도: JSqlParser 는 --1 을 주석으로 읽어 EOF 에 붙인다.
+    assertThat(parsedTokensMatch(MARIA, view(MARIA, "SELECT 1 --1"))).isFalse();
+    assertThat(parsedTokensMatch(PG, view(PG, "SELECT 1 // x"))).isFalse();
+    assertThat(parsedTokensMatch(MARIA, view(MARIA, "SELECT 1 --1\n, 2"))).isFalse();
+  }
+
+  @Test
+  void aParserOnlyQuoteInDbCodeIsCaughtWithoutTheFirstStage() throws Exception {
+    assertThat(parsedTokensMatch(PG, view(PG, "SELECT `a` FROM t"))).isFalse();
+    assertThat(parsedTokensMatch(ORA, view(ORA, "SELECT $$a$$ FROM dual"))).isFalse();
+  }
+
+  @Test
+  void aNullOrBrokenChainDoesNotMatch() {
+    SqlParserView view = view(PG, "SELECT 1");
+
+    assertThat(ParserViewGuard.tokensMatch(null, view)).isFalse();
+    assertThat(
+            ParserViewGuard.tokensMatch(
+                chain(token(CCJSqlParserConstants.K_SELECT, "SELECT", 0)), view))
+        .isFalse();
+  }
+
+  @Test
+  void aHandBuiltChainMatchesOnlyWhenEveryTokenSitsOnTheText() {
+    SqlParserView view = view(PG, "SELECT 'a', \"b\"");
+    assertThat(view.text()).isEqualTo("SELECT '0', \"b\"");
+    int select = CCJSqlParserConstants.K_SELECT;
+    int literal = CCJSqlParserConstants.S_CHAR_LITERAL;
+    int comma = CCJSqlParserConstants.K_COMMA;
+    int quoted = CCJSqlParserConstants.S_QUOTED_IDENTIFIER;
+
+    Token good =
+        chain(
+            token(select, "SELECT", 0),
+            token(literal, "'0'", 7),
+            token(comma, ",", 10),
+            token(quoted, "\"b\"", 12),
+            eof(15));
+    assertThat(ParserViewGuard.tokensMatch(good, view)).isTrue();
+
+    // 글이 다른 자리.
+    Token shifted =
+        chain(
+            token(select, "SELECT", 0),
+            token(literal, "'0'", 8),
+            token(comma, ",", 11),
+            token(quoted, "\"b\"", 12),
+            eof(15));
+    assertThat(ParserViewGuard.tokensMatch(shifted, view)).isFalse();
+
+    // 두 구간을 한 토큰이 덮는다.
+    Token swallowing = chain(token(select, "SELECT", 0), token(literal, "'0', \"b\"", 7), eof(15));
+    assertThat(ParserViewGuard.tokensMatch(swallowing, view)).isFalse();
+
+    // 구간을 덮는 토큰이 없다.
+    Token skipping = chain(token(select, "SELECT", 0), token(comma, ",", 10), eof(15));
+    assertThat(ParserViewGuard.tokensMatch(skipping, view)).isFalse();
+
+    // 따옴표 식별자 구간을 문자열 토큰이 덮는다.
+    Token wrongKind =
+        chain(
+            token(select, "SELECT", 0),
+            token(literal, "'0'", 7),
+            token(comma, ",", 10),
+            token(literal, "\"b\"", 12),
+            eof(15));
+    assertThat(ParserViewGuard.tokensMatch(wrongKind, view)).isFalse();
+
+    // 겹치는 토큰.
+    Token overlapping =
+        chain(
+            token(select, "SELECT", 0),
+            token(CCJSqlParserConstants.S_IDENTIFIER, "ECT", 3),
+            token(literal, "'0'", 7),
+            token(comma, ",", 10),
+            token(quoted, "\"b\"", 12),
+            eof(15));
+    assertThat(ParserViewGuard.tokensMatch(overlapping, view)).isFalse();
+
+    // 주석이 붙은 토큰.
+    Token commented =
+        chain(
+            token(select, "SELECT", 0),
+            token(literal, "'0'", 7),
+            token(comma, ",", 10),
+            token(quoted, "\"b\"", 12),
+            eof(15));
+    Token end = commented.next.next.next.next.next;
+    end.specialToken = new Token(CCJSqlParserConstants.LINE_COMMENT, "-- x");
+    assertThat(ParserViewGuard.tokensMatch(commented, view)).isFalse();
+  }
+
+  @Test
+  void aLiteralTokenMayCarryOnlyAWordPrefix() {
+    SqlParserView view = view(PG, "SELECT N'a'");
+    assertThat(view.text()).isEqualTo("SELECT N'0'");
+    int literal = CCJSqlParserConstants.S_CHAR_LITERAL;
+
+    Token prefixed =
+        chain(
+            token(CCJSqlParserConstants.K_SELECT, "SELECT", 0), token(literal, "N'0'", 7), eof(11));
+    Token spaced =
+        chain(
+            token(CCJSqlParserConstants.K_SELECT, "SELECT", 0),
+            token(literal, "CT N'0'", 4),
+            eof(11));
+
+    assertThat(ParserViewGuard.tokensMatch(prefixed, view)).isTrue();
+    assertThat(ParserViewGuard.tokensMatch(spaced, view)).isFalse();
+  }
+
+  @Test
+  void aCodeTokenMustNotBeAStringOrHoldAQuote() {
+    SqlParserView plain = view(PG, "SELECT a");
+    Token identifier =
+        chain(
+            token(CCJSqlParserConstants.K_SELECT, "SELECT", 0),
+            token(CCJSqlParserConstants.S_IDENTIFIER, "a", 7),
+            eof(8));
+    Token stringInCode =
+        chain(
+            token(CCJSqlParserConstants.K_SELECT, "SELECT", 0),
+            token(CCJSqlParserConstants.S_CHAR_LITERAL, "a", 7),
+            eof(8));
+    assertThat(ParserViewGuard.tokensMatch(identifier, plain)).isTrue();
+    assertThat(ParserViewGuard.tokensMatch(stringInCode, plain)).isFalse();
+
+    // PostgreSQL 의 ` 는 DB 에게 연산자 글자라 코드에 남는다. 그것을 담은 토큰은 받지 않는다.
+    SqlParserView backtick = view(PG, "SELECT a`b");
+    assertThat(backtick.text()).isEqualTo("SELECT a`b");
+    Token quoteInIdentifier =
+        chain(
+            token(CCJSqlParserConstants.K_SELECT, "SELECT", 0),
+            token(CCJSqlParserConstants.S_IDENTIFIER, "a`b", 7),
+            eof(10));
+    assertThat(ParserViewGuard.tokensMatch(quoteInIdentifier, backtick)).isFalse();
+  }
+
+  /**
+   * review B R2 (cycle 3): 검사기가 파싱한 뒤에 두 번째 단계를 부른다. 파서 생성을 바꾸어 파서가 파서용 글 끝에 주석 하나를 더 읽게 하면 (첫 단계는
+   * 파서용 글만 보므로 통과한다) 검사기는 LEXICAL_ERROR 로 거부한다. 같은 SQL 을 그대로 읽으면 받는다.
+   */
+  @Test
+  void theInspectorChecksTheParsedTokensAfterParsing() {
+    for (DatabaseType type : DatabaseType.values()) {
+      String sql = type == ORA ? "SELECT a FROM dual WHERE b = :b" : "SELECT a FROM t WHERE b = :b";
+      JSqlParserSqlInspector extraComment =
+          new JSqlParserSqlInspector(
+              JSqlParserSqlInspector.DEFAULT_PARSE_TIME_LIMIT_MILLIS,
+              NamedParameterSql::parse,
+              text -> CCJSqlParserUtil.newParser(text + " /* x */"),
+              () -> {});
+      JSqlParserSqlInspector plain =
+          new JSqlParserSqlInspector(
+              JSqlParserSqlInspector.DEFAULT_PARSE_TIME_LIMIT_MILLIS,
+              NamedParameterSql::parse,
+              CCJSqlParserUtil::newParser,
+              () -> {});
+
+      assertThat(extraComment.inspect(type, sql))
+          .as("%s", type)
+          .isEqualTo(SqlInspection.reject(SqlRejectionReason.LEXICAL_ERROR));
+      assertThat(plain.inspect(type, sql).accepted()).as("%s", type).isTrue();
+    }
+  }
+}

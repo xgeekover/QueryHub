@@ -3,7 +3,8 @@ package com.queryhub.domain.sql;
 /**
  * SQL 을 읽다가 찾은 것의 종류 (P2-03 F5). 찾기만 한다: 저장할 때 거부할지는 P2-06 이, 검사기에서 거부할지는 P2-04 가 정한다.
  *
- * <p>{@link #isLexicalError()} 가 true 인 종류는 SQL 을 끝까지 읽을 수 없었다는 뜻이다 (닫히지 않은 문자열·주석 등).
+ * <p>{@link #isLexicalError()} 가 true 인 종류는 SQL 을 끝까지 읽을 수 없었거나 서버가 읽는 글과 렉서가 읽은 글이 다를 수 있다는 뜻이다
+ * (닫히지 않은 문자열·주석, 서버와 드라이버가 다르게 읽는 인용, 짝이 맞지 않는 서로게이트, 서버가 끝을 다르게 읽을 수 있는 줄 주석).
  */
 public enum SqlLexFindingKind {
 
@@ -46,12 +47,34 @@ public enum SqlLexFindingKind {
    *
    * <ul>
    *   <li>POSTGRESQL: 서버(scan.l)와 PgJDBC 42.7.14({@code org.postgresql.core.Parser})가 다를 수 있는
-   *       {@code $} (달러 인용을 여는지, 태그를 어디까지 읽는지), {@code E'} (E 문자열을 여는지), {@code ''} 뒤에 역슬래시가 있는 E
-   *       문자열, 줄 바꿈을 넘어 이어지는 E 문자열, {@code /*}{@code /}.
-   *   <li>ORACLE: {@code q'}, {@code nq'}, {@code N'} 바로 앞의 글자·숫자가 아닌 ASCII 밖의 글자(결합 문자 등).
+   *       {@code $} (달러 인용을 여는지, 태그를 어디까지 읽는지), {@code E'} (E 문자열을 여는지), {@code ''} 뒤에 따옴표를 숨기는
+   *       역슬래시({@code \'})가 있는 E 문자열, 줄 바꿈을 넘어 이어지는 E 문자열, {@code /*}{@code /}.
+   *   <li>ORACLE: {@code q'}, {@code nq'}, {@code N'} 바로 앞의 글자·숫자가 아닌 ASCII 밖의 글자(결합 문자, 이모지 같은 보조
+   *       평면의 글자 등. 코드 포인트로 본다).
    * </ul>
    */
-  AMBIGUOUS_QUOTE(true);
+  AMBIGUOUS_QUOTE(true),
+
+  /**
+   * 짝이 맞지 않는 UTF-16 서로게이트 (홀로 남은 상위 또는 하위 서로게이트, P2-04 C3-R1). 모든 방언에서 자리와 관계없이(코드, 문자열, 따옴표 식별자,
+   * 주석, 달러 인용 안도) 그런 글자마다 하나다. 드라이버는 SQL 을 UTF-8 바이트로 보내고({@code String.getBytes}), Java 는 이 글자를
+   * {@code ?} 로 바꾸므로 서버가 읽는 글이 렉서가 읽은 글과 달라진다. 예: POSTGRESQL 에서 이 글자 바로 뒤의 {@code E'} 는 렉서와 PgJDBC
+   * 에게는 식별자의 일부지만 서버에게는 {@code ?} 뒤의 E 문자열이다.
+   */
+  UNPAIRED_SURROGATE(true),
+
+  /**
+   * 줄 주석({@code --}, MariaDB 의 {@code #}) 안에서 서버가 주석을 끝낼 수도 있는 글자 (P2-04 D-C3-1): 홀로 선 CR({@code
+   * \r} 바로 뒤가 {@code \n} 이 아닌 것), VT(U+000B), FF(U+000C), NEL(U+0085), LS(U+2028), PS(U+2029),
+   * NUL(U+0000). MARIADB, ORACLE, MSSQL 에서 그런 글자마다 하나이고(여는 {@code --}·{@code #} 바로 뒤의 글자도), 시작 위치는
+   * 그 글자다. CRLF 는 보통의 줄 끝이다.
+   *
+   * <p>왜 오류인가: 줄 주석이 어디서 끝나는지 서버의 소스로 확인한 것은 POSTGRESQL(scan.l: {@code \n} 이나 {@code \r})과
+   * MARIADB(sql_lex.cc: {@code \n} 과 NUL)뿐이고, SQL Server 와 Oracle 은 확인하지 않았다. 렉서가 주석이 끝났다고 본 뒤의 글을
+   * 서버는 주석으로 읽으면 (또는 그 반대이면) 렉서가 연 문자열이 서버의 코드를 숨긴다. 예: MARIADB 의 {@code -- <CR>'<LF>1 FOR UPDATE
+   * #'}. 그래서 이 글자들은 거부한다(fail closed). POSTGRESQL 은 확인한 규칙대로 읽으므로 이 발견 사항이 없다.
+   */
+  AMBIGUOUS_COMMENT_END(true);
 
   private final boolean lexicalError;
 

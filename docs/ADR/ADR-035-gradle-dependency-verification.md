@@ -2,7 +2,7 @@
 
 - 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-12-13 (생성 방법은 2026-12-18 에 바꿨다, Q3)
-- 구현: 구현됨 (P1-12g (e2a4c3f (2026-12-18))) — 파일은 macOS arm64 로컬에서 빈 Gradle 홈으로 한 번 만들었다(2026-12-18). 그 홈에서 검증을 켠 오프라인 `help spotlessCheck compileJava compileTestJava compileIntegrationTestJava` 가 통과했고, 캐시에서 지운 메타데이터 파일을 온라인으로 다시 받은 빌드도 검증을 통과했으며, jar 체크섬 하나를 바꾼 버리는 사본에서는 `compileJava` 가 실패했다. CI(Linux)에서는 P1-12g 코드의 실행 50290338350(2026-12-18 UTC)의 `gates` 가 통과했다: Gradle 캐시는 정확한 키로 복원됐고 로그에 「Dependency verification failed」 줄은 없었다([BACKLOG](../BACKLOG.md) CI-1). 빈 Gradle 캐시로 도는 CI 실행은 아직 없다(P112G-2)
+- 구현: 구현됨 (P1-12g (e2a4c3f (2026-12-18))) — 파일은 macOS arm64 로컬에서 빈 Gradle 홈으로 한 번 만들었다(2026-12-18). 그 홈에서 검증을 켠 오프라인 `help spotlessCheck compileJava compileTestJava compileIntegrationTestJava` 가 통과했고, 캐시에서 지운 메타데이터 파일을 온라인으로 다시 받은 빌드도 검증을 통과했으며, jar 체크섬 하나를 바꾼 버리는 사본에서는 `compileJava` 가 실패했다. CI(Linux)에서는 P1-12g 코드의 실행 50290338350(2026-12-18 UTC)의 `gates` 가 통과했다: Gradle 캐시는 정확한 키로 복원됐고 로그에 「Dependency verification failed」 줄은 없었다([BACKLOG](../BACKLOG.md) CI-1). 빈 Gradle 캐시로 도는 CI 실행은 아직 없다(P112G-2). P2-04 (커밋 전)는 JSqlParser 5.4 를 더하면서 결정 3 의 방법(새로 만든 빈 Gradle 홈, `--offline` 없음, 먼저 지금 파일을 지움)으로 파일을 다시 만들었다(2026-12-20, exit 0). 받은 것은 파일 589 개(jar 175, POM 307, `.module` 107), 126,412,264 바이트이고, 받은 곳은 `repo.maven.apache.org` 와 `plugins.gradle.org` 뿐이다. 새 파일은 구성요소 307 개, 항목 574 개(jar 175, POM 292, `.module` 107)다. 2026-12-18 의 파일과 비교해 지운 항목과 바뀐 체크섬은 없고, 더한 항목은 `jsqlparser-5.4.jar` 와 `jsqlparser-5.4.pom` 둘이다. JSqlParser 의 POM 이 가져오는 `org.junit:junit-bom:5.14.4` 의 POM 과 `.module` 은 받았지만 파일에 쓰이지 않았다. 아래 결정 1 과 5 의 수는 2026-12-18 의 기록으로 둔다
 
 ## 맥락
 

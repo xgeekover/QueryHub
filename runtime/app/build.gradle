@@ -20,6 +20,9 @@ dependencies {
     implementation project(':provider-oracle')
     // SQL Server Provider (P1-11): mssql-jdbc 는 provider-mssql 의 implementation 이라 app 에는 런타임 클래스패스로만 온다.
     implementation project(':provider-mssql')
+    // SQL 검사기 (P2-04): application 의 SqlInspector 를 JSqlParser 로 구현한다. ArchitectureTest 가 이 모듈의 클래스를 보도록 넣는다.
+    // 빈 조립은 P2-05 다. JSqlParser 는 adapter-sql 의 implementation 이라 app 에는 런타임 클래스패스로만 온다 (ArchUnit R12).
+    implementation project(':adapter-sql')
     implementation libs.spring.boot.starter.webmvc
     implementation libs.spring.boot.starter.actuator
     // 관리자 토큰(P1-03): 보안 자동 구성과 UserDetailsServiceAutoConfiguration 제외는 QueryHubApplication 에 있다.
@@ -34,6 +37,8 @@ dependencies {
     testImplementation libs.archunit
     // R6 자기 검사 픽스처(archfixture.adapter.metadata.DriverLeakFixture)가 드라이버 클래스를 참조한다. 운영 코드는 참조하지 않는다.
     testImplementation libs.sqlite.jdbc
+    // R12 자기 검사 픽스처가 JSqlParser 클래스를 참조한다 (P2-04). 운영 코드는 참조하지 않는다.
+    testImplementation libs.jsqlparser
 }
 
 springBoot {

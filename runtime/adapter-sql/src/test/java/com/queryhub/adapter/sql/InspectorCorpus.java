@@ -1,0 +1,74 @@
+package com.queryhub.adapter.sql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.queryhub.application.sql.SqlInspection;
+import com.queryhub.application.sql.SqlInspector;
+import com.queryhub.application.sql.SqlRejectionReason;
+import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.ParameterName;
+import java.util.List;
+import java.util.stream.Stream;
+
+/** 검사기 말뭉치(corpus) 시험의 공용 도구: 사례 하나(DB, 이름표, SQL, 기대 판정)와 그 확인. */
+final class InspectorCorpus {
+
+  /** 기본 설정의 검사기. 상태가 없으므로 시험이 함께 쓴다. */
+  static final SqlInspector INSPECTOR = new JSqlParserSqlInspector();
+
+  private InspectorCorpus() {}
+
+  /**
+   * 사례 하나. reason 이 null 이면 ACCEPT 이고 names 는 기대하는 매개변수 이름(처음 나온 순서)이다.
+   *
+   * @param label 시험 보고서에 보이는 이름 (BACKLOG 번호나 구문 이름)
+   */
+  record Case(
+      DatabaseType type, String label, String sql, SqlRejectionReason reason, List<String> names) {
+
+    SqlInspection expected() {
+      return reason == null
+          ? SqlInspection.accept(names.stream().map(ParameterName::new).toList())
+          : SqlInspection.reject(reason);
+    }
+
+    Case withSql(String otherSql) {
+      return new Case(type, label, otherSql, reason, names);
+    }
+
+    @Override
+    public String toString() {
+      return type + " " + label;
+    }
+  }
+
+  static Case accept(DatabaseType type, String label, String sql, String... names) {
+    return new Case(type, label, sql, null, List.of(names));
+  }
+
+  static Case reject(DatabaseType type, String label, String sql, SqlRejectionReason reason) {
+    return new Case(type, label, sql, reason, List.of());
+  }
+
+  /** 검사 결과가 사례의 기대(판정, 이유, 매개변수 이름)와 같다. */
+  static void assertInspects(Case c) {
+    assertThat(INSPECTOR.inspect(c.type(), c.sql())).as(c.toString()).isEqualTo(c.expected());
+  }
+
+  /** 네 DB 의 받는 말뭉치와 거부 말뭉치 모두 (줄 주석의 끝 cycle 3, 따옴표 없는 이름의 글자 cycle 4 포함). */
+  static Stream<Case> allCases() {
+    return Stream.of(
+            SqlInspectorPostgreSqlCorpusTest.accepts(),
+            SqlInspectorPostgreSqlCorpusTest.rejects(),
+            SqlInspectorOracleCorpusTest.accepts(),
+            SqlInspectorOracleCorpusTest.rejects(),
+            SqlInspectorSqlServerCorpusTest.accepts(),
+            SqlInspectorSqlServerCorpusTest.rejects(),
+            SqlInspectorMariaDbCorpusTest.accepts(),
+            SqlInspectorMariaDbCorpusTest.rejects(),
+            MediumWritePathsCorpusTest.cases(),
+            LineCommentEndCorpusTest.cases(),
+            UnquotedNameCorpusTest.cases())
+        .flatMap(List::stream);
+  }
+}

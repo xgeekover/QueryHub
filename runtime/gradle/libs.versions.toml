@@ -12,6 +12,8 @@ spotless = "8.11.0"
 # 라이브러리 항목에는 버전을 적지 않고 runtime/build.gradle 이 BOM 속성 mariadb.version 으로 넣는다 (이유는 그 파일의 주석 참고).
 # P1-06 (ADR-026) 부터 Metadata 저장소는 SQLite 다. P1-07 부터 provider-mariadb 가 이 버전의 Connector/J 를 쓴다.
 mariadb-connector-j = "3.5.11"
+# SQL 검사기 (P2-04, ADR-036). Boot 4.1.2 BOM 이 관리하지 않는다. LGPL-2.1/Apache-2.0 이중 라이선스 가운데 Apache-2.0 으로 쓴다.
+jsqlparser = "5.4"
 
 [libraries]
 # BOM 관리 (버전 없음)
@@ -52,6 +54,8 @@ assertj-core = { module = "org.assertj:assertj-core" }
 
 # BOM 밖 (버전 고정). ArchUnit 은 JUnit 엔진이 아닌 core 아티팩트를 Jupiter @Test 로 쓴다.
 archunit = { module = "com.tngtech.archunit:archunit", version.ref = "archunit" }
+# SQL 검사기 (P2-04, ADR-036). adapter-sql 만 쓴다 (ArchUnit R12). Java release 11 로 컴파일되었고 런타임 의존성이 없다.
+jsqlparser = { module = "com.github.jsqlparser:jsqlparser", version.ref = "jsqlparser" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

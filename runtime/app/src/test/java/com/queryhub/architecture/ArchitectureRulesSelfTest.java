@@ -10,7 +10,9 @@ import com.queryhub.archfixture.adapter.dbprovider.provider.beta.BetaProviderFix
 import com.queryhub.archfixture.adapter.export.DirectJdbcFixture;
 import com.queryhub.archfixture.adapter.metadata.CrossAdapterFixture;
 import com.queryhub.archfixture.adapter.metadata.DriverLeakFixture;
+import com.queryhub.archfixture.adapter.sql.AllowedJsqlparserFixture;
 import com.queryhub.archfixture.adapter.web.CryptoOutsideAdapterFixture;
+import com.queryhub.archfixture.adapter.web.JsqlparserOutsideAdapterFixture;
 import com.queryhub.archfixture.adapter.web.admin.AdminFixture;
 import com.queryhub.archfixture.adapter.web.admin.security.NonConstantTimeTokenVerifier;
 import com.queryhub.archfixture.adapter.web.api.DataApiFixture;
@@ -31,7 +33,7 @@ import org.junit.jupiter.api.Test;
  * <p>com.queryhub.archfixture 의 고의 위반 클래스에 같은 규칙을 적용한다. 각 규칙은 실패해야 하고, 모든 위반 내용이 그 규칙을 위한 픽스처 클래스를
  * 가리켜야 하며, 다른 규칙용 픽스처는 언급하지 않아야 한다. R6 과 R8 의 픽스처는 P0-B 가 더했다(첫 JDBC 드라이버와 Spring JDBC). P1-07 이 R8
  * 의 Boot JDBC·Flyway 위반(DirectJdbcFixture)과 R11 픽스처(Alpha/Beta Provider, CommonToProviderFixture)를
- * 더했다.
+ * 더했다. P2-04 가 R12 픽스처(JsqlparserOutsideAdapterFixture, AllowedJsqlparserFixture)를 더했다.
  */
 class ArchitectureRulesSelfTest {
 
@@ -56,7 +58,9 @@ class ArchitectureRulesSelfTest {
           AllowedCryptoFixture.class,
           AlphaProviderFixture.class,
           BetaProviderFixture.class,
-          CommonToProviderFixture.class);
+          CommonToProviderFixture.class,
+          JsqlparserOutsideAdapterFixture.class,
+          AllowedJsqlparserFixture.class);
 
   @Test
   void fixturesAreImported() {
@@ -180,6 +184,17 @@ class ArchitectureRulesSelfTest {
     assertThat(result.getFailureReport().getDetails())
         .anySatisfy(detail -> assertThat(detail).contains("javax.crypto.Cipher"))
         .noneSatisfy(detail -> assertThat(detail).contains(AllowedCryptoFixture.class.getName()));
+  }
+
+  @Test
+  void r12FailsWhenAClassOutsideTheSqlAdapterUsesJsqlparser() {
+    EvaluationResult result =
+        assertFailsOnlyBecauseOf(
+            RULES.r12OnlyTheSqlAdapterUsesJsqlparser(), JsqlparserOutsideAdapterFixture.class);
+    assertThat(result.getFailureReport().getDetails())
+        .anySatisfy(detail -> assertThat(detail).contains("net.sf.jsqlparser"))
+        .noneSatisfy(
+            detail -> assertThat(detail).contains(AllowedJsqlparserFixture.class.getName()));
   }
 
   /**

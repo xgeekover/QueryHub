@@ -36,6 +36,7 @@ public final class NamedParameterSql {
   public static final int MAX_BINDS_PER_CALL = 2_000;
 
   static final String HAS_FINDINGS = "발견 사항이 있는 SQL 은 JDBC 문장으로 바꾸지 않는다.";
+  static final String NO_PARSER_VIEW = "렉서 오류나 실행되는 주석이 있는 SQL 은 파서용 글을 만들지 않는다.";
   static final String COLLECTION_ENTRY_REQUIRED = "모음 매개변수의 이름과 원소 수는 null 이 아니어야 한다.";
   static final String UNKNOWN_COLLECTION = "모음 매개변수로 준 이름이 SQL 에 없다.";
   static final String COLLECTION_TOO_SMALL = "모음 매개변수의 원소 수는 1 이상이어야 한다.";
@@ -53,19 +54,24 @@ public final class NamedParameterSql {
   private final int separatorCount;
   private final int statementCount;
 
+  /** 렉서가 적은 주석·문자열·따옴표 식별자의 구간 ({@link SqlLexer#SPAN_COMMENT} 등, 시작, 끝이 차례로). 밖으로 내지 않는다. */
+  private final int[] spans;
+
   NamedParameterSql(
       DatabaseType databaseType,
       String sql,
       List<ParameterOccurrence> occurrences,
       List<SqlLexFinding> findings,
       int separatorCount,
-      int statementCount) {
+      int statementCount,
+      int[] spans) {
     this.databaseType = databaseType;
     this.sql = sql;
     this.occurrences = List.copyOf(occurrences);
     this.findings = List.copyOf(findings);
     this.separatorCount = separatorCount;
     this.statementCount = statementCount;
+    this.spans = spans.clone();
     Set<ParameterName> names = new LinkedHashSet<>();
     for (ParameterOccurrence occurrence : this.occurrences) {
       names.add(occurrence.name());
@@ -144,6 +150,27 @@ public final class NamedParameterSql {
       }
     }
     return false;
+  }
+
+  /**
+   * SQL 파서에게 보일 글을 만든다 (P2-04 cycle 2, 사람의 결정 Q3, {@link SqlParserView}). 이 렉서가 주석으로 본 자리는 공백 하나,
+   * 문자열로 본 자리는 {@link SqlParserView#LITERAL_PLACEHOLDER} 가 되고, 나머지 글자(코드, 따옴표 식별자, 매개변수)는 그대로다.
+   * 실행하는 SQL 은 언제나 {@link #sql()} 이다: 이 글은 검사에만 쓴다.
+   *
+   * @throws IllegalStateException 렉서 오류({@link #hasLexicalErrors()})나 MariaDB 의 실행되는 주석({@link
+   *     SqlLexFindingKind#EXECUTABLE_COMMENT})이 있으면. 그런 SQL 은 렉서가 DB 와 같은 경계를 보았다고 말할 수 없다. 메시지는
+   *     고정이고 SQL 을 담지 않는다
+   */
+  public SqlParserView parserView() {
+    if (hasLexicalErrors()) {
+      throw new IllegalStateException(NO_PARSER_VIEW);
+    }
+    for (SqlLexFinding finding : findings) {
+      if (finding.kind() == SqlLexFindingKind.EXECUTABLE_COMMENT) {
+        throw new IllegalStateException(NO_PARSER_VIEW);
+      }
+    }
+    return SqlParserView.build(databaseType, sql, spans);
   }
 
   /** 모음 매개변수가 없을 때의 {@link #toJdbc(Map)}. */

@@ -16,8 +16,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 아키텍처 규칙 R1~R11 (P0-A FR-04, P0-B 가 R8 을, P1-03 이 R9 를, P1-04 가 R10 을, P1-07 이 R11 과 R8 의 Boot
- * JDBC·Flyway 패키지를 더했다).
+ * 아키텍처 규칙 R1~R12 (P0-A FR-04, P0-B 가 R8 을, P1-03 이 R9 를, P1-04 가 R10 을, P1-07 이 R11 과 R8 의 Boot
+ * JDBC·Flyway 패키지를, P2-04 가 R12 를 더했다).
  *
  * <p>루트 패키지를 받는다. 운영 코드에는 {@code com.queryhub} 를, 자기 검사(ArchitectureRulesSelfTest)에는 고의 위반 클래스가 있는
  * {@code com.queryhub.archfixture} 를 넣어 같은 규칙을 적용한다. 그래서 규칙이 실제로 실패할 수 있음을 증명할 수 있다.
@@ -278,6 +278,24 @@ public final class ArchitectureRules {
         .dependOnClassesThat()
         .resideInAPackage(dbprovider() + ".provider..")
         .because("R11: DB Provider 공통 코드는 SPI 로만 Provider 를 쓴다");
+  }
+
+  /**
+   * R12 SQL 파서(net.sf.jsqlparser..)는 root.adapter.sql.. 만 쓴다 (P2-04, ADR-036).
+   *
+   * <p>SQL 검사기의 구현을 한 모듈(adapter-sql)에 가두어, 파서의 판단(문장 구조)이 다른 곳으로 새지 않게 한다. 다른 곳은 application 의
+   * SqlInspector 포트만 쓴다. 실행하는 SQL 은 원문이며 파서가 다시 찍어 낸 글이 아니다.
+   */
+  public ArchRule r12OnlyTheSqlAdapterUsesJsqlparser() {
+    return noClasses()
+        .that()
+        .resideInAPackage(root + "..")
+        .and()
+        .resideOutsideOfPackage(root + ".adapter.sql..")
+        .should()
+        .dependOnClassesThat()
+        .resideInAPackage("net.sf.jsqlparser..")
+        .because("R12: SQL 파서(JSqlParser)는 adapter-sql 에만 둔다");
   }
 
   /** R7 루트 아래의 모든 클래스는 domain, application, adapter, app 중 한 곳에 있다. */

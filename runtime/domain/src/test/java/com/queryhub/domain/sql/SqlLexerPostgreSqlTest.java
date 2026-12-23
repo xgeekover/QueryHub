@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.domain.connection.DatabaseType;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -198,6 +199,43 @@ class SqlLexerPostgreSqlTest {
   }
 
   /**
+   * P2-04 C3-R2: PgJDBC 는 E 문자열의 {@code ''} 에서 닫고 표준 문자열로 다시 연다. 그 뒤의 역슬래시 가운데 경계를 바꾸는 것은 따옴표를 숨기는
+   * {@code \'} 뿐이다 ({@code \n}, {@code \\} 는 서버와 드라이버가 같은 곳에서 닫는다). 그래서 {@code ''} 뒤의 다른 역슬래시는 받는다.
+   */
+  @Test
+  void anEscapeStringWithABackslashAfterADoubledQuoteIsAcceptedUnlessTheBackslashEscapesAQuote() {
+    NamedParameterSql dont = parse("SELECT E'Don''t\\n' AS s");
+    assertThat(dont.findings()).isEmpty();
+    assertThat(dont.statementCount()).isEqualTo(1);
+
+    for (String sql :
+        List.of(
+            "SELECT E'a''\\n' ; DROP TABLE t; --'",
+            "SELECT E'a''\\\\' ; DROP TABLE t; --'",
+            "SELECT E'it''s \\t :x' || :y FROM t")) {
+      NamedParameterSql parsed = parse(sql);
+
+      assertThat(parsed.findings()).as(sql).isEmpty();
+    }
+    assertThat(parse("SELECT E'a''\\n' ; DROP TABLE t; --'").statementCount()).isEqualTo(2);
+    assertThat(names(parse("SELECT E'it''s \\t :x' || :y FROM t"))).containsExactly("y");
+
+    // 따옴표를 숨기는 역슬래시: 서버는 E 문자열을 잇고 드라이버는 \ 뒤의 ' 에서 닫는다. \\\' 의 셋째 \ 도 그렇다.
+    for (String sql :
+        List.of(
+            "SELECT E'a''\\' ; DROP TABLE t; --'",
+            "SELECT E'a''\\\\\\' ; DROP TABLE t; --'",
+            "SELECT E'a''b\\'' ; DROP TABLE t; --'",
+            "SELECT E'Don''t\\n\\'' AS s")) {
+      NamedParameterSql parsed = parse(sql);
+
+      assertThat(kinds(parsed)).as(sql).contains(SqlLexFindingKind.AMBIGUOUS_QUOTE);
+      assertThat(findingStarts(parsed).get(0)).as(sql).isEqualTo(sql.indexOf("E'"));
+      assertThat(parsed.hasLexicalErrors()).as(sql).isTrue();
+    }
+  }
+
+  /**
    * PgJDBC 는 {@code /*}{@code /} 를 여는 {@code *} 로 바로 닫고, 실행 전에 JDBC 이스케이프({@code {fn ...}})를 고쳐 쓰며
    * 따옴표를 지울 수 있다. 서버에는 <code>&#123;</code> 토큰이 없다.
    */
@@ -252,6 +290,29 @@ class SqlLexerPostgreSqlTest {
     assertThat(parse("SELECT 1;\u00a0").statementCount()).isEqualTo(2);
     assertThat(parse("SELECT 1;\u2003").statementCount()).isEqualTo(2);
     assertThat(parse("SELECT 1; \t\n").statementCount()).isEqualTo(1);
+  }
+
+  /**
+   * P2-04 C3-R1 (리뷰 cycle 3 R1): PgJDBC 는 SQL 을 {@code String.getBytes(UTF_8)} 로 보내고 Java 는 홀로 남은
+   * 서로게이트를 {@code ?} 로 바꾼다. 렉서와 PgJDBC 에게 U+D83D 는 식별자 글자라 {@code E'} 를 열지 않지만, 서버는 {@code ?E'\' '}
+   * 를 E 문자열로 읽어 {@code ;} 뒤의 {@code DROP TABLE t} 를 본다. 그래서 짝이 맞지 않는 서로게이트는 렉서 오류다.
+   */
+  @Test
+  void theC3R1LoneSurrogateBeforeAnEscapeStringIsALexicalError() {
+    String sql = "SELECT '{}'::jsonb \ud83dE'\\' '; DROP TABLE t; --'";
+    NamedParameterSql parsed = parse(sql);
+
+    assertThat(kinds(parsed)).containsExactly(SqlLexFindingKind.UNPAIRED_SURROGATE);
+    assertThat(findingStarts(parsed)).containsExactly(sql.indexOf('\ud83d'));
+    assertThat(parsed.hasLexicalErrors()).isTrue();
+    assertThatThrownBy(parsed::toJdbc)
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessage(NamedParameterSql.HAS_FINDINGS);
+
+    // 서버가 받는 글: 서로게이트가 ? 가 되고, 렉서도 그 글에서는 문장 둘을 센다.
+    String wire = new String(sql.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+    assertThat(wire).isEqualTo("SELECT '{}'::jsonb ?E'\\' '; DROP TABLE t; --'");
+    assertThat(parse(wire).statementCount()).isEqualTo(2);
   }
 
   @Test

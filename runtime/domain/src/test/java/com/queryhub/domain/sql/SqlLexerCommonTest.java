@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.domain.connection.DatabaseType;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -188,7 +189,7 @@ class SqlLexerCommonTest {
   }
 
   @Test
-  void onlyUnterminatedInputBadQuoteDelimitersAndAmbiguousQuotesAreLexicalErrors() {
+  void onlyUnreadableInputAndPlacesTheServerMayReadDifferentlyAreLexicalErrors() {
     assertThat(SqlLexFindingKind.values())
         .filteredOn(SqlLexFindingKind::isLexicalError)
         .containsExactlyInAnyOrder(
@@ -197,6 +198,100 @@ class SqlLexerCommonTest {
             SqlLexFindingKind.UNTERMINATED_COMMENT,
             SqlLexFindingKind.UNTERMINATED_DOLLAR_QUOTE,
             SqlLexFindingKind.INVALID_QUOTE_DELIMITER,
-            SqlLexFindingKind.AMBIGUOUS_QUOTE);
+            SqlLexFindingKind.AMBIGUOUS_QUOTE,
+            SqlLexFindingKind.UNPAIRED_SURROGATE,
+            SqlLexFindingKind.AMBIGUOUS_COMMENT_END);
+  }
+
+  // ---- P2-04 AC1 (C3-R1): 짝이 맞지 않는 서로게이트 ----
+
+  private static final String LONE_HIGH = "\ud83d";
+  private static final String LONE_LOW = "\ude00";
+  private static final String PAIR = "😀"; // U+1F600
+
+  /** {@code ~} 자리에 서로게이트를 넣는 틀: 처음, 끝, 코드(낱말 안과 낱말 사이), 문자열, 따옴표 식별자, 줄·블록 주석. */
+  private static final List<String> COMMON_SPOTS =
+      List.of(
+          "~SELECT 1",
+          "SELECT 1~",
+          "SELECT a~b FROM t",
+          "SELECT 1 ~ FROM t",
+          "SELECT 'a~b' FROM t",
+          "SELECT \"a~b\" FROM t",
+          "SELECT 1 -- a~b\nFROM t",
+          "SELECT 1 /* a~b */ FROM t");
+
+  /** 그 방언에만 있는 숨기는 곳: 따옴표 식별자, 달러 인용, E 문자열, q-quote. */
+  private static List<String> spots(DatabaseType type) {
+    List<String> dialect =
+        switch (type) {
+          case MARIADB -> List.of("SELECT `a~b` FROM t", "SELECT # a~b\n1");
+          case POSTGRESQL -> List.of("SELECT $$a~b$$", "SELECT $q$a~b$q$", "SELECT E'a~b'");
+          case ORACLE -> List.of("SELECT q'[a~b]' FROM dual", "SELECT N'a~b' FROM dual");
+          case MSSQL -> List.of("SELECT [a~b] FROM t", "SELECT N'a~b' FROM t");
+        };
+    List<String> all = new ArrayList<>(COMMON_SPOTS);
+    all.addAll(dialect);
+    return all;
+  }
+
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void aLoneHighOrLowSurrogateAnywhereIsOneUnpairedSurrogateAtItsIndex(DatabaseType type) {
+    for (String spot : spots(type)) {
+      for (String lone : List.of(LONE_HIGH, LONE_LOW)) {
+        String sql = spot.replace("~", lone);
+        NamedParameterSql parsed = parse(type, sql);
+
+        assertThat(kinds(parsed))
+            .as("%s %s", type, spot)
+            .containsExactly(SqlLexFindingKind.UNPAIRED_SURROGATE);
+        assertThat(findingStarts(parsed))
+            .as("%s %s", type, spot)
+            .containsExactly(spot.indexOf('~'));
+        assertThat(parsed.findings().get(0).kind().isLexicalError()).isTrue();
+        assertThat(parsed.hasLexicalErrors()).as("%s %s", type, spot).isTrue();
+        assertThatThrownBy(parsed::toJdbc)
+            .as("%s %s", type, spot)
+            .isExactlyInstanceOf(IllegalStateException.class)
+            .hasMessage(NamedParameterSql.HAS_FINDINGS);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void aSurrogatePairAnywhereIsNoFinding(DatabaseType type) {
+    for (String spot : spots(type)) {
+      String sql = spot.replace("~", PAIR);
+
+      assertThat(parse(type, sql).findings()).as("%s %s", type, spot).isEmpty();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void everyLoneSurrogateIsReportedInPositionOrderAmongTheOtherFindings(DatabaseType type) {
+    // 낮은 것 뒤의 높은 것은 짝이 아니다 (둘 다 홀로), 높은 것 둘 뒤의 낮은 것은 둘째 높은 것과 짝이다.
+    String sql = "SELECT ? " + LONE_LOW + LONE_HIGH + ", :1 " + LONE_HIGH + PAIR + " FROM t";
+    NamedParameterSql parsed = parse(type, sql);
+
+    assertThat(kinds(parsed))
+        .containsExactly(
+            SqlLexFindingKind.POSITIONAL_QUESTION_MARK,
+            SqlLexFindingKind.UNPAIRED_SURROGATE,
+            SqlLexFindingKind.UNPAIRED_SURROGATE,
+            SqlLexFindingKind.NUMBERED_COLON_PLACEHOLDER,
+            SqlLexFindingKind.UNPAIRED_SURROGATE);
+    assertThat(findingStarts(parsed))
+        .containsExactly(
+            sql.indexOf('?'),
+            sql.indexOf(LONE_LOW),
+            sql.indexOf(LONE_LOW) + 1,
+            sql.indexOf(":1"),
+            sql.indexOf(LONE_HIGH + PAIR));
+    // 렉서의 다른 결과(문장 수, 구분자)는 서로게이트와 상관없이 같다.
+    assertThat(parsed.statementCount()).isEqualTo(1);
+    assertThat(parsed.separatorCount()).isZero();
   }
 }

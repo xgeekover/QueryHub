@@ -87,6 +87,44 @@ class SqlLexerOracleTest {
     }
   }
 
+  /**
+   * P2-04 C3-R3: 앞 글자는 코드 포인트로 본다. 이모지(U+1F600, 서로게이트 쌍) 같은 보조 평면의 글자·숫자가 아닌 글자 뒤의 {@code q'} 는 렉서가
+   * 열지만 Oracle 이 그 글자를 식별자에 받으면 열지 않는다. 예전 규칙은 서로게이트를 낱말 글자로 보아 {@code 😀q} 를 한 낱말로 읽고 아무것도 남기지
+   * 않았다.
+   */
+  @Test
+  void aSupplementaryNonLetterBeforeAQuotePrefixIsAnAmbiguousQuote() {
+    String sql = "SELECT 😀q'[ ' ]' ; DROP TABLE t; --' FROM dual";
+    NamedParameterSql parsed = parse(sql);
+
+    assertThat(kinds(parsed)).containsExactly(SqlLexFindingKind.AMBIGUOUS_QUOTE);
+    assertThat(parsed.findings().get(0).start()).isEqualTo(sql.indexOf("q'"));
+    assertThat(parsed.hasLexicalErrors()).isTrue();
+
+    for (String other :
+        List.of(
+            "SELECT 😀nq'< ; >' FROM dual",
+            "SELECT 😀N' ; ' FROM dual",
+            "SELECT x😀Q'{ ; }' FROM dual")) {
+      assertThat(kinds(parse(other))).as(other).containsExactly(SqlLexFindingKind.AMBIGUOUS_QUOTE);
+    }
+  }
+
+  /** 보조 평면의 글자(U+20000)와 숫자(U+1D7CE)는 낱말 글자다: 바로 뒤의 {@code q} 는 낱말의 일부이고 인용을 열지 않는다. */
+  @Test
+  void aSupplementaryLetterOrDigitBeforeAQuotePrefixIsNotAnAmbiguousQuote() {
+    for (String sql :
+        List.of(
+            "SELECT 𠀀q'[x]' FROM dual", "SELECT 𝟎q'[x]' FROM dual", "SELECT 𠀀N'x' FROM dual")) {
+      NamedParameterSql parsed = parse(sql);
+
+      assertThat(kinds(parsed)).as(sql).doesNotContain(SqlLexFindingKind.AMBIGUOUS_QUOTE);
+      assertThat(parsed.findings()).as(sql).isEmpty();
+    }
+    // 낱말 안의 q 이므로 q-quote 가 아니다: '[ ' 와 ' ]' 는 보통 문자열이고 그 사이의 :x 가 보인다.
+    assertThat(names(parse("SELECT 𠀀q'[ ' || :x || ' ]' FROM dual"))).containsExactly("x");
+  }
+
   @Test
   void aLetterOrAsciiCharacterBeforeAQuotePrefixIsNotAnAmbiguousQuote() {
     for (String sql :
