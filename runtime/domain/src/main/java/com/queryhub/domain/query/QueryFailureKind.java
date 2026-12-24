@@ -8,8 +8,9 @@ import com.queryhub.domain.error.ErrorCode;
  * <p>드라이버나 서버의 메시지는 SQL, 값, 내부 이름을 담을 수 있어서 어떤 메시지에도 옮기지 않는다. 분류는 정리된 드라이버 실패의 분류, SQLState, 오류
  * 코드로만 정한다 (adapter-dbprovider 의 QueryFailureClassifier, BACKLOG P112A-8).
  *
- * <p>{@link ErrorCode} 대응: {@link #TIMEOUT} 은 {@link ErrorCode#QUERY_TIMEOUT}, 나머지는 {@link
- * ErrorCode#QUERY_FAILED}. Phase 1 의 조회 경로는 내부 전용이라 HTTP 응답이 없다 (사람의 결정 Q1 「내부 전용 (권장)」).
+ * <p>{@link ErrorCode} 대응: {@link #TIMEOUT} 은 {@link ErrorCode#QUERY_TIMEOUT}, {@link
+ * #SQL_REJECTED} 는 {@link ErrorCode#SQL_REJECTED}, 나머지는 {@link ErrorCode#QUERY_FAILED}. Phase 1 의
+ * 조회 경로는 내부 전용이라 HTTP 응답이 없다 (사람의 결정 Q1 「내부 전용 (권장)」).
  */
 public enum QueryFailureKind {
   /** 조회가 제한 시간 안에 끝나지 않았다 (문장 제한 시간, 서버의 취소, 행 사이의 전체 기한). */
@@ -33,7 +34,13 @@ public enum QueryFailureKind {
    * 이 버전은 이 DB 종류에서 조회하지 않는다 (조회할 수 있는 종류 밖이거나 Provider 가 읽기 전용 실행을 하지 않는다. P1-12c 부터 네 종류 모두
    * 조회한다).
    */
-  UNSUPPORTED_DATABASE_TYPE("이 버전은 아직 이 DB 종류에서 조회하지 못합니다.", ErrorCode.QUERY_FAILED);
+  UNSUPPORTED_DATABASE_TYPE("이 버전은 아직 이 DB 종류에서 조회하지 못합니다.", ErrorCode.QUERY_FAILED),
+  /**
+   * SQL 검사기가 SQL 을 거부했다 (P2-05, ADR-036). 복호화, 풀, 드라이버보다 먼저 거부하므로 DB 에 닿지 않았다. 이유는 {@link
+   * QueryFailedException#rejectionReason()} 이고, 이 분류의 예외는 {@link QueryFailedException#sqlRejected}
+   * 로만 만든다.
+   */
+  SQL_REJECTED("SQL 검사를 통과하지 못했습니다. SELECT 문장 하나만 실행할 수 있습니다.", ErrorCode.SQL_REJECTED);
 
   private final String message;
   private final ErrorCode errorCode;

@@ -29,9 +29,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Spring MVC 안의 오류(GlobalExceptionHandler)와 서블릿 컨테이너 수준의 오류(필터 예외 -> /error ->
  * QueryHubErrorController)가 같은 형식을 쓰는지, 그리고 내부 정보가 응답에 새지 않는지 본다.
  *
- * <p>오류 코드는 22개다(P1-09 F6, 코드와 상태의 전체 표는 adapter-web 의 ErrorHttpStatusTest). 여기의 오류 응답은 모두
- * error.field 가 없는 형식이다: {@link LocalHttp#assertErrorEnvelope} 가 error 의 키를 정확히 code, message,
- * requestId 로 본다. field 가 붙는 응답은 연결 API 시험이 실제 HTTP 로 본다.
+ * <p>오류 코드는 23개다(P1-09 F6, P2-05 가 SQL_REJECTED 를 더했다. 코드와 상태의 전체 표는 adapter-web 의
+ * ErrorHttpStatusTest). 여기의 오류 응답은 모두 error.field 가 없는 형식이다: {@link LocalHttp#assertErrorEnvelope}
+ * 가 error 의 키를 정확히 code, message, requestId 로 본다. field 가 붙는 응답은 연결 API 시험이 실제 HTTP 로 본다.
  */
 @QueryHubWebTest
 @ExtendWith(OutputCaptureExtension.class)

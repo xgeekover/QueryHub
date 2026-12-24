@@ -2,17 +2,17 @@ package com.queryhub.adapter.sql;
 
 import static com.queryhub.adapter.sql.InspectorCorpus.accept;
 import static com.queryhub.adapter.sql.InspectorCorpus.reject;
-import static com.queryhub.application.sql.SqlRejectionReason.DATA_MODIFYING_CTE;
-import static com.queryhub.application.sql.SqlRejectionReason.EMPTY_SQL;
-import static com.queryhub.application.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
-import static com.queryhub.application.sql.SqlRejectionReason.INVALID_PARAMETER_NAME;
-import static com.queryhub.application.sql.SqlRejectionReason.LEXICAL_ERROR;
-import static com.queryhub.application.sql.SqlRejectionReason.LOCKING_CLAUSE;
-import static com.queryhub.application.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
-import static com.queryhub.application.sql.SqlRejectionReason.NOT_SELECT;
-import static com.queryhub.application.sql.SqlRejectionReason.PARSE_FAILED;
-import static com.queryhub.application.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
-import static com.queryhub.application.sql.SqlRejectionReason.SELECT_INTO;
+import static com.queryhub.domain.sql.SqlRejectionReason.DATA_MODIFYING_CTE;
+import static com.queryhub.domain.sql.SqlRejectionReason.EMPTY_SQL;
+import static com.queryhub.domain.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
+import static com.queryhub.domain.sql.SqlRejectionReason.INVALID_PARAMETER_NAME;
+import static com.queryhub.domain.sql.SqlRejectionReason.LEXICAL_ERROR;
+import static com.queryhub.domain.sql.SqlRejectionReason.LOCKING_CLAUSE;
+import static com.queryhub.domain.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
+import static com.queryhub.domain.sql.SqlRejectionReason.NOT_SELECT;
+import static com.queryhub.domain.sql.SqlRejectionReason.PARSE_FAILED;
+import static com.queryhub.domain.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
+import static com.queryhub.domain.sql.SqlRejectionReason.SELECT_INTO;
 
 import com.queryhub.adapter.sql.InspectorCorpus.Case;
 import com.queryhub.domain.connection.DatabaseType;
@@ -329,6 +329,22 @@ class SqlInspectorPostgreSqlCorpusTest {
             "SELECT pg_try_advisory_xact_lock(1)",
             FORBIDDEN_FUNCTION),
         reject(PG, "R9 txid_current", "SELECT txid_current()", FORBIDDEN_FUNCTION),
+        reject(
+            PG,
+            "A-R1 x.ts_stat",
+            "SELECT x.ts_stat FROM concat('SELECT to_tsvector(''a'')') x",
+            FORBIDDEN_FUNCTION),
+        reject(
+            PG,
+            "A-R1 (식).pg_read_file",
+            "SELECT ('/etc/passwd'::text).pg_read_file",
+            FORBIDDEN_FUNCTION),
+        reject(
+            PG,
+            "A-R1 (x).ts_stat.word",
+            "SELECT (x).ts_stat.word FROM concat('SELECT 1') x",
+            FORBIDDEN_FUNCTION),
+        reject(PG, "A-R1 :p.pg_sleep", "SELECT :p.pg_sleep", FORBIDDEN_FUNCTION),
         reject(PG, "R9 pg_stat_reset", "SELECT pg_stat_reset()", FORBIDDEN_FUNCTION),
         reject(
             PG,

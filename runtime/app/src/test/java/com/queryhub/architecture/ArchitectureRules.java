@@ -5,7 +5,11 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
 import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
 
+import com.queryhub.adapter.dbprovider.HikariConnectionPools;
+import com.queryhub.application.connection.ConnectionCatalog;
+import com.queryhub.application.query.QueryExecutor;
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.lang.ArchRule;
@@ -16,8 +20,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 아키텍처 규칙 R1~R12 (P0-A FR-04, P0-B 가 R8 을, P1-03 이 R9 를, P1-04 가 R10 을, P1-07 이 R11 과 R8 의 Boot
- * JDBC·Flyway 패키지를, P2-04 가 R12 를 더했다).
+ * 아키텍처 규칙 R1~R13 (P0-A FR-04, P0-B 가 R8 을, P1-03 이 R9 를, P1-04 가 R10 을, P1-07 이 R11 과 R8 의 Boot
+ * JDBC·Flyway 패키지를, P2-04 가 R12 를, P2-05 가 R13 을 더했다).
  *
  * <p>루트 패키지를 받는다. 운영 코드에는 {@code com.queryhub} 를, 자기 검사(ArchitectureRulesSelfTest)에는 고의 위반 클래스가 있는
  * {@code com.queryhub.archfixture} 를 넣어 같은 규칙을 적용한다. 그래서 규칙이 실제로 실패할 수 있음을 증명할 수 있다.
@@ -296,6 +300,56 @@ public final class ArchitectureRules {
         .dependOnClassesThat()
         .resideInAPackage("net.sf.jsqlparser..")
         .because("R12: SQL 파서(JSqlParser)는 adapter-sql 에만 둔다");
+  }
+
+  /**
+   * R13 업무 DB 로 SQL 을 보내는 길은 조회 유스케이스 하나다 (P2-05). 규칙이 보는 것은 다음 세 메서드의 호출과 메서드 참조뿐이다.
+   *
+   * <ul>
+   *   <li>조회 실행기({@link QueryExecutor#execute})와 조회용 풀 열기({@link
+   *       ConnectionCatalog#openPoolForQuery})는 조회 유스케이스
+   *       (root.application.query.RunReadOnlyQueryUseCase)만 부른다. 실행기는 SQL 을 검사하지 않는다.
+   *   <li>열린 풀의 연결을 그대로 주는 {@link HikariConnectionPools#getConnection} 은 root.adapter.dbprovider 와
+   *       그 아래 패키지만 부른다 (cycle 2): 그 연결에는 검사도, 읽기 전용 트랜잭션도, 따옴표 모드의 고정도 없다.
+   * </ul>
+   *
+   * <p>보지 않는 것: root.adapter.dbprovider 안의 코드 (접속 시험과 실행기가 연결을 직접 쓴다), 리플렉션, {@link
+   * HikariConnectionPools} 를 거치지 않는 연결 (드라이버와 JDBC 를 쓰는 자리는 R6, R8 이 정한다).
+   *
+   * <p>구현 클래스의 이름으로 부르는 것과 메서드 참조도 잡는다. 대상 형식은 문자열이 아니라 클래스로 적어서 이름을 바꾸면 컴파일이 실패한다 (규칙이 조용히 비지
+   * 않는다).
+   */
+  public ArchRule r13OnlyTheQueryUseCaseRunsQueries() {
+    String queryUseCase = root + ".application.query.RunReadOnlyQueryUseCase";
+    DescribedPredicate<JavaAccess<?>> uninspectedPath =
+        DescribedPredicate.describe(
+            "QueryExecutor.execute or ConnectionCatalog.openPoolForQuery outside "
+                + queryUseCase
+                + ", or HikariConnectionPools.getConnection outside "
+                + dbprovider(),
+            access -> {
+              JavaClass owner = access.getTargetOwner();
+              JavaClass caller = access.getOriginOwner();
+              boolean runsAQuery =
+                  (access.getName().equals("execute") && owner.isAssignableTo(QueryExecutor.class))
+                      || (access.getName().equals("openPoolForQuery")
+                          && owner.isAssignableTo(ConnectionCatalog.class));
+              boolean takesAConnection =
+                  access.getName().equals("getConnection")
+                      && owner.isAssignableTo(HikariConnectionPools.class);
+              return (runsAQuery && !caller.getName().equals(queryUseCase))
+                  || (takesAConnection && !isDbprovider(caller.getPackageName()));
+            });
+    return noClasses()
+        .that()
+        .resideInAPackage(root + "..")
+        .should()
+        .accessTargetWhere(uninspectedPath)
+        .because("R13: SQL 검사를 거치지 않고 조회를 실행하는 길을 두지 않는다");
+  }
+
+  private boolean isDbprovider(String packageName) {
+    return packageName.equals(dbprovider()) || packageName.startsWith(dbprovider() + ".");
   }
 
   /** R7 루트 아래의 모든 클래스는 domain, application, adapter, app 중 한 곳에 있다. */

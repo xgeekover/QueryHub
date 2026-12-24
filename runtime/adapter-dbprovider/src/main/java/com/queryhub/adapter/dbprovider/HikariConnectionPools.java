@@ -60,7 +60,11 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
   /** {@link #open} 으로 버전 없이 연 풀의 버전. 저장된 행의 버전은 1 부터라서 어느 행 버전과도 같지 않다. */
   static final long UNVERSIONED = 0;
 
-  private record Pool(HikariDataSource dataSource, DriverConnectDataSource source, long version) {
+  private record Pool(
+      HikariDataSource dataSource,
+      DriverConnectDataSource source,
+      DatabaseType type,
+      long version) {
     void close() {
       try {
         dataSource.close();
@@ -144,7 +148,7 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
       source.close();
       throw failure;
     }
-    pools.put(id, new Pool(dataSource, source, version));
+    pools.put(id, new Pool(dataSource, source, settings.type(), version));
   }
 
   private HikariConfig config(
@@ -201,11 +205,16 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
   /**
    * 조회 경로용 (P1-12b F13): {@link #getConnection} 처럼 빌리고, 연결을 준 풀에서 그 연결을 내보낼 수 있게 한다.
    *
-   * @throws IllegalStateException 열린 풀이 없으면
+   * <p>풀은 저장된 행의 접속 정보로 열리므로, 조회가 유스케이스에서 여기까지 오는 사이에 행의 DB 종류가 바뀌고 다른 조회가 그 풀을 열 수 있다. 그러면 SQL 은
+   * 앞의 DB 종류의 규칙으로 검사했는데 다른 DB 로 간다. 그래서 풀의 종류가 검사한 종류와 다르면 연결을 빌리지 않는다 (P2-05 cycle 2). 종류와 풀은 한
+   * 잠금 안에서 함께 읽으므로 그 뒤에 풀이 바뀌어도 연결은 확인한 종류의 풀에서만 온다.
+   *
+   * @param type SQL 을 검사한 DB 종류
+   * @throws IllegalStateException 열린 풀이 없거나 그 풀의 DB 종류가 type 이 아니면
    * @throws SQLException {@link #getConnection} 과 같다
    */
-  Lease lease(ConnectionId id) throws SQLException {
-    HikariDataSource owner = dataSource(id);
+  Lease lease(ConnectionId id, DatabaseType type) throws SQLException {
+    HikariDataSource owner = dataSource(id, Objects.requireNonNull(type, "type"));
     return new Lease(owner, owner.getConnection());
   }
 
@@ -269,6 +278,17 @@ public final class HikariConnectionPools implements ConnectionPools, AutoCloseab
   @Override
   public void close() {
     closeAll();
+  }
+
+  /** 그 DB 종류로 연 풀. 종류가 다르면 열린 풀이 없는 것과 같다. */
+  private synchronized HikariDataSource dataSource(ConnectionId id, DatabaseType type) {
+    HikariDataSource open = dataSource(id);
+    DatabaseType opened = pools.get(id).type();
+    if (opened != type) {
+      throw new IllegalStateException(
+          "접속 풀의 DB 종류가 다르다: " + id + ", " + opened + " (조회 " + type + ")");
+    }
+    return open;
   }
 
   /** 테스트와 같은 패키지 코드용: 열린 풀. */

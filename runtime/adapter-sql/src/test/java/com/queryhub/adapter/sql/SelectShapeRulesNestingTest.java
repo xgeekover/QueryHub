@@ -4,8 +4,8 @@ import static com.queryhub.adapter.sql.InspectorCorpus.INSPECTOR;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.application.sql.SqlInspection;
-import com.queryhub.application.sql.SqlRejectionReason;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Stream;

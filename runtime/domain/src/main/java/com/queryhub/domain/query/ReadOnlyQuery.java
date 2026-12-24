@@ -16,7 +16,7 @@ import java.time.Duration;
  *   <li>SQL 은 비어 있지 않아야 한다. {@link #toString()} 은 SQL 을 보이지 않는다 (길이만).
  * </ul>
  *
- * @param sql 실행할 SQL (매개변수 없음, Phase 1 은 파서가 없다)
+ * @param sql 실행할 SQL 원문 (매개변수 없음. 조회 유스케이스가 실행 전에 검사한다, P2-05)
  * @param timeout 제한 시간 (초 단위로 올림한 값)
  * @param maxRows 소비자에게 줄 최대 행 수
  * @param fetchSize 드라이버가 한 번에 가져올 행 수

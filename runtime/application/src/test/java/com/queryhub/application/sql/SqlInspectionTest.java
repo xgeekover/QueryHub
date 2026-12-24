@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.ParameterName;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;

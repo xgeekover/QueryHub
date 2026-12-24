@@ -3,15 +3,15 @@ package com.queryhub.adapter.sql;
 import static com.queryhub.adapter.sql.InspectorCorpus.INSPECTOR;
 import static com.queryhub.adapter.sql.InspectorCorpus.accept;
 import static com.queryhub.adapter.sql.InspectorCorpus.reject;
-import static com.queryhub.application.sql.SqlRejectionReason.EMPTY_SQL;
-import static com.queryhub.application.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
-import static com.queryhub.application.sql.SqlRejectionReason.LEXICAL_ERROR;
-import static com.queryhub.application.sql.SqlRejectionReason.LOCKING_CLAUSE;
-import static com.queryhub.application.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
-import static com.queryhub.application.sql.SqlRejectionReason.NOT_SELECT;
-import static com.queryhub.application.sql.SqlRejectionReason.PARSE_FAILED;
-import static com.queryhub.application.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
-import static com.queryhub.application.sql.SqlRejectionReason.SELECT_INTO;
+import static com.queryhub.domain.sql.SqlRejectionReason.EMPTY_SQL;
+import static com.queryhub.domain.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
+import static com.queryhub.domain.sql.SqlRejectionReason.LEXICAL_ERROR;
+import static com.queryhub.domain.sql.SqlRejectionReason.LOCKING_CLAUSE;
+import static com.queryhub.domain.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
+import static com.queryhub.domain.sql.SqlRejectionReason.NOT_SELECT;
+import static com.queryhub.domain.sql.SqlRejectionReason.PARSE_FAILED;
+import static com.queryhub.domain.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
+import static com.queryhub.domain.sql.SqlRejectionReason.SELECT_INTO;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.adapter.sql.InspectorCorpus.Case;
@@ -34,7 +34,9 @@ import org.junit.jupiter.params.provider.MethodSource;
  * A R6).
  *
  * <p>T-SQL 은 문장 사이에 구분자가 없어도 된다. 따옴표 없는 별칭이 T-SQL 예약어이면 다음 문장이므로 NOT_SELECT 다 (review A R7). {@link
- * #RESERVED_KEYWORDS} 는 Microsoft 의 예약어 목록을 이 시험이 따로 적어 둔 사본이다.
+ * #RESERVED_KEYWORDS} 는 Microsoft 의 예약어 목록을 이 시험이 따로 적어 둔 사본이다. JSqlParser 가 다음 문장을 피연산자로 읽는 글은
+ * {@link SecondStatementSweepTest} 가, 그것을 막는 두 겹은 {@link SqlServerSelectRulesTest} 가 본다 (P2-05
+ * cycle 3).
  */
 class SqlInspectorSqlServerCorpusTest {
 
@@ -127,7 +129,7 @@ class SqlInspectorSqlServerCorpusTest {
         accept(
             MS,
             "uncalled columns named like forbidden names",
-            "SELECT xp_cmdshell, openquery FROM t"),
+            "SELECT xp_cmdshell, [openquery] FROM t"),
         // P2-04 cycle 2 (review A R6·R7): 힌트·예약어 규칙 곁의 받는 구문.
         accept(MS, "OPTION (MAXDOP 1)", "SELECT a FROM t OPTION (MAXDOP 1)"),
         accept(MS, "alias then WITH (NOLOCK)", "SELECT a FROM t AS x WITH (NOLOCK)"),
@@ -141,7 +143,180 @@ class SqlInspectorSqlServerCorpusTest {
         accept(
             MS,
             "APPLY with a bare column and a literal",
-            "SELECT a, x.value FROM t CROSS APPLY string_split(s, ',') x"));
+            "SELECT a, x.value FROM t CROSS APPLY string_split(s, ',') x"),
+        // P2-05 cycle 3, AC22: 낱말의 겹과 모양의 겹 곁의 받는 구문.
+        accept(
+            MS,
+            "parameters named like reserved words",
+            "SELECT a FROM t WHERE a = :end AND b BETWEEN :from AND :to AND c IN (:select)",
+            "end",
+            "from",
+            "to",
+            "select"),
+        accept(MS, "DISTINCT and TOP", "SELECT DISTINCT TOP (5) a FROM t"),
+        accept(MS, "TOP WITH TIES", "SELECT TOP 5 WITH TIES a FROM t ORDER BY a"),
+        accept(MS, "TOP then a subquery", "SELECT TOP 5 (SELECT MAX(b) FROM u) AS m, a FROM t"),
+        accept(MS, "INNER MERGE JOIN", "SELECT t.a FROM t INNER MERGE JOIN u ON t.a = u.a"),
+        accept(
+            MS,
+            "join hints LOOP and HASH",
+            "SELECT t.a FROM t INNER LOOP JOIN u ON t.a = u.a LEFT OUTER HASH JOIN v ON v.a "
+                + "= t.a"),
+        accept(
+            MS,
+            "all kinds of joins",
+            "SELECT * FROM t LEFT JOIN u ON t.a = u.a RIGHT OUTER JOIN v ON v.a = t.a FULL "
+                + "JOIN w ON w.a = t.a CROSS JOIN x"),
+        accept(
+            MS,
+            "two CTEs with columns",
+            "WITH c (a) AS (SELECT 1), d (b) AS (SELECT a FROM c) SELECT a, b FROM c, d"),
+        accept(MS, "CTE, then a parenthesized SELECT", "WITH c AS (SELECT 1 a) (SELECT a FROM c)"),
+        accept(
+            MS,
+            "UNION, EXCEPT, INTERSECT",
+            "SELECT a FROM t UNION SELECT a FROM u EXCEPT SELECT a FROM v INTERSECT SELECT "
+                + "a FROM w"),
+        accept(
+            MS, "parenthesized UNION", "(SELECT a FROM t) UNION ALL (SELECT a FROM u) ORDER BY a"),
+        accept(
+            MS,
+            "nested CASE",
+            "SELECT CASE a WHEN 1 THEN CASE WHEN b = 1 THEN 2 END ELSE CASE c WHEN 1 THEN 3 "
+                + "END END AS s FROM t"),
+        accept(
+            MS,
+            "window frame",
+            "SELECT SUM(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING "
+                + "AND CURRENT ROW) FROM t"),
+        accept(
+            MS,
+            "named window, IGNORE NULLS",
+            "SELECT LAST_VALUE(a) IGNORE NULLS OVER w FROM t WINDOW w AS (PARTITION BY b "
+                + "ORDER BY c)"),
+        accept(
+            MS,
+            "OFFSET…FETCH of a UNION",
+            "SELECT a FROM t UNION SELECT a FROM u ORDER BY a OFFSET 0 ROWS FETCH FIRST 1 "
+                + "ROW ONLY"),
+        accept(
+            MS,
+            "OFFSET and FETCH subqueries",
+            "SELECT a FROM t ORDER BY a OFFSET (SELECT 5) ROWS FETCH NEXT (SELECT 5) ROWS "
+                + "ONLY"),
+        accept(
+            MS,
+            "PIVOT",
+            "SELECT * FROM (SELECT a, b FROM t) s PIVOT (SUM(a) FOR b IN ([1], [2])) AS p"),
+        accept(MS, "UNPIVOT", "SELECT * FROM t UNPIVOT (v FOR c IN (x, y)) AS u"),
+        accept(MS, "TABLESAMPLE", "SELECT a FROM t TABLESAMPLE SYSTEM (10 PERCENT) REPEATABLE (5)"),
+        accept(
+            MS,
+            "WITH (NOLOCK, INDEX) on two tables",
+            "SELECT t.a FROM t WITH (NOLOCK, INDEX(i)) JOIN u WITH (NOLOCK) ON t.a = u.a"),
+        accept(
+            MS,
+            "OPTION (MERGE JOIN, HASH UNION)",
+            "SELECT a FROM t OPTION (MERGE JOIN, HASH UNION)"),
+        accept(
+            MS,
+            "OPTION (USE HINT)",
+            "SELECT a FROM t OPTION (USE HINT('FORCE_LEGACY_CARDINALITY_ESTIMATION'))"),
+        accept(
+            MS,
+            "OPTION (MAXDOP, USE HINT)",
+            "SELECT a FROM t OPTION (MAXDOP 1, USE HINT('A', 'B'))"),
+        accept(MS, "OPTION (USE PLAN)", "SELECT a FROM t OPTION (USE PLAN N'x')"),
+        accept(
+            MS,
+            "OPTION with plan words",
+            "SELECT a FROM t OPTION (KEEP PLAN, FORCE ORDER, OPTIMIZE FOR UNKNOWN)"),
+        accept(MS, "FOR XML with directives", "SELECT a FROM t FOR XML PATH('r'), ROOT('x'), TYPE"),
+        accept(
+            MS, "FOR JSON PATH", "SELECT a FROM t FOR JSON PATH, ROOT('x'), INCLUDE_NULL_VALUES"),
+        accept(
+            MS,
+            "CAST, CONVERT, TRY_CONVERT",
+            "SELECT CAST(a AS decimal(10, 2)), TRY_CAST(a AS nvarchar(max)), "
+                + "CONVERT(varchar(10), d, 120), TRY_CONVERT(int, a) FROM t"),
+        accept(
+            MS,
+            "CAST to two-word types",
+            "SELECT CAST(a AS double precision), CAST(b AS national char varying(10)) FROM " + "t"),
+        accept(
+            MS,
+            "STRING_AGG WITHIN GROUP",
+            "SELECT STRING_AGG(a, ',') WITHIN GROUP (ORDER BY a) FROM t GROUP BY b"),
+        accept(
+            MS,
+            "PERCENTILE_CONT WITHIN GROUP OVER",
+            "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY a) OVER (PARTITION BY b) "
+                + "FROM t"),
+        accept(
+            MS,
+            "GROUP BY WITH ROLLUP, GROUPING SETS",
+            "SELECT a FROM t GROUP BY GROUPING SETS ((a), ()) UNION ALL SELECT a FROM t "
+                + "GROUP BY a WITH ROLLUP"),
+        accept(
+            MS,
+            "quoted reserved words as names",
+            "SELECT [exec], \"exec\", [select] AS [merge] FROM [order] AS [use]"),
+        accept(
+            MS,
+            "columns named interval, limit and offset",
+            "SELECT a, interval FROM t WHERE limit > 1 AND offset < 3 AND interval = 1 "
+                + "GROUP BY limit"),
+        accept(
+            MS,
+            "qualified columns named interval, limit and offset",
+            "SELECT t.interval, t.limit, t.offset FROM t ORDER BY t.limit, offset, interval"),
+        accept(
+            MS,
+            "aliases interval, offset and nextval",
+            "SELECT a AS interval, b AS offset, c AS nextval FROM t"),
+        accept(MS, "a quoted name prior", "SELECT a AS [prior], [prior].b FROM t AS [prior]"),
+        accept(
+            MS,
+            "date unit words as aliases",
+            "SELECT YEAR(d) year, MONTH(d) AS month, day.k FROM t JOIN dates day ON day.d = "
+                + "t.d"),
+        accept(MS, "a table and a column named value", "SELECT value FROM value v"),
+        accept(
+            MS,
+            "niladic functions",
+            "SELECT CURRENT_TIMESTAMP, CURRENT_USER, SESSION_USER, SYSTEM_USER, USER, "
+                + "@@VERSION, @@IDENTITY"),
+        accept(MS, "IDENTITYCOL and ROWGUIDCOL", "SELECT IDENTITYCOL, ROWGUIDCOL FROM t"),
+        accept(
+            MS,
+            "full-text predicates and functions",
+            "SELECT k.rank FROM CONTAINSTABLE(t, *, 'x') k JOIN t ON CONTAINS(t.a, 'y') OR "
+                + "FREETEXT(t.b, 'z')"),
+        accept(
+            MS,
+            "a table function with DEFAULT",
+            "SELECT * FROM sys.dm_db_index_physical_stats(DB_ID(), DEFAULT, DEFAULT, "
+                + "DEFAULT, DEFAULT) s"),
+        accept(
+            MS,
+            "ALL, ANY, SOME, EXISTS",
+            "SELECT ALL a FROM t WHERE a > ALL (SELECT 1) OR a = ANY (SELECT 2) OR a = SOME "
+                + "(SELECT 3) OR NOT EXISTS (SELECT 4)"),
+        accept(
+            MS,
+            "LIKE ESCAPE, BETWEEN, IS NOT NULL, COLLATE",
+            "SELECT a FROM t WHERE a LIKE 'x!%' ESCAPE '!' AND b BETWEEN 1 AND 2 AND c IS "
+                + "NOT NULL AND d = e COLLATE Latin1_General_CI_AS"),
+        accept(
+            MS,
+            "IS DISTINCT FROM, AT TIME ZONE",
+            "SELECT d AT TIME ZONE 'UTC' FROM t WHERE a IS NOT DISTINCT FROM b"),
+        accept(
+            MS,
+            "xml and JSON functions",
+            "SELECT x.value('(/a)[1]', 'int'), JSON_VALUE(j, '$.a'), JSON_OBJECT('k': a) "
+                + "FROM t CROSS APPLY t.x.nodes('/a') n(c)"),
+        accept(MS, "FOR BROWSE", "SELECT a FROM t FOR BROWSE"));
   }
 
   static List<Case> rejects() {
@@ -293,7 +468,74 @@ class SqlInspectorSqlServerCorpusTest {
         reject(
             MS, "known false reject: ODBC {d '…'} escape", "SELECT {d '2020-01-01'}", PARSE_FAILED),
         reject(
-            MS, "known false reject: ODBC {t '…'} escape", "SELECT {t '10:00:00'}", PARSE_FAILED));
+            MS, "known false reject: ODBC {t '…'} escape", "SELECT {t '10:00:00'}", PARSE_FAILED),
+        // P2-05 cycle 3: JSqlParser 가 이름을 다른 DB 의 연산자나 절로 읽으면 T-SQL 에서 맞는 SELECT 도 거부한다.
+        reject(
+            MS,
+            "known false reject: ORDER BY interval DESC (way out: [interval])",
+            "SELECT a FROM t ORDER BY interval DESC",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: arithmetic on a column named prior (way out: [prior])",
+            "SELECT prior + 1 FROM t",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: a table alias FINAL (way out: [final])",
+            "SELECT a FROM t final",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: a table named ONLY (way out: [only])",
+            "SELECT a FROM only x",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: an alias ISNULL without AS (way out: AS isnull)",
+            "SELECT a isnull FROM t",
+            NOT_SELECT),
+        // JSqlParser 는 조인 힌트 앞의 LEFT·RIGHT 를 표의 별칭으로 읽는다 (review B3-R3).
+        reject(
+            MS,
+            "known false reject: LEFT MERGE JOIN on a table without an alias",
+            "SELECT t.a FROM t LEFT MERGE JOIN u ON t.a = u.a",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: LEFT HASH JOIN on a table without an alias",
+            "SELECT t.a FROM t LEFT HASH JOIN u ON t.a = u.a",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: LEFT LOOP JOIN on a table without an alias",
+            "SELECT t.a FROM t LEFT LOOP JOIN u ON t.a = u.a",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: RIGHT MERGE JOIN on a table without an alias",
+            "SELECT t.a FROM t RIGHT MERGE JOIN u ON t.a = u.a",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: RIGHT HASH JOIN on a table without an alias",
+            "SELECT t.a FROM t RIGHT HASH JOIN u ON t.a = u.a",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: RIGHT LOOP JOIN on a table without an alias",
+            "SELECT t.a FROM t RIGHT LOOP JOIN u ON t.a = u.a",
+            NOT_SELECT),
+        // P2-05 cycle 4 (review A3-R1): 숫자에 붙은 낱말은 서버에게 다음 문장일 수 있다.
+        reject(MS, "A3-R1 1.EDELETE", "SELECT 1.EDELETE FROM t", LEXICAL_ERROR),
+        reject(MS, "A3-R1 .5EDELETE", "SELECT .5EDELETE FROM t", LEXICAL_ERROR),
+        reject(MS, "A3-R1 1.5DELETE", "SELECT 1.5DELETE FROM t", LEXICAL_ERROR),
+        reject(MS, "A3-R1 1.5KILL", "SELECT 1.5KILL", LEXICAL_ERROR),
+        reject(MS, "A3-R1 0xDELETE", "SELECT 0xDELETE FROM t", LEXICAL_ERROR),
+        // review B3-R1: 서버는 sel 이라는 프로시저를 실행한다.
+        reject(MS, "B3-R1 SEL [x]", "SEL [x]", NOT_SELECT),
+        reject(MS, "B3-R1 SEL 1, 2", "SEL 1, 2", NOT_SELECT),
+        reject(MS, "a reserved word as an unquoted column", "SELECT openquery FROM t", NOT_SELECT));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -306,6 +548,35 @@ class SqlInspectorSqlServerCorpusTest {
   @MethodSource("rejects")
   void rejectsEachStatementWithItsPinnedReason(Case c) {
     InspectorCorpus.assertInspects(c);
+  }
+
+  /** 위의 알려진 거짓 거부마다 사용자가 피하는 길: 대괄호로 싸거나 AS 를 쓴다. 조인 힌트는 OUTER 나 표의 별칭을 쓴다. */
+  @Test
+  void theWaysOutOfTheKnownFalseRejectsAreAccepted() {
+    for (String sql :
+        List.of(
+            "SELECT a FROM t ORDER BY [interval] DESC",
+            "SELECT [prior] + 1 FROM t",
+            "SELECT a FROM t [final]",
+            "SELECT a FROM [only] x",
+            "SELECT a AS isnull FROM t",
+            "SELECT [openquery], [key] FROM t",
+            "SELECT t.a FROM t LEFT OUTER MERGE JOIN u ON t.a = u.a",
+            "SELECT x.a FROM t x LEFT MERGE JOIN u ON x.a = u.a",
+            "SELECT t.a FROM t LEFT OUTER HASH JOIN u ON t.a = u.a",
+            "SELECT x.a FROM t x LEFT HASH JOIN u ON x.a = u.a",
+            "SELECT t.a FROM t LEFT OUTER LOOP JOIN u ON t.a = u.a",
+            "SELECT x.a FROM t x LEFT LOOP JOIN u ON x.a = u.a",
+            "SELECT t.a FROM t RIGHT OUTER MERGE JOIN u ON t.a = u.a",
+            "SELECT x.a FROM t x RIGHT MERGE JOIN u ON x.a = u.a",
+            "SELECT t.a FROM t RIGHT OUTER HASH JOIN u ON t.a = u.a",
+            "SELECT x.a FROM t x RIGHT HASH JOIN u ON x.a = u.a",
+            "SELECT t.a FROM t RIGHT OUTER LOOP JOIN u ON t.a = u.a",
+            "SELECT x.a FROM t x RIGHT LOOP JOIN u ON x.a = u.a",
+            "SELECT f((SELECT 1))",
+            "SELECT DATEPART(year, d), CAST(a AS int) FROM t")) {
+      assertThat(INSPECTOR.inspect(MS, sql)).as(sql).isEqualTo(SqlInspection.accept(List.of()));
+    }
   }
 
   @Test

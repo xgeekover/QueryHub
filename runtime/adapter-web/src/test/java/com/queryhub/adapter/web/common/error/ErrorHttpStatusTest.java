@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
 import com.queryhub.domain.error.ErrorCode;
+import com.queryhub.domain.query.QueryFailureKind;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,7 +15,10 @@ import org.springframework.http.HttpStatusCode;
 
 class ErrorHttpStatusTest {
 
-  /** 계약표 (design-brief 5.2, 프로토콜 코드, 관리 API 리소스 코드 P1-09 F6). 22개다. 코드를 더하면 여기에도 더해야 테스트가 통과한다. */
+  /**
+   * 계약표 (design-brief 5.2, 프로토콜 코드, 관리 API 리소스 코드 P1-09 F6, SQL 검사 코드 P2-05). 23개다. 코드를 더하면 여기에도
+   * 더해야 테스트가 통과한다.
+   */
   private static final Map<ErrorCode, Integer> CONTRACT =
       Map.ofEntries(
           entry(ErrorCode.API_NOT_FOUND, 404),
@@ -38,7 +42,8 @@ class ErrorHttpStatusTest {
           entry(ErrorCode.STORE_FAILED, 500),
           entry(ErrorCode.STORED_CONNECTION_INVALID, 409),
           entry(ErrorCode.PASSWORD_KEY_UNKNOWN, 409),
-          entry(ErrorCode.PASSWORD_DAMAGED, 409));
+          entry(ErrorCode.PASSWORD_DAMAGED, 409),
+          entry(ErrorCode.SQL_REJECTED, 400));
 
   /** P1-09 F6: 접속 정보 카탈로그의 실패 분류마다 최종 오류 코드와 HTTP 상태. 테스트가 독립적으로 적은 표다. */
   private static final Map<Kind, Map.Entry<ErrorCode, Integer>> F6 =
@@ -68,7 +73,7 @@ class ErrorHttpStatusTest {
 
   @Test
   void contractCoversExactlyTheDefinedCodes() {
-    assertThat(ErrorCode.values()).hasSize(22);
+    assertThat(ErrorCode.values()).hasSize(23);
     assertThat(CONTRACT.keySet()).containsExactlyInAnyOrder(ErrorCode.values());
   }
 
@@ -86,6 +91,14 @@ class ErrorHttpStatusTest {
     assertThat(ErrorHttpStatus.of(kind.errorCode()).value())
         .as("%s 의 상태", kind)
         .isEqualTo(expected.getValue());
+  }
+
+  /** P2-05 AC6: SQL 검사기의 거부는 분류에서 오류 코드 SQL_REJECTED 로, 그 코드에서 HTTP 400 으로 간다. */
+  @Test
+  void aSqlRejectionIsABadRequest() {
+    assertThat(QueryFailureKind.SQL_REJECTED.errorCode()).isEqualTo(ErrorCode.SQL_REJECTED);
+    assertThat(ErrorHttpStatus.of(QueryFailureKind.SQL_REJECTED.errorCode()).value())
+        .isEqualTo(400);
   }
 
   @Test

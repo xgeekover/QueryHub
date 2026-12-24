@@ -692,8 +692,23 @@ class MariaDbJdbcProviderTest {
     MariaDbJdbcProvider spi = new MariaDbJdbcProvider();
     assertThat(spi.readOnlyMode())
         .isEqualTo(com.queryhub.adapter.dbprovider.ReadOnlyMode.READ_ONLY_TRANSACTION);
-    // P1-12b F13 (사람의 결정 B4): 조회마다 세션을 되돌리는 문장.
-    assertThat(spi.sessionResetStatements()).containsExactly("SET SESSION TRANSACTION READ ONLY");
+    // P1-12b F13 (사람의 결정 B4), P2-05 (사람의 결정 「조회마다 고정」): 조회마다 세션을 되돌리는 문장과 그 순서.
+    assertThat(spi.sessionResetStatements())
+        .containsExactly(
+            "SET SESSION TRANSACTION READ ONLY",
+            "SET SESSION sql_mode = TRIM(BOTH ',' FROM"
+                + " REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE("
+                + "CONCAT(',', @@SESSION.sql_mode, ','),"
+                + " ',ANSI_QUOTES,', ','),"
+                + " ',NO_BACKSLASH_ESCAPES,', ','),"
+                + " ',ANSI,', ','),"
+                + " ',ORACLE,', ','),"
+                + " ',MSSQL,', ','),"
+                + " ',DB2,', ','),"
+                + " ',MAXDB,', ','),"
+                + " ',POSTGRESQL,', ','))");
+    assertThatThrownBy(() -> spi.sessionResetStatements().add("x"))
+        .isInstanceOf(UnsupportedOperationException.class);
     // P1-12b F14 (사람의 결정 B5, Queen 결정): 여러 결과는 행 뒤에. 실패한 조회의 내보내기는 실행기의 규칙이다 (C2-R1).
     assertThat(spi.moreResultsCheck())
         .isEqualTo(com.queryhub.adapter.dbprovider.MoreResultsCheck.AFTER_ROWS);
@@ -705,6 +720,59 @@ class MariaDbJdbcProviderTest {
         .contains(com.queryhub.domain.query.ValueKind.UNSUPPORTED);
     assertThat(spi.valueKind(java.sql.Types.BIGINT, "BIGINT", 19, 0)).isEmpty();
     assertThat(spi.valueKind(java.sql.Types.VARCHAR, "VARCHAR", 10, 0)).isEmpty();
+  }
+
+  /**
+   * P2-05: 따옴표 모드의 고정이 만드는 sql_mode 값. 문장의 글에서 바꾸기({@code ',이름,'} 을 {@code ','} 로)를 차례로 읽어 서버와 같은
+   * 순서로 적용한다. 처음 값들은 mariadb:12.3 이 {@code SET sql_mode} 뒤에 돌려준 {@code @@sql_mode} 의 글이다. 서버에서의 결과는
+   * 통합 시험이 본다.
+   */
+  @ParameterizedTest(name = "[{0}] -> [{1}]")
+  @CsvSource(
+      delimiter = '|',
+      emptyValue = "",
+      value = {
+        "'' | ''",
+        "ANSI_QUOTES | ''",
+        "NO_BACKSLASH_ESCAPES | ''",
+        "ANSI_QUOTES,NO_BACKSLASH_ESCAPES | ''",
+        "ANSI_QUOTES,STRICT_TRANS_TABLES | STRICT_TRANS_TABLES",
+        "ANSI_QUOTES,STRICT_TRANS_TABLES,NO_ZERO_DATE | STRICT_TRANS_TABLES,NO_ZERO_DATE",
+        "REAL_AS_FLOAT,ANSI_QUOTES | REAL_AS_FLOAT",
+        "NO_BACKSLASH_ESCAPES,NO_ENGINE_SUBSTITUTION | NO_ENGINE_SUBSTITUTION",
+        "NO_AUTO_VALUE_ON_ZERO,NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES"
+            + " | NO_AUTO_VALUE_ON_ZERO,STRICT_TRANS_TABLES",
+        "REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ANSI"
+            + " | REAL_AS_FLOAT,PIPES_AS_CONCAT,IGNORE_SPACE",
+        "PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,"
+            + "NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT"
+            + " | PIPES_AS_CONCAT,IGNORE_SPACE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,"
+            + "NO_FIELD_OPTIONS,NO_AUTO_CREATE_USER,SIMULTANEOUS_ASSIGNMENT",
+        "ANSI_QUOTES,POSTGRESQL,ORACLE,MSSQL,DB2,MAXDB,ANSI,NO_BACKSLASH_ESCAPES | ''",
+        "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION"
+            + " | STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,"
+            + "NO_ENGINE_SUBSTITUTION"
+      })
+  void theQuoteModePinRemovesOnlyTheQuoteModes(String before, String after) {
+    java.util.regex.Matcher replacement =
+        java.util.regex.Pattern.compile(", '(,[A-Z0-9_]+,)', ','\\)")
+            .matcher(MariaDbJdbcProvider.QUOTE_MODE_PIN);
+    String modes = "," + before + ",";
+    int replacements = 0;
+    while (replacement.find()) {
+      modes = modes.replace(replacement.group(1), ",");
+      replacements++;
+    }
+    assertThat(replacements).isEqualTo(MariaDbJdbcProvider.QUOTE_SQL_MODES.size());
+    assertThat(modes.replaceAll("^,+|,+$", "")).isEqualTo(after);
+  }
+
+  /** P2-05: 고정 문장은 바꾸기 전의 어느 sql_mode 에서도 같은 뜻으로 읽히는 글만 쓴다. */
+  @Test
+  void theQuoteModePinReadsTheSameUnderEverySqlMode() {
+    assertThat(MariaDbJdbcProvider.QUOTE_MODE_PIN)
+        .as("ANSI_QUOTES, NO_BACKSLASH_ESCAPES, PIPES_AS_CONCAT, EMPTY_STRING_IS_NULL")
+        .doesNotContain("\"", "\\", "||", "''", ";", "?");
   }
 
   /**

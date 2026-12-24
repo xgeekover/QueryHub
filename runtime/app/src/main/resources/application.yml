@@ -58,6 +58,24 @@ management:
         # /actuator/health/liveness, /actuator/health/readiness
         enabled: true
 
+# SQL 원문을 로그에 남기지 않는다 (P2-05). 아래의 라이브러리에는 받은 SQL 을 로그로 남기는 코드가 있다. 진단하려고 logging.level.root 를 DEBUG 나
+# TRACE 로 낮춰도 그 글이 나오지 않게 로거마다 수준을 고정한다. 로거 이름을 적어 직접 낮추면 (logging.level.org.postgresql=trace 등) SQL 과 값이
+# 나온다: 하지 않는다. 드라이버의 WARN 과 ERROR 는 접속, TLS, 설정의 문제라서 남긴다. 드라이버를 올리면 다시 본다.
+# - JSqlParser: 읽은 글의 조각을 INFO 아래로 남기는 자리가 있다. SQL 검사기의 길에서는 지금 0 건이지만 (SqlInspectorNoSqlTextTest) 모두 끈다.
+#   off 는 따옴표가 있어야 문자열이다.
+# - MariaDB Connector/J 3.5.11: DEBUG 로 실행한 SQL 과 서버의 오류 메시지, TRACE 로 주고받은 패킷, INFO 로 다시 실행한 SQL.
+# - pgjdbc 42.7.14 (java.util.logging): FINEST 로 서버에 보낸 SQL (Parse, simple query). 이 앱에서는 TRACE 로 들어온다.
+# - ojdbc17 23.26.3 (java.util.logging): 드라이버의 진단 로그(oracle.jdbc.diagnostic.enableLogging, 기본값 false)를 켜면 SQL 을 남긴다.
+#   수준만 낮춰서는 나오지 않았다. CONFIG 기록은 루트가 DEBUG 이하이면 INFO 로 들어온다.
+# - mssql-jdbc 13.4.0 (java.util.logging): FINE 과 FINER 로 준비하거나 실행한 SQL. (바이트코드로 보았다. 실제 서버에서는 확인하지 않았다)
+logging:
+  level:
+    net.sf.jsqlparser: "off"
+    org.mariadb.jdbc: warn
+    org.postgresql: warn
+    oracle: warn
+    com.microsoft.sqlserver.jdbc: warn
+
 # 관리자 인증 (P1-03, ADR-021). 토큰은 이 파일에 두지 않는다: QUERYHUB_ADMIN_TOKEN 또는 QUERYHUB_ADMIN_TOKEN_FILE 로만 받고,
 # 둘 다 없으면 기동을 거부한다. 명령행 인자, -D, spring.application.json 으로 넘긴 토큰도 거부한다.
 queryhub:

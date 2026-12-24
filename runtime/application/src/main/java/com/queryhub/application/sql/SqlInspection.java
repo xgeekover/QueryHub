@@ -1,6 +1,7 @@
 package com.queryhub.application.sql;
 
 import com.queryhub.domain.sql.ParameterName;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;

@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Test;
  *       새 물리 연결에서 돈다 (cycle 2 까지 이 시험은 실패한 SELECT 가 연결을 지킨다고 보았다).
  *   <li>AC20 (F14, 사람의 결정 B5 「사후 감지+기록 (권장)」): 첫 결과 집합 다음에 결과가 더 있는 호출(MULTIPLE_STATEMENTS)도 연결을
  *       풀에서 내보낸다. 소비자는 아무것도 받지 않는다.
+ *   <li>P2-05 AC19: SQL 을 검사한 DB 종류와 풀의 종류가 다르면 연결을 빌리지 않는다. 열린 풀이 없을 때와 같은 실패(CONNECTION_FAILED)다.
  * </ul>
  */
 class JdbcQueryExecutorPoolTest {
@@ -125,6 +126,61 @@ class JdbcQueryExecutorPoolTest {
       assertThat(next.getAutoCommit()).as("풀이 자동 커밋을 되돌렸다").isTrue();
       assertThat(next.isReadOnly()).isTrue();
     }
+  }
+
+  /**
+   * P2-05 AC19 (review A R3): 조회 A 를 ORACLE 규칙으로 검사한 뒤, 관리자가 그 행을 MARIADB 로 바꾸고 다른 조회가 새 풀을 연다. A 는
+   * 새 풀의 연결을 빌리지 않는다: 드라이버는 접속도 문장도 받지 않고, 실패는 풀이 닫혔을 때와 같다. 같은 풀에서 종류가 맞는 조회는 돈다.
+   */
+  @Test
+  void aQueryNeverRunsOnAPoolOfAnotherDatabaseTypeThanTheInspectedOne() {
+    FakeDriver oracleDriver = new FakeDriver();
+    FakeDriver mariaDriver = new FakeDriver();
+    List<FakeProviderSpi> providers =
+        List.of(
+            new FakeProviderSpi(oracleDriver, DatabaseType.ORACLE, Map.of()),
+            new FakeProviderSpi(mariaDriver, DatabaseType.MARIADB, Map.of()));
+    try (HikariConnectionPools both = new HikariConnectionPools(providers, Duration.ZERO)) {
+      JdbcQueryExecutor onBoth = new JdbcQueryExecutor(both, providers);
+      both.ensureOpen(ID, 1, settings(DatabaseType.ORACLE), JdbcDatabaseProviderTest.password());
+      both.ensureOpen(ID, 2, settings(DatabaseType.MARIADB), JdbcDatabaseProviderTest.password());
+      Recorder refused = new Recorder();
+
+      Throwable mismatch =
+          catchThrowable(
+              () -> onBoth.execute(ID, DatabaseType.ORACLE, ReadOnlyQuery.of(SQL), refused));
+
+      assertThat(mariaDriver.connects).as("종류가 다른 풀의 접속").hasValue(0);
+      assertThat(mariaDriver.connections).isEmpty();
+      assertThat(oracleDriver.connects).hasValue(0);
+      assertThat(refused.rows).isEmpty();
+      assertThat(both.isOpen(ID)).as("다른 조회의 풀은 그대로다").isTrue();
+
+      mariaDriver.resultRows = 1;
+      Recorder accepted = new Recorder();
+      onBoth.execute(ID, DatabaseType.MARIADB, ReadOnlyQuery.of(SQL), accepted);
+      assertThat(accepted.rows).as("대조: 종류가 맞는 조회").hasSize(1);
+      assertThat(mariaDriver.connects).hasValue(1);
+
+      both.close(ID);
+      Throwable notOpen =
+          catchThrowable(
+              () ->
+                  onBoth.execute(ID, DatabaseType.MARIADB, ReadOnlyQuery.of(SQL), new Recorder()));
+      for (Throwable failure : List.of(mismatch, notOpen)) {
+        assertThat(failure)
+            .isInstanceOfSatisfying(
+                QueryFailedException.class,
+                query -> assertThat(query.kind()).isEqualTo(QueryFailureKind.CONNECTION_FAILED))
+            .hasNoCause();
+        assertThat(failure).hasMessage(notOpen.getMessage());
+      }
+    }
+  }
+
+  private static ConnectionSettings settings(DatabaseType type) {
+    return new ConnectionSettings(
+        type, "db.example.com", 5432, "app", "app_user", Duration.ofSeconds(1), 1, Map.of());
   }
 
   /** AC6: SQLTimeoutException 의 클래스는 정리로 사라지지만 분류 TIMEOUT 이 남는다. */

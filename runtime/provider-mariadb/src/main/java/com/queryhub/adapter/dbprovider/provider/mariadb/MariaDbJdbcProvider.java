@@ -74,7 +74,8 @@ import java.util.Set;
  *
  * <p>조회 경로 (P1-12b): 조회마다 읽기 전용 트랜잭션({@link ReadOnlyMode#READ_ONLY_TRANSACTION}, ADR-004 결정 2)이고 풀의
  * 세션 읽기 전용(readOnlyPropagatesToServer)이 한 겹 더 있다. 세션 읽기 전용은 조회마다 {@link #SESSION_READ_ONLY} 로 다시 건다
- * ({@link #sessionResetStatements()}, 사람의 결정 B4). 조회 제한 시간의 오류 코드는 {@link
+ * ({@link #sessionResetStatements()}, 사람의 결정 B4). 이어서 {@link #QUOTE_MODE_PIN} 이 문자열과 식별자의 경계를 바꾸는
+ * {@code sql_mode} 를 세션에서 뺀다 (P2-05, 사람의 결정 「조회마다 고정 (권장)」). 조회 제한 시간의 오류 코드는 {@link
  * #ER_STATEMENT_TIMEOUT}(1969, SQLState 70100 은 공통 분류기가 본다). 형식 훅({@link #valueKind}): BIGINT
  * UNSIGNED 는 long 에 다 들어가지 않으므로 DECIMAL, 공간 형식(GEOMETRY 등)은 UNSUPPORTED. 통합 시험(P1-12b AC9-AC14,
  * mariadb:12.3, Connector/J 3.5.11)이 실제 서버로 확인했다: SELECT SLEEP(5) 는 제한 시간 1 초에 SQLState 70100, 오류
@@ -132,6 +133,37 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
    * 커밋으로 그 트랜잭션을 끝낸다. 이 문장이 그 겹을 조회마다 되살린다.
    */
   static final String SESSION_READ_ONLY = "SET SESSION TRANSACTION READ ONLY";
+
+  /**
+   * 문자열과 식별자의 경계를 바꾸는 sql_mode (P2-05). {@code ANSI_QUOTES} 는 {@code "x"} 를 식별자로, {@code
+   * NO_BACKSLASH_ESCAPES} 는 역슬래시를 보통 글자로 읽게 한다. 나머지는 {@code ANSI_QUOTES} 를 함께 켜는 묶음 모드다
+   * (mariadb:12.3 관찰: 아는 모드 35 개를 하나씩 켜서 이 여섯만 켰다. {@code NO_BACKSLASH_ESCAPES} 를 함께 켜는 묶음은 없었다).
+   * 묶음이 남아 있으면 그 값을 다시 넣을 때 서버가 {@code ANSI_QUOTES} 를 되살리므로 함께 뺀다.
+   */
+  static final List<String> QUOTE_SQL_MODES =
+      List.of(
+          "ANSI_QUOTES",
+          "NO_BACKSLASH_ESCAPES",
+          "ANSI",
+          "ORACLE",
+          "MSSQL",
+          "DB2",
+          "MAXDB",
+          "POSTGRESQL");
+
+  /**
+   * 조회마다 세션의 sql_mode 에서 {@link #QUOTE_SQL_MODES} 를 빼는 문장 (P2-05, 사람의 결정 2026-12-23 「조회마다 고정
+   * (권장)」). SQL 검사기는 이 모드들이 꺼진 규칙(서버의 기본값)으로 글을 읽는다: 켜져 있으면 검사기가 문자열로 본 자리를 서버가 코드로 실행할 수 있다.
+   *
+   * <p>다른 모드({@code STRICT_TRANS_TABLES} 등)는 그대로 둔다. 값의 앞뒤에 쉼표를 붙이고 {@code ,이름,} 을 쉼표 하나로 바꾼 뒤 양 끝의
+   * 쉼표를 뗀다: 처음·가운데·끝의 모드와 빈 값에서 모두 맞는 값이 되고, 다른 이름의 일부({@code ANSI} 와 {@code ANSI_QUOTES})는 건드리지
+   * 않는다. {@code @@sql_mode} 는 모드마다 한 번만 적으므로 한 번씩 바꾸면 된다.
+   *
+   * <p>이 문장은 바꾸기 전의 모드에서 읽히므로 어느 모드에서도 뜻이 같은 글만 쓴다: 문자열은 {@code '...'} 뿐이고 역슬래시와 {@code ||} 가 없다. 빈
+   * 문자열 리터럴도 없다: {@code EMPTY_STRING_IS_NULL} 에서 그 리터럴은 NULL 이라 바꾼 결과도 NULL 이 되고, 서버는 오류 없이 남길 모드까지
+   * 모두 지운다 (mariadb:12.3 관찰).
+   */
+  static final String QUOTE_MODE_PIN = quoteModePinText();
 
   /** ER_STATEMENT_TIMEOUT: max_statement_time 에 걸려 끊긴 문장 (SQLState 70100). */
   static final int ER_STATEMENT_TIMEOUT = 1969;
@@ -310,10 +342,23 @@ public final class MariaDbJdbcProvider implements JdbcProviderSpi {
     return Set.of(ER_STATEMENT_TIMEOUT);
   }
 
-  /** {@link #SESSION_READ_ONLY} 하나. */
+  /**
+   * {@link #SESSION_READ_ONLY}, 그다음 {@link #QUOTE_MODE_PIN}. 쓰기를 막는 겹을 먼저 건다. 따옴표 모드의 고정은 업무 SQL 에
+   * 가장 가까운 자리에 둔다: 그 뒤에는 공통 코드의 {@code SET TRANSACTION READ ONLY} 만 오고 그것은 sql_mode 를 바꾸지 않는다. 두
+   * 문장은 서로의 결과에 기대지 않고, 트랜잭션을 시작하지 않으므로 그 뒤의 {@code SET TRANSACTION READ ONLY} 도 그대로 걸린다. 하나라도 실패하면
+   * 조회 실패다. Connector/J 는 역슬래시 규칙을 서버 상태 비트로 따라가므로 업무 SQL 을 준비하기 전에 고정해야 한다 (틀의 문장은 늘 그 앞이다).
+   */
   @Override
   public List<String> sessionResetStatements() {
-    return List.of(SESSION_READ_ONLY);
+    return List.of(SESSION_READ_ONLY, QUOTE_MODE_PIN);
+  }
+
+  private static String quoteModePinText() {
+    String modes = "CONCAT(',', @@SESSION.sql_mode, ',')";
+    for (String mode : QUOTE_SQL_MODES) {
+      modes = "REPLACE(" + modes + ", '," + mode + ",', ',')";
+    }
+    return "SET SESSION sql_mode = TRIM(BOTH ',' FROM " + modes + ")";
   }
 
   /**

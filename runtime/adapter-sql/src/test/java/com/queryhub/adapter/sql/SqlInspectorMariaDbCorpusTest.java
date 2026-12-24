@@ -2,16 +2,16 @@ package com.queryhub.adapter.sql;
 
 import static com.queryhub.adapter.sql.InspectorCorpus.accept;
 import static com.queryhub.adapter.sql.InspectorCorpus.reject;
-import static com.queryhub.application.sql.SqlRejectionReason.EMPTY_SQL;
-import static com.queryhub.application.sql.SqlRejectionReason.EXECUTABLE_COMMENT;
-import static com.queryhub.application.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
-import static com.queryhub.application.sql.SqlRejectionReason.LEXICAL_ERROR;
-import static com.queryhub.application.sql.SqlRejectionReason.LOCKING_CLAUSE;
-import static com.queryhub.application.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
-import static com.queryhub.application.sql.SqlRejectionReason.NOT_SELECT;
-import static com.queryhub.application.sql.SqlRejectionReason.PARSE_FAILED;
-import static com.queryhub.application.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
-import static com.queryhub.application.sql.SqlRejectionReason.SELECT_INTO;
+import static com.queryhub.domain.sql.SqlRejectionReason.EMPTY_SQL;
+import static com.queryhub.domain.sql.SqlRejectionReason.EXECUTABLE_COMMENT;
+import static com.queryhub.domain.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
+import static com.queryhub.domain.sql.SqlRejectionReason.LEXICAL_ERROR;
+import static com.queryhub.domain.sql.SqlRejectionReason.LOCKING_CLAUSE;
+import static com.queryhub.domain.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
+import static com.queryhub.domain.sql.SqlRejectionReason.NOT_SELECT;
+import static com.queryhub.domain.sql.SqlRejectionReason.PARSE_FAILED;
+import static com.queryhub.domain.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
+import static com.queryhub.domain.sql.SqlRejectionReason.SELECT_INTO;
 
 import com.queryhub.adapter.sql.InspectorCorpus.Case;
 import com.queryhub.domain.connection.DatabaseType;
@@ -170,7 +170,7 @@ class SqlInspectorMariaDbCorpusTest {
         reject(
             MARIA,
             "R2 -- and a no-break space is not a comment",
-            "SELECT 1 -- sleep(5)",
+            "SELECT 1 --\u00A0sleep(5)",
             LEXICAL_ERROR),
         reject(MARIA, "known false reject: R2 1 --1 (arithmetic)", "SELECT 1 --1", LEXICAL_ERROR),
         reject(

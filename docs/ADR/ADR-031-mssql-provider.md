@@ -2,7 +2,7 @@
 
 - 상태: 승인됨 (사람의 승인 2026-12-19, 아래 「근거」)
 - 날짜: 2026-12-08
-- 구현: 구현됨 (P1-11 (720bb64 (2026-12-08))). 드라이버는 Microsoft JDBC Driver for SQL Server `mssql-jdbc` 13.4.0.jre11 이다. 실행해 본 곳은 단위 시험뿐이다: macOS arm64 로컬과 CI(Linux, P1-11 코드의 실행 47959311733)에서 닫힌 루프백 포트의 실제 드라이버와 127.0.0.1 의 가짜 TDS 서버(`SqlServerWireTest`). 통합 시험은 없다(사람의 결정 2026-11-23 「Oracle만, MSSQL은 테스트 생략」). 실제 SQL Server, 실제 TLS 핸드셰이크는 미검증이다(아래 「미검증」). P1-12a (c1d7884 (2026-12-08))이 TLS 순서를 trust < disable < verify-full < strict 로 바꿨고(결정 2, Q3), 풀 연결은 로그인 뒤 읽기 제한을 330 초로 올린다(결정 3, [ADR-027](ADR-027-database-provider.md) 결정 5). P1-12c (78eb16b (2026-12-11))이 늘 롤백하는 조회 경로(결정 6)와 연결 시험의 쓰기 권한 경고([ADR-033](ADR-033-connection-test-write-privilege-warning.md))를 더했다. 둘 다 단위 시험과 javap 만이고 실제 서버로는 미검증이다
+- 구현: 구현됨 (P1-11 (720bb64 (2026-12-08))). 드라이버는 Microsoft JDBC Driver for SQL Server `mssql-jdbc` 13.4.0.jre11 이다. 실행해 본 곳은 단위 시험뿐이다: macOS arm64 로컬과 CI(Linux, P1-11 코드의 실행 47959311733)에서 닫힌 루프백 포트의 실제 드라이버와 127.0.0.1 의 가짜 TDS 서버(`SqlServerWireTest`). 통합 시험은 없다(사람의 결정 2026-11-23 「Oracle만, MSSQL은 테스트 생략」). 이 Provider 로 실제 SQL Server 에 연결한 적은 없고 실제 TLS 핸드셰이크도 미검증이다(아래 「미검증」). P1-12a (c1d7884 (2026-12-08))이 TLS 순서를 trust < disable < verify-full < strict 로 바꿨고(결정 2, Q3), 풀 연결은 로그인 뒤 읽기 제한을 330 초로 올린다(결정 3, [ADR-027](ADR-027-database-provider.md) 결정 5). P1-12c (78eb16b (2026-12-11))이 늘 롤백하는 조회 경로(결정 6)와 연결 시험의 쓰기 권한 경고([ADR-033](ADR-033-connection-test-write-privilege-warning.md))를 더했다. 둘 다 단위 시험과 javap 만이고 실제 서버로는 미검증이다
 
 ## 맥락
 
@@ -81,15 +81,15 @@
   - TLS 를 지원하지 않거나 끈 서버에는 어떤 모드로도 연결할 수 없다(disable 포함, 결정 4).
   - 자체 서명 인증서를 쓰는 서버는 JDK 신뢰 저장소에 넣거나 trust 를 골라야 한다. disable 도 인증서를 확인한다(javap 에서 나온 추론).
   - Windows 인증(`DOMAIN\user`, 통합 인증)과 Entra ID(Azure AD) 인증은 쓸 수 없다.
-  - 풀의 readOnly 는 SQL Server 에서 쓰기를 막지 않는다. P1-12c (78eb16b (2026-12-11))부터 조회 경로가 늘 롤백하는 트랜잭션으로 쓰기를 되돌리지만(사람의 결정 Q2, 결정 6) 서버가 거부하는 것은 아니고, 조회 경로 밖에서 풀 연결을 쓰는 코드에는 이 트랜잭션이 없다. 남는 길은 P112C-1–P112C-4 다.
-  - 실제 서버로 확인한 동작이 없다(통합 시험 없음, P111-5).
+  - 풀의 readOnly 는 SQL Server 에서 쓰기를 막지 않는다. P1-12c (78eb16b (2026-12-11))부터 조회 경로가 늘 롤백하는 트랜잭션으로 쓰기를 되돌리지만(사람의 결정 Q2, 결정 6) 서버가 거부하는 것은 아니고, 조회 경로 밖에서 풀 연결을 쓰는 코드에는 이 트랜잭션이 없다. 남는 길은 P112C-4 다(P112C-1–P112C-3 은 P2-05 (커밋 전)부터 조회 유스케이스의 SQL 검사가 실행 전에 거부해 닫혔다. 시험은 단위 시험만이다).
+  - 이 Provider 의 동작을 실제 서버로 확인한 것이 없다(통합 시험 없음, P111-5). 2026-12-24 에 SQL Server 2022 에서 한 번 본 것은 SQL 검사기가 기대는 T-SQL 의 읽기뿐이고 이 Provider 를 쓰지 않았다([ADR-036](ADR-036-sql-inspector-select-only-rules.md) 결정 11).
 - 남는 위험:
   - **선언한 순서와 실제 보호 (P111-1, P1-12a (c1d7884 (2026-12-08))에서 닫음).** P1-11 의 순서 disable < trust 는 실제 보호와 달랐다: disable 은 인증서를 확인하는 신뢰 관리자를, trust 는 확인하지 않는 신뢰 관리자를 고른다(관찰. 인증서 거부 자체는 javap 추론, P111-5). 그래서 trust 는 disable 보다 약해질 수 있는데 저장한 연결을 새 비밀번호 없이 disable → trust 로 바꾸면 `PASSWORD_REQUIRED` 없이 다시 암호화됐다. 사람의 결정 Q3 「trust < disable로 변경 (권장)」(2026-12-08)에 따라 P1-12a (c1d7884 (2026-12-08))부터 순서는 trust < disable < verify-full < strict 이고 disable → trust 는 비밀번호를 다시 받는다(`PasswordRebindPolicyTest`, `ConnectionAdminApiTest`). 저장된 연결은 옮기지 않았다.
   - **trust 에서는 중간자가 비밀번호를 받을 수 있다.** 서버 인증서를 확인하지 않으므로 서버인 척하는 중간자가 TLS 를 끝내고 LOGIN7 을 받는다. LOGIN7 의 비밀번호는 난독화일 뿐이다.
   - **서버의 경로 바꾸기 (P111-3).** 서버가 보내는 로그인 경로 바꾸기(routing ENVCHANGE)를 끄는 속성은 찾지 못했다. 경로 바꾸기는 LOGIN7 뒤에 오므로 첫 서버는 이미 비밀번호를 (TLS 안에서) 받았고, 드라이버는 그 서버가 고른 호스트에 LOGIN7 을 다시 보낸다. verify-full·strict 에서는 그 호스트도 자기 이름의 유효한 인증서를 내야 한다(javap). 장애 조치 짝 캐시는 연결마다 읽히고, 서버가 알린 짝을 쓰는지는 정하지 못했다.
   - **드라이버 옆의 속성 파일 (P111-4).** `ConfigurableRetryLogic` 이 연결마다 `<JAR 경로>mssql-jdbc.properties` 를 찾고, 있으면 재시도 규칙을 읽는다. 끄는 속성은 없다.
   - **선택 의존성이 없다 (P111-6).** azure·bouncycastle·antlr·gson 은 클래스패스에 없다. LOGIN7·ERROR 까지는 필요하지 않았다.
-- 남은 문제([BACKLOG](../BACKLOG.md)): P111-3–P111-6, P107-8, P112C-1–P112C-5, P112C-10. P107-3(MSSQL Provider 없음)은 P1-11 에서, P111-1(TLS 순서)과 P107-5(읽기 제한)는 P1-12a (c1d7884 (2026-12-08))에서, P111-2(쓰기 거부)와 P107-4(쓰기 권한 경고)는 P1-12c (78eb16b (2026-12-11))에서 닫혔다.
+- 남은 문제([BACKLOG](../BACKLOG.md)): P111-3–P111-6, P107-8, P112C-4, P112C-5, P112C-10. P107-3(MSSQL Provider 없음)은 P1-11 에서, P111-1(TLS 순서)과 P107-5(읽기 제한)는 P1-12a (c1d7884 (2026-12-08))에서, P111-2(쓰기 거부)와 P107-4(쓰기 권한 경고)는 P1-12c (78eb16b (2026-12-11))에서 닫혔다.
 
 ## 미검증
 

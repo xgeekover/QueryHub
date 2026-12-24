@@ -67,7 +67,7 @@ class JdbcQueryExecutorTest {
 
   private final AtomicLong now = new AtomicLong(1_000_000_000L);
   private final JdbcQueryExecutor executor =
-      new JdbcQueryExecutor(id -> jdbc.lease(), List.of(spi, sqlServer), now::get);
+      new JdbcQueryExecutor((id, type) -> jdbc.lease(), List.of(spi, sqlServer), now::get);
 
   @AfterEach
   void neverCommits() {
@@ -1062,7 +1062,7 @@ class JdbcQueryExecutorTest {
 
     spi.readOnlyMode = ReadOnlyMode.READ_ONLY_TRANSACTION;
     JdbcQueryExecutor withoutSqlServer =
-        new JdbcQueryExecutor(id -> jdbc.lease(), List.of(spi), now::get);
+        new JdbcQueryExecutor((id, type) -> jdbc.lease(), List.of(spi), now::get);
     Throwable noProvider =
         catchThrowable(
             () ->
@@ -1079,7 +1079,7 @@ class JdbcQueryExecutorTest {
   void aBorrowFailureIsAConnectionFailure() {
     JdbcQueryExecutor failing =
         new JdbcQueryExecutor(
-            id -> {
+            (id, type) -> {
               throw new SQLTransientConnectionException("pool timeout " + SENTINEL, "08001");
             },
             List.of(spi),
@@ -1100,7 +1100,7 @@ class JdbcQueryExecutorTest {
 
     JdbcQueryExecutor noPool =
         new JdbcQueryExecutor(
-            id -> {
+            (id, type) -> {
               throw new IllegalStateException("열린 접속 풀이 없다: " + id);
             },
             List.of(spi),
@@ -1477,7 +1477,7 @@ class JdbcQueryExecutorTest {
     assertThatThrownBy(
             () ->
                 new JdbcQueryExecutor(
-                    id -> jdbc.lease(),
+                    (id, type) -> jdbc.lease(),
                     List.of(spi, new FakeProviderSpi(new FakeDriver())),
                     now::get))
         .isInstanceOf(IllegalArgumentException.class);

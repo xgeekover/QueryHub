@@ -5,9 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.application.sql.SqlInspection;
 import com.queryhub.application.sql.SqlInspector;
-import com.queryhub.application.sql.SqlRejectionReason;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.NamedParameterSql;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;

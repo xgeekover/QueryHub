@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.adapter.dbprovider.JdbcQueryExecutor;
+import com.queryhub.adapter.sql.JSqlParserSqlInspector;
 import com.queryhub.app.QueryHubApplication;
 import com.queryhub.app.support.TestAdminToken;
 import com.queryhub.app.support.TestComponentScanExclusion;
@@ -12,6 +13,7 @@ import com.queryhub.app.support.TestSqlite;
 import com.queryhub.application.connection.TestConnectionUseCase;
 import com.queryhub.application.query.QueryExecutor;
 import com.queryhub.application.query.RunReadOnlyQueryUseCase;
+import com.queryhub.application.sql.SqlInspector;
 import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionPassword;
 import com.queryhub.domain.connection.ConnectionSettings;
@@ -42,7 +44,7 @@ import org.springframework.context.ConfigurableApplicationContext;
  *   <li>DataSource 빈은 정확히 하나이고 Metadata 저장소(SQLite) 풀이다. 업무 풀 관리자는 DataSource 가 아니다.
  *   <li>기동은 업무 DB 에 접속하지 않는다: 업무 풀이나 접속 테스트 스레드(queryhub-conn-*)가 생기지 않는다.
  *   <li>컨텍스트를 닫으면 업무 풀이 닫힌다.
- *   <li>P1-12b F12: 조회 실행기와 조회 유스케이스가 하나씩 있고, 만들 때 업무 DB 에 접속하지 않는다.
+ *   <li>P1-12b F12: 조회 실행기와 조회 유스케이스가 하나씩 있고, 만들 때 업무 DB 에 접속하지 않는다. P2-05: SQL 검사기도 하나다.
  * </ul>
  */
 class DatabaseProviderConfigurationTest {
@@ -84,6 +86,8 @@ class DatabaseProviderConfigurationTest {
       assertThat(context.getBeanNamesForType(RunReadOnlyQueryUseCase.class))
           .as("조회 유스케이스")
           .hasSize(1);
+      assertThat(context.getBeanNamesForType(SqlInspector.class)).as("SQL 검사기").hasSize(1);
+      assertThat(context.getBean(SqlInspector.class)).isInstanceOf(JSqlParserSqlInspector.class);
 
       assertThat(businessThreads()).as("기동이 만든 업무 풀·접속 테스트 스레드").isSubsetOf(threadsBefore);
     }

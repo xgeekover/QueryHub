@@ -1,6 +1,7 @@
 package com.queryhub.application.sql;
 
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.SqlRejectionReason;
 
 /**
  * 출력 포트: SQL 원문 하나가 SELECT 문장 하나뿐인지 검사한다 (P2-04 F6-F9, ADR-036. 구현은 adapter-sql 에 있다).
@@ -25,13 +26,21 @@ import com.queryhub.domain.connection.DatabaseType;
  *       PostgreSQL 의 유니코드 이스케이프 인용), 그 글의 코드에 파서만 주석이나 인용의 시작으로 읽는 글자가 남았으면 {@link
  *       SqlRejectionReason#LEXICAL_ERROR}.
  *   <li>파서: 제한 시간을 넘으면 {@link SqlRejectionReason#PARSE_TIMEOUT}, 읽지 못하면 {@link
- *       SqlRejectionReason#PARSE_FAILED}, 파서가 읽은 토큰의 경계가 렉서와 어긋나면 {@link
+ *       SqlRejectionReason#PARSE_FAILED}, 파서가 읽은 토큰의 경계가 렉서와 어긋나거나 따옴표 없는 이름에 그 DB 가 받지 않는 글자가 있거나
+ *       숫자에 낱말이 붙어 있으면({@code 1.5EDELETE}: DB 는 숫자와 다음 문장으로 읽을 수 있다) {@link
  *       SqlRejectionReason#LEXICAL_ERROR}, 문장이 정확히 하나가 아니면 {@link
- *       SqlRejectionReason#MULTIPLE_STATEMENTS}.
+ *       SqlRejectionReason#MULTIPLE_STATEMENTS}, 파서가 {@code SELECT} 로 읽은 낱말이 {@code SELECT} 가
+ *       아니면({@code SEL}) {@link SqlRejectionReason#NOT_SELECT}.
  *   <li>문장의 구조: SELECT 가 아니면 {@link SqlRejectionReason#NOT_SELECT}, SELECT 가 아닌 공통 테이블 식은 {@link
  *       SqlRejectionReason#DATA_MODIFYING_CTE}, INTO 는 {@link SqlRejectionReason#SELECT_INTO}, 잠금
  *       절은 {@link SqlRejectionReason#LOCKING_CLAUSE}, 금지 함수는 {@link
  *       SqlRejectionReason#FORBIDDEN_FUNCTION}.
+ *   <li>파서가 읽은 토큰 (구조가 받은 문장만): 파서가 빠뜨리거나 DB 와 다르게 읽은 것이다. MariaDB 의 {@code LOCK IN SHARE MODE} 는
+ *       {@link SqlRejectionReason#LOCKING_CLAUSE}, 금지 함수의 이름 바로 뒤의 괄호, 시퀀스의 다음 값, Oracle 에서 괄호 없이
+ *       부르는 {@code dbms_}·{@code utl_} 패키지의 함수({@code dbms_random.value})는 {@link
+ *       SqlRejectionReason#FORBIDDEN_FUNCTION}.
+ *   <li>SQL Server 만: SELECT 하나에 있을 수 없는 따옴표 없는 T-SQL 예약어나 T-SQL 에 없는 연산자와 절({@code DIV}, {@code
+ *       LIMIT})이 있으면 {@link SqlRejectionReason#NOT_SELECT}. 구분자 없이 이어진 다음 문장을 파서가 피연산자로 읽은 것일 수 있다.
  * </ol>
  *
  * <p>SQL 은 어디에도 남기지 않는다: 결과({@link SqlInspection})는 SQL 을 담지 않고, 구현은 SQL 내용 때문에 예외를 던지거나 SQL 을 로그에

@@ -8,6 +8,9 @@ import com.queryhub.adapter.metadata.setting.JdbcAppSettingRepository;
 import com.queryhub.adapter.sql.JSqlParserSqlInspector;
 import com.queryhub.adapter.web.common.error.GlobalExceptionHandler;
 import com.queryhub.app.QueryHubApplication;
+import com.queryhub.application.connection.ConnectionCatalog;
+import com.queryhub.application.query.QueryExecutor;
+import com.queryhub.application.query.RunReadOnlyQueryUseCase;
 import com.queryhub.application.runtime.RuntimeInfoService;
 import com.queryhub.application.setting.AppSettingRepository;
 import com.queryhub.domain.error.ErrorCode;
@@ -18,7 +21,7 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.Test;
 
 /**
- * AC-07: 운영 클래스(com.queryhub, 테스트 제외)에 R1~R12 를 적용한다.
+ * AC-07: 운영 클래스(com.queryhub, 테스트 제외)에 R1~R13 을 적용한다.
  *
  * <p>app 의 테스트 클래스패스에는 모든 모듈이 있으므로, 나중에 추가되는 모듈의 클래스도 별도 설정 없이 검사된다.
  */
@@ -131,5 +134,16 @@ class ArchitectureTest {
             dependency ->
                 assertThat(dependency.getTargetClass().getPackageName())
                     .startsWith("net.sf.jsqlparser"));
+  }
+
+  @Test
+  void r13OnlyTheQueryUseCaseRunsQueries() {
+    RULES.r13OnlyTheQueryUseCaseRunsQueries().check(PRODUCTION);
+    // 규칙이 빈 집합에 적용되지 않는다: 예외로 둔 유스케이스는 실제로 두 메서드를 부른다.
+    assertThat(PRODUCTION.get(RunReadOnlyQueryUseCase.class).getMethodCallsFromSelf())
+        .extracting(call -> call.getTargetOwner().getName() + "." + call.getName())
+        .contains(
+            QueryExecutor.class.getName() + ".execute",
+            ConnectionCatalog.class.getName() + ".openPoolForQuery");
   }
 }

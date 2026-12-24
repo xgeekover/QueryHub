@@ -222,7 +222,7 @@ bash scripts/gate/build.sh
 - 서버: 시크릿 파일을 마운트하고 `QUERYHUB_ADMIN_TOKEN_FILE` 에 그 경로를 준다. Docker 이미지는 Phase 8 계획이다.
 - server 프로파일의 Host 검사: `queryhub.admin.allowed-hosts` 에 이름(호스트 이름, IPv4, `[IPv6]`. 와일드카드와 포트는 받지 않는다)을 주면 그 Host 만 받는다. 비워 두면 검사하지 않는다. 기본 설정에서는 리버스 프록시의 `X-Forwarded-*` 를 읽지 않는다(`server.forward-headers-strategy: none`, `server.tomcat.remoteip.*` 없음). server 프로파일(`allow-remote=true`)은 이 설정을 막지 않는다. `allow-remote=false` 로 두면 두 설정과 Tomcat 파이프라인의 RemoteIpValve 를 기동에서 거부한다.
 - 두 프로파일 모두 기동을 거부하는 설정은 아래 「기동 거부 설정」에 있다. 관리 체인이 보호하지 않는 경로·포트로 관리 API 나 actuator 를 옮기거나, 토큰이 로그에 남을 수 있는 설정이다.
-- 로그 수준: 실제 관리자 토큰이나 업무 DB 비밀번호가 오가는 곳에서는 `org.apache.coyote` 와 Spring JDBC 의 매개변수 로그(`org.springframework.jdbc`)를 TRACE 로 켜지 않는다. Tomcat 11.0.27 의 `Http11InputBuffer` 는 TRACE 에서 토큰과 본문의 평문 비밀번호가 든 원시 요청을 DEBUG 표시로 적고([BACKLOG.md](BACKLOG.md) P109-1), Spring JDBC 의 TRACE 는 저장하는 비밀번호의 암호문을 적는다(P108-2). 기동 검사는 이 둘을 막지 않는다([SECURITY.md](SECURITY.md)).
+- 로그 수준: 실제 관리자 토큰이나 업무 DB 비밀번호가 오가는 곳에서는 `org.apache.coyote` 와 Spring JDBC 의 매개변수 로그(`org.springframework.jdbc`)를 TRACE 로 켜지 않는다. Tomcat 11.0.27 의 `Http11InputBuffer` 는 TRACE 에서 토큰과 본문의 평문 비밀번호가 든 원시 요청을 DEBUG 표시로 적고([BACKLOG.md](BACKLOG.md) P109-1), Spring JDBC 의 TRACE 는 저장하는 비밀번호의 암호문을 적는다(P108-2). 기동 검사는 이 둘을 막지 않는다([SECURITY.md](SECURITY.md)). P2-05 (커밋 전)부터 JDBC 드라이버의 로거(`org.mariadb.jdbc`, `org.postgresql`, `oracle`, `com.microsoft.sqlserver.jdbc`)는 기본 설정이 WARN 으로 고정한다. 이 이름을 적어 DEBUG 나 TRACE 로 낮추면 실행한 SQL 과 그 안의 값이 로그에 나오므로 운영에서는 낮추지 않는다.
 - desktop 셸: 셸이 실행마다 토큰을 만들어 넘기므로 설정하지 않는다. 셸 자신의 환경에 있는 `QUERYHUB_ADMIN_TOKEN`, `QUERYHUB_ADMIN_TOKEN_FILE` 은 런타임에 넘어가지 않는다. desktop 프로파일의 JAR 을 손으로 실행하면 위 변수가 필요하고, 관리 요청은 루프백에서 `Host: localhost`·`127.0.0.1`·`[::1]` 로만 받는다.
 
 ### 기동 거부 설정 (P1-03, 두 프로파일)

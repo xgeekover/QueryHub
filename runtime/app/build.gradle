@@ -20,8 +20,9 @@ dependencies {
     implementation project(':provider-oracle')
     // SQL Server Provider (P1-11): mssql-jdbc 는 provider-mssql 의 implementation 이라 app 에는 런타임 클래스패스로만 온다.
     implementation project(':provider-mssql')
-    // SQL 검사기 (P2-04): application 의 SqlInspector 를 JSqlParser 로 구현한다. ArchitectureTest 가 이 모듈의 클래스를 보도록 넣는다.
-    // 빈 조립은 P2-05 다. JSqlParser 는 adapter-sql 의 implementation 이라 app 에는 런타임 클래스패스로만 온다 (ArchUnit R12).
+    // SQL 검사기 (P2-04): application 의 SqlInspector 를 JSqlParser 로 구현한다. config.dbprovider 가 빈으로 만들고
+    // 조회 유스케이스가 쓴다 (P2-05). ArchitectureTest 도 이 모듈의 클래스를 본다.
+    // JSqlParser 는 adapter-sql 의 implementation 이라 app 에는 런타임 클래스패스로만 온다 (ArchUnit R12).
     implementation project(':adapter-sql')
     implementation libs.spring.boot.starter.webmvc
     implementation libs.spring.boot.starter.actuator
@@ -33,7 +34,7 @@ dependencies {
 
     testImplementation libs.spring.boot.starter.test
     testImplementation libs.spring.boot.starter.webmvc.test
-    // 아키텍처 규칙(R1-R8). app 의 테스트 클래스패스에는 모든 모듈이 있으므로 나중에 추가되는 모듈도 자동으로 검사된다.
+    // 아키텍처 규칙(R1-R13). app 의 테스트 클래스패스에는 모든 모듈이 있으므로 나중에 추가되는 모듈도 자동으로 검사된다.
     testImplementation libs.archunit
     // R6 자기 검사 픽스처(archfixture.adapter.metadata.DriverLeakFixture)가 드라이버 클래스를 참조한다. 운영 코드는 참조하지 않는다.
     testImplementation libs.sqlite.jdbc

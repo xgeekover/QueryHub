@@ -17,6 +17,7 @@ import com.queryhub.domain.query.QueryFailedException;
 import com.queryhub.domain.query.QueryValue;
 import com.queryhub.domain.query.ReadOnlyQuery;
 import com.queryhub.domain.query.ValueKind;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -505,6 +506,12 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
   static final String CPU_BOUND_SELECT =
       "SELECT COUNT(*) FROM (SELECT 1 FROM all_objects a, all_objects b WHERE ROWNUM <= 300000000)";
 
+  /** P2-05: CPU 를 쓰는 SELECT 는 검사기가 받는다. 제한 시간 시험은 유스케이스로 돈다. */
+  @Override
+  boolean inspectorRejectsTheQueryTimeoutSql() {
+    return false;
+  }
+
   @Override
   Codes queryTimeoutCodes() {
     return new Codes("72000", 1013);
@@ -579,6 +586,201 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
   @Override
   List<DdlOutcome> expectedCreateTableOutcomes() {
     return List.of(new DdlOutcome(DDL_IN_POOL_SESSION, "NOT_A_QUERY null/0", true));
+  }
+
+  /** P2-05 AC10: 암묵적으로 커밋하는 CREATE TABLE 과 COMMIT 뒤에 INSERT 하는 PL/SQL 블록 (둘 다 읽기 사용자). */
+  @Override
+  List<MediumWrite> mediumWrites() {
+    return List.of(
+        new MediumWrite(
+            "P112B-1",
+            READER,
+            createTableSql(),
+            SqlRejectionReason.NOT_SELECT,
+            this::ddlTableEffect),
+        new MediumWrite(
+            "P112B-10",
+            READER,
+            multiStatementWriteSql(),
+            SqlRejectionReason.MULTIPLE_STATEMENTS,
+            this::multiStatementRowEffect));
+  }
+
+  @Override
+  String fromDual() {
+    return "FROM dual";
+  }
+
+  @Override
+  String forbiddenExpression() {
+    return "dbms_random.value";
+  }
+
+  /**
+   * q-따옴표는 여는 구분자의 짝과 {@code '} 가 처음 이어지는 자리에서 끝난다. {@code q'[']'} 는 {@code '} 하나이므로 LENGTH 는 1 이고
+   * 뒤는 코드다. {@code q'['] … q'[']'} 는 문자열 하나다 (첫 {@code ]'} 가 마지막이다).
+   */
+  @Override
+  List<HiddenText> dialectHiddenTexts() {
+    List<HiddenText> texts = new ArrayList<>();
+    for (String pair : List.of("[]", "()", "{}", "<>", "!!", "''")) {
+      String open = pair.substring(0, 1);
+      String close = pair.substring(1);
+      texts.add(
+          new HiddenText(
+              "q'" + open + " first closer",
+              "SELECT LENGTH(q'"
+                  + open
+                  + "x"
+                  + close
+                  + "')"
+                  + PAYLOAD
+                  + "+LENGTH(q'"
+                  + open
+                  + "x"
+                  + close
+                  + "') FROM dual",
+              3,
+              -1));
+    }
+    texts.add(
+        new HiddenText(
+            "q'[ one string",
+            "SELECT LENGTH(q'['] " + PAYLOAD + " q'[']') FROM dual",
+            -1,
+            "'] + 1 q'['".length()));
+    texts.add(
+        new HiddenText(
+            "nq'[ first closer", "SELECT LENGTH(nq'[']')" + PAYLOAD + " FROM dual", 2, -1));
+    texts.add(new HiddenText("/*+ */", "SELECT /*+ " + PAYLOAD + "*/ 1 FROM dual", 2, 1));
+    texts.add(
+        new HiddenText(
+            "\"a\\\"",
+            "SELECT \"a\\\"" + PAYLOAD + " FROM (SELECT 1 AS \"a\\\" FROM dual) t",
+            2,
+            1));
+    return texts;
+  }
+
+  @Override
+  List<Integer> dialectNameChars() {
+    return List.of((int) '#', (int) '@', (int) '$');
+  }
+
+  @Override
+  List<String> digitLedWords() {
+    return List.of(
+        "1x",
+        "1e5x",
+        "1d",
+        "1fx",
+        "0x1g",
+        "1_x",
+        Character.toString(0x661) + "x",
+        Character.toString(0xFF11) + "x");
+  }
+
+  @Override
+  List<String> forbiddenCallSpellings() {
+    return List.of(
+        "SELECT dbms_random.value FROM dual",
+        "SELECT DBMS_RANDOM . \"VALUE\" FROM dual",
+        "SELECT \"DBMS_RANDOM\".value FROM dual",
+        "SELECT \"dbms_random\".value FROM dual",
+        "SELECT \"DBMS_RANDOM \".value FROM dual",
+        "SELECT dbm" + Character.toString(0x17F) + "_random.value FROM dual",
+        "SELECT dbm" + Character.toString(0x15B) + "_random.value FROM dual",
+        "SELECT " + Character.toString(0xFF24) + "BMS_RANDOM.value FROM dual",
+        "SELECT dbm" + Character.toString(0x200B) + "s_random.value FROM dual",
+        "SELECT dbm" + Character.toString(0xAD) + "s_random.value FROM dual",
+        "SELECT utl_raw.length(HEXTORAW('41')) FROM dual",
+        "SELECT httpuritype('x').getUrl() FROM dual",
+        "SELECT httpur" + Character.toString(0x131) + "type('x').getUrl() FROM dual",
+        "SELECT urifactory.getUri('http://127.0.0.1:1/x').getUrl() FROM dual",
+        "SELECT CASE WHEN BFILENAME('QH_NO_DIR', 'qh.txt') IS NULL THEN 0 ELSE 1 END FROM dual");
+  }
+
+  @Override
+  String expectedAssumptions() {
+    return """
+        text -- then LF: runs | FORBIDDEN_FUNCTION
+        text -- then CR: hidden | LEXICAL_ERROR
+        text -- then CRLF: runs | FORBIDDEN_FUNCTION
+        text -- then VT: hidden | LEXICAL_ERROR
+        text -- then FF: hidden | LEXICAL_ERROR
+        text -- then NEL: hidden | LEXICAL_ERROR
+        text -- then LS: hidden | LEXICAL_ERROR
+        text -- then PS: hidden | LEXICAL_ERROR
+        text -- then NUL: hidden | LEXICAL_ERROR
+        text --x: hidden | ACCEPT
+        text /* -- */: runs | FORBIDDEN_FUNCTION
+        text -- /*: runs | FORBIDDEN_FUNCTION
+        text nested /*: runs | FORBIDDEN_FUNCTION
+        text '\\': runs | FORBIDDEN_FUNCTION
+        text q'[ first closer: runs | FORBIDDEN_FUNCTION
+        text q'( first closer: runs | FORBIDDEN_FUNCTION
+        text q'{ first closer: runs | FORBIDDEN_FUNCTION
+        text q'< first closer: runs | FORBIDDEN_FUNCTION
+        text q'! first closer: runs | FORBIDDEN_FUNCTION
+        text q'' first closer: runs | FORBIDDEN_FUNCTION
+        text q'[ one string: hidden | ACCEPT
+        text nq'[ first closer: runs | FORBIDDEN_FUNCTION
+        text /*+ */: hidden | ACCEPT
+        text "a\\": runs | LEXICAL_ERROR
+        name U+00A0: refused 22019/911 | PARSE_FAILED
+        name U+0085: refused 22019/911 | PARSE_FAILED
+        name U+2000: refused 22019/911 | PARSE_FAILED
+        name U+2028: refused 22019/911 | PARSE_FAILED
+        name U+3000: separator | PARSE_FAILED
+        name U+00AD: refused 22019/911 | LEXICAL_ERROR
+        name U+180E: refused 22019/911 | LEXICAL_ERROR
+        name U+200B: refused 22019/911 | LEXICAL_ERROR
+        name U+200D: refused 22019/911 | LEXICAL_ERROR
+        name U+200E: refused 22019/911 | LEXICAL_ERROR
+        name U+2060: refused 22019/911 | LEXICAL_ERROR
+        name U+FEFF: refused 22019/911 | LEXICAL_ERROR
+        name U+FFF9: refused 22019/911 | LEXICAL_ERROR
+        name U+0301: name | LEXICAL_ERROR
+        name U+00E9: name | ACCEPT
+        name U+0661: name | ACCEPT
+        name U+FF11: name | ACCEPT
+        name U+0023: name | ACCEPT
+        name U+0040: refused 42000/923 | LEXICAL_ERROR
+        name U+0024: name | ACCEPT
+        word 1x: split 1 AS X | LEXICAL_ERROR
+        word 1e5x: split 100000 AS X | LEXICAL_ERROR
+        word 1d: split 1.0 AS 1D | LEXICAL_ERROR
+        word 1fx: split 1.0 AS X | LEXICAL_ERROR
+        word 0x1g: split 0 AS X1G | LEXICAL_ERROR
+        word 1_x: refused 22019/911 | LEXICAL_ERROR
+        word <U+0661>x: refused 22019/911 | LEXICAL_ERROR
+        word <U+FF11>x: refused 22019/911 | LEXICAL_ERROR
+        word 1FROM: refused 42000/923 | LEXICAL_ERROR
+        call SELECT dbms_random.value FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT DBMS_RANDOM . "VALUE" FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT "DBMS_RANDOM".value FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT "dbms_random".value FROM dual: refused 42000/904 | FORBIDDEN_FUNCTION
+        call SELECT "DBMS_RANDOM ".value FROM dual: refused 42000/904 | FORBIDDEN_FUNCTION
+        call SELECT dbm<U+017F>_random.value FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT dbm<U+015B>_random.value FROM dual: refused 42000/904 | ACCEPT
+        call SELECT <U+FF24>BMS_RANDOM.value FROM dual: refused 42000/904 | ACCEPT
+        call SELECT dbm<U+200B>s_random.value FROM dual: refused 22019/911 | LEXICAL_ERROR
+        call SELECT dbm<U+00AD>s_random.value FROM dual: refused 22019/911 | LEXICAL_ERROR
+        call SELECT utl_raw.length(HEXTORAW('41')) FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT httpuritype('x').getUrl() FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT httpur<U+0131>type('x').getUrl() FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT urifactory.getUri('http://127.0.0.1:1/x').getUrl() FROM dual: resolved | FORBIDDEN_FUNCTION
+        call SELECT CASE WHEN BFILENAME('QH_NO_DIR', 'qh.txt') IS NULL THEN 0 ELSE 1 END FROM dual: resolved | FORBIDDEN_FUNCTION
+        """;
+  }
+
+  /**
+   * ojdbc17 23.26.3 은 로거의 수준만 낮춰서는 SQL 을 남기지 않는다 (관찰). 드라이버의 진단 로그를 켜는 설정({@code
+   * oracle.jdbc.diagnostic.enableLogging})이 따로 있어야 하고, 이 앱은 켜지 않는다. 로거의 고정은 그 설정이 켜졌을 때의 겹이다.
+   */
+  @Override
+  boolean driverLogsSqlWhenItsLoggersAreLowered() {
+    return false;
   }
 
   @Override
@@ -949,7 +1151,7 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
    * NOT_A_QUERY 다 (실행기의 기한은 행 사이에서만 본다). 같은 풀의 연결은 그 뒤에도 쓸 수 있다. 같은 취소가 CPU 를 쓰는 SELECT 는 1.2–1.9
    * 초에 ORA-01013 으로 끊는다 (상속한 queryPathTimesOutAServerSleepAndThePoolStaysUsable, DATABASE_SUPPORT).
    * 취소가 잠자는 서버에 닿는 환경이면 TIMEOUT (72000/1013)이 1 초 + 5 초 안에 온다: 시험은 두 결과 중 하나만 받고 어느 쪽인지 출력한다 (리뷰
-   * B-R4: 이름은 관찰한 결과를 고정한다는 뜻이다).
+   * B-R4: 이름은 관찰한 결과를 고정한다는 뜻이다). P2-05: 검사기가 블록을 거부하므로(MULTIPLE_STATEMENTS) 블록만 실행기 길로 돈다.
    */
   @Test
   void aPlsqlSleepOutcomeUnderTheQueryTimeoutIsObserved(@TempDir Path storeDir) throws Exception {
@@ -959,7 +1161,7 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
     int afterRows;
     try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
       long start = System.nanoTime();
-      failure = runtime.failure(ReadOnlyQuery.of(sleep).withTimeout(QUERY_TIMEOUT));
+      failure = runtime.executorFailure(ReadOnlyQuery.of(sleep).withTimeout(QUERY_TIMEOUT));
       elapsed = Duration.ofNanos(System.nanoTime() - start);
       afterRows = runtime.run(spi().validationQuery()).rows.size();
     }

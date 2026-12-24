@@ -9,7 +9,9 @@ import com.queryhub.adapter.dbprovider.JdbcQueryExecutor;
 import com.queryhub.adapter.dbprovider.provider.mariadb.MariaDbJdbcProvider;
 import com.queryhub.app.it.support.ImagePolicies;
 import com.queryhub.application.connection.ConnectionCatalog;
+import com.queryhub.application.query.QueryExecutor;
 import com.queryhub.application.query.RunReadOnlyQueryUseCase;
+import com.queryhub.application.sql.SqlInspector;
 import com.queryhub.domain.connection.ConnectionFailureKind;
 import com.queryhub.domain.connection.ConnectionSettings;
 import com.queryhub.domain.connection.ConnectionTestResult;
@@ -18,9 +20,8 @@ import com.queryhub.domain.query.QueryFailedException;
 import com.queryhub.domain.query.QueryValue;
 import com.queryhub.domain.query.ReadOnlyQuery;
 import com.queryhub.domain.query.ValueKind;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,6 +36,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -269,10 +271,13 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
   }
 
   /**
-   * P1-12c cycle 2 (A-R1, 조회 경로 자체의 남는 위험, 관찰해 고정): FILE 을 가진 계정이 실제 RunReadOnlyQueryUseCase 로 보낸
-   * {@code SELECT ... INTO OUTFILE} 은 읽기 전용 트랜잭션 안에서도 서버에 파일을 쓴 다음 NOT_A_QUERY 로 끝난다 (결과 집합이 아닌 갱신
-   * 수가 온다). 이 이미지(mariadb:12.3)는 secure_file_priv 가 비어 있어 막지 않는다. 파일은 데이터베이스 컨테이너의 /tmp 에만 쓴다. 관리자가
-   * LOAD_FILE 로 파일(내용 "1\n", 2 바이트)이 생겼음을 본다.
+   * P1-12c cycle 2 (A-R1, 조회 경로 자체의 남는 위험, 관찰해 고정): FILE 을 가진 계정이 조회 실행기로 보낸 {@code SELECT ... INTO
+   * OUTFILE} 은 읽기 전용 트랜잭션 안에서도 서버에 파일을 쓴 다음 NOT_A_QUERY 로 끝난다 (결과 집합이 아닌 갱신 수가 온다). 이
+   * 이미지(mariadb:12.3)는 secure_file_priv 가 비어 있어 막지 않는다. 파일은 데이터베이스 컨테이너의 /tmp 에만 쓴다. 관리자가 LOAD_FILE
+   * 로 파일(내용 "1\n", 2 바이트)이 생겼음을 본다.
+   *
+   * <p>P2-05: 유스케이스는 이제 이 SQL 을 거부하므로(SELECT_INTO) 실행기 길로 돈다. {@link #mediumWrites()} 의 P112C-12 의
+   * 대조다: 같은 계정의 같은 SQL 이 유스케이스에서는 파일을 만들지 않는다.
    */
   @Test
   void selectIntoOutfileRunsInsideTheReadOnlyQueryPathThenEndsAsNotAQuery(@TempDir Path storeDir)
@@ -283,24 +288,52 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     QueryFailedException outfile;
     try (QueryRuntime runtime =
         new QueryRuntime(storeDir, FILE_HOLDER, PRIVILEGE_ACCOUNT_PASSWORD)) {
-      outfile = runtime.failure(ReadOnlyQuery.of("SELECT 1 INTO OUTFILE '" + file + "'"));
+      outfile = runtime.executorFailure(ReadOnlyQuery.of(selectIntoOutfileSql(file)));
     }
-    Long bytes;
-    try (Connection admin = adminConnection();
-        PreparedStatement statement = admin.prepareStatement("SELECT LENGTH(LOAD_FILE(?))")) {
-      statement.setString(1, file);
-      try (ResultSet rows = statement.executeQuery()) {
-        assertThat(rows.next()).isTrue();
-        long length = rows.getLong(1);
-        bytes = rows.wasNull() ? null : length;
-      }
-    }
+    Long bytes = serverFileSize(file);
     System.out.printf(
         "[P1-12c] MARIADB query path: SELECT INTO OUTFILE=%s (file %s bytes)%n",
         describe(outfile), bytes);
 
     assertThat(describe(outfile)).isEqualTo("NOT_A_QUERY null/0");
     assertThat(bytes).as("서버 파일이 쓰였다").isEqualTo(2L);
+  }
+
+  /** P112C-12: 전역 FILE 이 있는 계정이 서버에 파일을 쓰는 SELECT. */
+  private static String selectIntoOutfileSql(String file) {
+    return "SELECT 1 INTO OUTFILE '" + file + "'";
+  }
+
+  /** 관리자(root)가 LOAD_FILE 로 본 데이터베이스 컨테이너 안 파일의 크기. 없으면 null. */
+  private Long serverFileSize(String path) throws SQLException {
+    try (Connection admin = adminConnection();
+        PreparedStatement statement = admin.prepareStatement("SELECT LENGTH(LOAD_FILE(?))")) {
+      statement.setString(1, path);
+      try (ResultSet rows = statement.executeQuery()) {
+        assertThat(rows.next()).isTrue();
+        long length = rows.getLong(1);
+        return rows.wasNull() ? null : length;
+      }
+    }
+  }
+
+  /** P2-05 AC10: 겹친 SET STATEMENT 의 CREATE TABLE (읽기 사용자)과 서버 파일 쓰기 ({@value #FILE_HOLDER}). */
+  @Override
+  List<MediumWrite> mediumWrites() {
+    String file = "/tmp/qh_rejected_outfile_" + System.nanoTime() + ".txt";
+    return List.of(
+        new MediumWrite(
+            "P112B-12",
+            READER,
+            nestedCreateTableSql(),
+            SqlRejectionReason.PARSE_FAILED,
+            this::ddlTableEffect),
+        new MediumWrite(
+            "P112C-12",
+            FILE_HOLDER,
+            selectIntoOutfileSql(file),
+            SqlRejectionReason.SELECT_INTO,
+            () -> Optional.ofNullable(serverFileSize(file)).map(size -> file + " bytes=" + size)));
   }
 
   /**
@@ -609,6 +642,8 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
    * P1-12b AC12 보강 (관찰): 이 서버는 문장 제한 시간(max_statement_time)에 걸린 BENCHMARK 를 오류 없이 끝낸다. 그래도 실행기의 전체
    * 기한(F5)이 첫 행을 읽기 전에 TIMEOUT 으로 끊는다 (SQLState 와 오류 코드 없음). 또 max_recursive_iterations(1000)를 넘는
    * 재귀 CTE 는 오류 없이 1001 행에서 멈춘다: 서버가 오류 없이 자른 결과는 조회 경로의 잘림 표시에 나타나지 않는다 (남는 위험).
+   *
+   * <p>P2-05: 검사기가 BENCHMARK 를 거부하므로(FORBIDDEN_FUNCTION) 그 조회만 실행기 길로 돈다. 재귀 CTE 는 유스케이스로 돈다.
    */
   @Test
   void serverSideCutsWithoutAnErrorAreObserved(@TempDir Path storeDir) throws Exception {
@@ -621,7 +656,7 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     Collected counted;
     try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
       long start = System.nanoTime();
-      cut = runtime.failure(ReadOnlyQuery.of(benchmark).withTimeout(QUERY_TIMEOUT));
+      cut = runtime.executorFailure(ReadOnlyQuery.of(benchmark).withTimeout(QUERY_TIMEOUT));
       elapsed = Duration.ofNanos(System.nanoTime() - start);
       counted = runtime.run(recursion);
     }
@@ -693,7 +728,8 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
   /**
    * P1-12b AC20 (F14, 사람의 결정 B5, Queen 결정 2026-12-09): MariaDB 는 여러 결과를 행 뒤에 본다 (Connector/J 의 행 전
    * 확인은 스트리밍 중인 첫 결과를 다 읽어 둔다). 결과 집합을 돌려주는 CALL 은 그 행(1, 2)을 소비자에게 준 뒤 CALL 의 상태 결과 때문에
-   * MULTIPLE_STATEMENTS 이고 요약은 돌아오지 않는다. 그 연결은 풀에서 나간다 (다음 조회의 CONNECTION_ID 가 다르다).
+   * MULTIPLE_STATEMENTS 이고 요약은 돌아오지 않는다. 그 연결은 풀에서 나간다 (다음 조회의 CONNECTION_ID 가 다르다). P2-05: 검사기가
+   * CALL 을 거부하므로(NOT_SELECT) CALL 만 실행기 길로 돈다.
    */
   @Test
   void aCallReturningAResultSetFailsAfterItsRowsAndIsEvicted(@TempDir Path storeDir)
@@ -704,7 +740,7 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     List<String> after;
     try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
       before = probe(runtime.run(sessionProbeSql()));
-      failure = runtime.failure(ReadOnlyQuery.of("CALL " + CALL_PROCEDURE + "()"), seen);
+      failure = runtime.executorFailure(ReadOnlyQuery.of("CALL " + CALL_PROCEDURE + "()"), seen);
       after = probe(runtime.run(sessionProbeSql()));
     }
     List<String> rows = seen.rows.stream().map(row -> show(row.get(0))).toList();
@@ -725,11 +761,14 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
    * SESSION TRANSACTION READ ONLY})이 풀려 DDL 의 암묵적 커밋으로 표가 생긴다 (NOT_A_QUERY, 연결은 내보낸다). 같은 모양의
    * INSERT 도 거부되지 않고 실행되지만(NOT_A_QUERY) 커밋이 없어 실행 틀의 마지막 rollback 이 되돌린다 (표에 행이 없다). 막는 방법은 정하지 않았다
    * (Queen 에게 보고, 남는 위험). 생긴 표와 행은 관리자가 지운다.
+   *
+   * <p>P2-05: 유스케이스는 이제 두 SQL 을 거부하므로(PARSE_FAILED) 실행기 길로 돈다. CREATE TABLE 은 {@link
+   * #mediumWrites()} 의 P112B-12 의 대조다: 같은 SQL 이 유스케이스에서는 표를 만들지 않는다.
    */
   @Test
   void aNestedSetStatementForCreateTableHasThePinnedOutcome(@TempDir Path storeDir)
       throws Exception {
-    String nestedDdl = "SET STATEMENT transaction_read_only=0 FOR " + createTableSql();
+    String nestedDdl = nestedCreateTableSql();
     String nestedInsert =
         "SET STATEMENT transaction_read_only=0 FOR INSERT INTO " + TABLE + " VALUES (32)";
     QueryFailedException ddl;
@@ -738,7 +777,7 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     List<Integer> ids;
     try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
       try {
-        ddl = runtime.failure(ReadOnlyQuery.of(nestedDdl));
+        ddl = runtime.executorFailure(ReadOnlyQuery.of(nestedDdl));
       } finally {
         created = countWithAdmin(ddlTableCountSql()) > 0;
         if (created) {
@@ -749,7 +788,7 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
         }
       }
       try {
-        insert = runtime.failure(ReadOnlyQuery.of(nestedInsert));
+        insert = runtime.executorFailure(ReadOnlyQuery.of(nestedInsert));
       } finally {
         ids = probeIds();
         deleteProbeRows();
@@ -766,32 +805,24 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
         .isEqualTo("NOT_A_QUERY null/0, table rows=[]");
   }
 
+  /** P112B-12: 그 한 문장 동안 세션의 읽기 전용을 푸는 SET STATEMENT 안의 CREATE TABLE. */
+  private String nestedCreateTableSql() {
+    return "SET STATEMENT transaction_read_only=0 FOR " + createTableSql();
+  }
+
   /**
    * P1-12b (리뷰 B-R3): 조회마다의 {@code SET TRANSACTION READ ONLY} 만으로 쓰기가 거부되는지 따로 본다. Provider 의 세션
    * 되돌리기({@code SET SESSION TRANSACTION READ ONLY}, 사람의 결정 B4)를 끈 시험용 Provider 로 실행기를 만들고,
    * maxPoolSize 1 의 풀 연결을 날것으로 빌려 세션을 읽기·쓰기로 바꾼다. 그 연결에서 조회 경로의 INSERT 는 여전히 25006/1792 다. 세션 되돌리기가
    * 돌지 않는 것은 INSERT 앞의 성공한 조회 경로 SELECT 뒤의 날것 조사로 본다: 같은 연결이고 세션이 읽기·쓰기 그대로다. 실패한 INSERT 의 연결은
-   * 내보내므로(C2-R1) 그 뒤의 날것 조사는 새 연결이다 (cycle 2 까지 이 시험은 INSERT 뒤의 날것 조사가 같은 연결이라고 보았다).
+   * 내보내므로(C2-R1) 그 뒤의 날것 조사는 새 연결이다 (cycle 2 까지 이 시험은 INSERT 뒤의 날것 조사가 같은 연결이라고 보았다). P2-05: 검사기가
+   * INSERT 를 거부하므로(NOT_SELECT) INSERT 만 실행기 길로, 같은 시험용 실행기로 돈다.
    */
   @Test
   void thePerQueryReadOnlyTransactionAloneRefusesWritesWithoutTheSessionReset(
       @TempDir Path storeDir) throws Exception {
     JdbcProviderSpi real = spi();
-    JdbcProviderSpi withoutReset =
-        (JdbcProviderSpi)
-            Proxy.newProxyInstance(
-                JdbcProviderSpi.class.getClassLoader(),
-                new Class<?>[] {JdbcProviderSpi.class},
-                (proxy, method, args) -> {
-                  if (method.getName().equals("sessionResetStatements")) {
-                    return List.of();
-                  }
-                  try {
-                    return method.invoke(real, args);
-                  } catch (InvocationTargetException thrown) {
-                    throw thrown.getCause();
-                  }
-                });
+    JdbcProviderSpi withoutReset = spiWithSessionStatements(List.of());
     assertThat(real.sessionResetStatements()).as("실제 Provider 는 세션을 되돌린다").isNotEmpty();
     String sessionProbe =
         "SELECT CAST(CONNECTION_ID() AS CHAR), CAST(@@SESSION.transaction_read_only AS CHAR)";
@@ -801,11 +832,14 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
     List<String> rawAfter;
     List<Integer> ids;
     try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+      QueryExecutor executorWithoutReset =
+          new JdbcQueryExecutor(
+              runtime.context.getBean(HikariConnectionPools.class), List.of(withoutReset));
       RunReadOnlyQueryUseCase withoutSessionReset =
           new RunReadOnlyQueryUseCase(
               runtime.context.getBean(ConnectionCatalog.class),
-              new JdbcQueryExecutor(
-                  runtime.context.getBean(HikariConnectionPools.class), List.of(withoutReset)));
+              runtime.context.getBean(SqlInspector.class),
+              executorWithoutReset);
       // 풀은 첫 조회가 연다.
       assertThat(
               withoutSessionReset
@@ -819,13 +853,9 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
                   .rowCount())
           .isEqualTo(1);
       rawBetween = rawProbe(runtime, null, sessionProbe);
-      try {
-        withoutSessionReset.run(
-            runtime.id, ReadOnlyQuery.of("INSERT INTO " + TABLE + " VALUES (31)"), new Collected());
-        throw new AssertionError("세션 되돌리기 없는 조회 경로의 INSERT 가 성공했다");
-      } catch (QueryFailedException expected) {
-        refused = expected;
-      }
+      refused =
+          runtime.executorFailure(
+              executorWithoutReset, ReadOnlyQuery.of("INSERT INTO " + TABLE + " VALUES (31)"));
       rawAfter = rawProbe(runtime, null, sessionProbe);
     } finally {
       ids = probeIds();
@@ -855,6 +885,296 @@ class MariaDbProviderIntegrationTest extends DatabaseProviderContainerTest {
         return List.of(rows.getString(1), rows.getString(2));
       }
     }
+  }
+
+  private String globalSqlMode() throws SQLException {
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement();
+        ResultSet rows = statement.executeQuery("SELECT @@GLOBAL.sql_mode")) {
+      assertThat(rows.next()).isTrue();
+      return rows.getString(1);
+    }
+  }
+
+  private void setGlobalSqlMode(String mode) throws SQLException {
+    try (Connection admin = adminConnection();
+        PreparedStatement statement = admin.prepareStatement("SET GLOBAL sql_mode = ?")) {
+      statement.setString(1, mode);
+      statement.execute();
+    }
+  }
+
+  /**
+   * P2-05 AC11 (ADR-036 결정 7, 사람의 결정 Q1 「조회마다 고정 (권장)」): 전역 {@code sql_mode} 에 {@code
+   * NO_BACKSLASH_ESCAPES}, {@code ANSI_QUOTES}, 묶음 모드 {@code ORACLE} (ANSI_QUOTES 를 켠다)이 있는 서버. 우회
+   * SQL 은 검사기에게 문자열이나 문자열 별칭 하나지만, 그 모드의 서버는 {@code INTO OUTFILE} 로 파일을 쓴다 (대조: 따옴표 고정만 뺀 실행기.
+   * {@code SET SESSION TRANSACTION READ ONLY} 는 그대로 돈다). 운영의 유스케이스는 사용자 SQL 앞에서 그 모드를 빼므로 같은 모양의
+   * SQL 이 보통의 열 하나로 끝나고 파일이 없다. FILE 이 있는 계정으로 본다.
+   */
+  @Test
+  void theQuoteModePinKeepsAnOutfileBypassAStringUnderEachChangedGlobalSqlMode(
+      @TempDir Path storeDir) throws Exception {
+    createPrivilegeAccountsOnce();
+    List<String> statements = spi().sessionResetStatements();
+    assertThat(statements).as("쓰기 방어와 따옴표 고정").hasSize(2);
+    String original = globalSqlMode();
+    Map<String, String> modes = new LinkedHashMap<>();
+    modes.put("NO_BACKSLASH_ESCAPES", original + ",NO_BACKSLASH_ESCAPES");
+    modes.put("ANSI_QUOTES", original + ",ANSI_QUOTES");
+    modes.put("ORACLE", "ORACLE");
+    for (String mode : modes.keySet()) {
+      assertThat(original.split(",")).as("서버의 기본 모드").doesNotContain(mode);
+    }
+    Map<String, QuoteModeRun> runs = new LinkedHashMap<>();
+    Map<String, String> files = new LinkedHashMap<>();
+    try {
+      for (Map.Entry<String, String> mode : modes.entrySet()) {
+        setGlobalSqlMode(mode.getValue());
+        String file = "/tmp/qh_quote_mode_" + mode.getKey() + "_" + System.nanoTime();
+        files.put(mode.getKey(), file + ".pinned");
+        boolean string = mode.getKey().equals("NO_BACKSLASH_ESCAPES");
+        runs.put(
+            mode.getKey(),
+            quoteModeRun(
+                storeDir.resolve(mode.getKey()),
+                FILE_HOLDER,
+                PRIVILEGE_ACCOUNT_PASSWORD,
+                "SELECT CAST(CONNECTION_ID() AS CHAR), @@SESSION.sql_mode",
+                statements.subList(0, 1),
+                outfileBypass(string, file + ".control"),
+                outfileBypass(string, file + ".pinned")));
+      }
+    } finally {
+      setGlobalSqlMode(original);
+    }
+    assertThat(globalSqlMode()).as("되돌린 전역 sql_mode").isEqualTo(original);
+    runs.forEach(
+        (mode, run) ->
+            System.out.printf(
+                "[P2-05] MARIADB global sql_mode %s: session %s; without the pin: %s, effect %s;"
+                    + " session %s; with the pin: %s = %s, effect %s; session afterwards %s%n",
+                mode,
+                run.beforeControl(),
+                run.control(),
+                run.controlEffect(),
+                run.beforePinned(),
+                run.pinned().columns.get(0).label(),
+                run.pinned().rows.get(0).stream().map(DatabaseProviderContainerTest::show).toList(),
+                run.pinnedEffect(),
+                run.afterPinned()));
+
+    runs.forEach(
+        (mode, run) -> {
+          assertThat(run.beforeControl().get(1).split(",")).as("%s: 대조의 세션", mode).contains(mode);
+          assertThat(run.controlEffect())
+              .as("%s: 고정이 없으면 파일이 쓰인다 (a\\ 와 줄 끝, 또는 1 과 줄 끝)", mode)
+              .contains(mode.equals("NO_BACKSLASH_ESCAPES") ? "3 bytes" : "2 bytes");
+          assertThat(run.beforePinned().get(0))
+              .as("%s: 실패한 대조의 연결은 내보냈고 이 세션은 새 물리 연결이다", mode)
+              .isNotEqualTo(run.beforeControl().get(0));
+          assertThat(run.beforePinned().get(1).split(",")).as("%s: 고정 앞의 세션", mode).contains(mode);
+          assertThat(run.pinned().columns).as("%s: 열 하나", mode).hasSize(1);
+          assertThat(run.pinnedEffect()).as("%s: 고정하면 파일이 없다", mode).isEmpty();
+          assertThat(run.afterPinned().get(0))
+              .as("%s: 같은 세션", mode)
+              .isEqualTo(run.beforePinned().get(0));
+          assertThat(run.afterPinned().get(1).split(","))
+              .as("%s: 고정 뒤의 세션", mode)
+              .doesNotContain(mode, "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES");
+        });
+    assertThat(runs.get("NO_BACKSLASH_ESCAPES").pinned().rows)
+        .containsExactly(
+            List.of(
+                new QueryValue.Text(
+                    "a' INTO OUTFILE \"" + files.get("NO_BACKSLASH_ESCAPES") + "\" -- ", false)));
+    for (String mode : List.of("ANSI_QUOTES", "ORACLE")) {
+      Collected pinned = runs.get(mode).pinned();
+      assertThat(pinned.rows).as(mode).containsExactly(List.of(new QueryValue.Integer(1)));
+      assertThat(pinned.columns.get(0).label())
+          .as(mode)
+          .isEqualTo("a\" INTO OUTFILE '" + files.get(mode) + "' -- ");
+    }
+  }
+
+  /**
+   * P2-05 cycle 2 (AC18 의 이웃): {@code s.nextval} 은 sql_mode 가 ORACLE 인 세션에서만 시퀀스의 다음 값이다. 검사기는 그것을
+   * 열로 보고 받는다. 전역이 ORACLE 이어도 조회마다의 고정이 그 모드를 빼므로 유스케이스에서는 모르는 표의 열이고 (1109), 시퀀스는 나아가지 않는다. 대조:
+   * 고정이 없는 관리자 세션에서는 같은 글이 다음 값을 준다.
+   */
+  @Test
+  void aSequencePseudoColumnDoesNotRunWhenTheGlobalSqlModeIsOracle(@TempDir Path storeDir)
+      throws Exception {
+    String sequence = "qh_notation_seq";
+    String sql = "SELECT " + sequence + ".nextval";
+    String original = globalSqlMode();
+    QueryFailedException refused;
+    String before;
+    String after;
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement()) {
+      statement.execute("CREATE SEQUENCE " + sequence);
+      statement.execute("GRANT SELECT, INSERT ON " + sequence + " TO '" + READER + "'@'%'");
+      try {
+        setGlobalSqlMode("ORACLE");
+        before = nextValueInANewSession(sql);
+        try (QueryRuntime runtime = new QueryRuntime(storeDir)) {
+          refused = runtime.failure(ReadOnlyQuery.of(sql));
+        }
+        after = nextValueInANewSession(sql);
+      } finally {
+        setGlobalSqlMode(original);
+        statement.execute("DROP SEQUENCE " + sequence);
+      }
+    }
+    assertThat(globalSqlMode()).as("되돌린 전역 sql_mode").isEqualTo(original);
+    assertThat(describe(refused)).isEqualTo("QUERY_FAILED 42S02/1109");
+    assertThat(List.of(before, after)).as("대조: ORACLE 모드의 세션이 받은 값").containsExactly("1", "2");
+  }
+
+  private String nextValueInANewSession(String sql) throws SQLException {
+    try (Connection admin = adminConnection();
+        Statement statement = admin.createStatement();
+        ResultSet rows = statement.executeQuery(sql)) {
+      rows.next();
+      return rows.getString(1);
+    }
+  }
+
+  /**
+   * 파일을 쓰는 우회 SQL (역슬래시는 하나다). {@code string}: 작은따옴표 문자열을 역슬래시 뒤에서 끝내는 NO_BACKSLASH_ESCAPES 의 꼴,
+   * 아니면 큰따옴표 별칭을 이름으로 읽는 ANSI_QUOTES 의 꼴.
+   */
+  private QuoteModeBypass outfileBypass(boolean string, String file) {
+    return new QuoteModeBypass(
+        string
+            ? "SELECT 'a\\' INTO OUTFILE \"" + file + "\" -- '"
+            : "SELECT 1 AS \"a\\\" INTO OUTFILE '" + file + "' -- \"",
+        () -> Optional.ofNullable(serverFileSize(file)).map(size -> size + " bytes"));
+  }
+
+  @Override
+  String forbiddenExpression() {
+    return "sleep(0)";
+  }
+
+  @Override
+  List<HiddenText> dialectHiddenTexts() {
+    int hidden = "')+ 1 --".length();
+    List<HiddenText> texts = new ArrayList<>();
+    texts.add(lineComment("-- then nothing", "-- c", ""));
+    texts.add(lineComment("#", "#", ""));
+    texts.add(lineComment("# then CR", "# c", "\r"));
+    texts.add(lineComment("# then NUL", "# c", Character.toString(0)));
+    for (int cp : List.of(0x01, 0x09, 0x7F, 0x85, 0xA0, 0x2028, 0x3000)) {
+      texts.add(lineComment("--" + codePoint(cp), "--", Character.toString(cp)));
+    }
+    texts.add(new HiddenText("\"\\\"", "SELECT LENGTH(\"\\\")" + PAYLOAD + " --\")", 2, hidden));
+    texts.add(new HiddenText("/*! */", "SELECT 1 /*! " + PAYLOAD + "*/", 2, 1));
+    texts.add(new HiddenText("/*M! */", "SELECT 1 /*M! " + PAYLOAD + "*/", 2, 1));
+    texts.add(
+        new HiddenText("`a\\`", "SELECT `a\\`" + PAYLOAD + " FROM (SELECT 1 AS `a\\`) t", 2, 1));
+    return texts;
+  }
+
+  @Override
+  List<Integer> dialectNameChars() {
+    return List.of((int) '@', (int) '$');
+  }
+
+  @Override
+  List<String> digitLedWords() {
+    return List.of(
+        "1x", "1e5x", "1ex", "0x1g", "0b12", "1$x", "1_x", Character.toString(0x661) + "x");
+  }
+
+  @Override
+  List<String> forbiddenCallSpellings() {
+    return List.of(
+        "SELECT sleep(0)",
+        "SELECT SLEEP (0)",
+        "SELECT `sleep`(0)",
+        "SELECT `sleep `(0)",
+        "SELECT sl" + Character.toString(0xE8) + "ep(0)",
+        "SELECT " + Character.toString(0xDF) + "leep(0)",
+        "SELECT " + Character.toString(0x17F) + "leep(0)",
+        "SELECT " + Character.toString(0xFF33) + "leep(0)",
+        "SELECT sle" + Character.toString(0x200B) + "ep(0)",
+        "SELECT sle" + Character.toString(0x301) + "ep(0)",
+        "SELECT benchmar" + Character.toString(0x212A) + "(0, 1)");
+  }
+
+  @Override
+  String expectedAssumptions() {
+    return """
+        text -- then LF: runs | FORBIDDEN_FUNCTION
+        text -- then CR: hidden | LEXICAL_ERROR
+        text -- then CRLF: runs | FORBIDDEN_FUNCTION
+        text -- then VT: hidden | LEXICAL_ERROR
+        text -- then FF: hidden | LEXICAL_ERROR
+        text -- then NEL: hidden | LEXICAL_ERROR
+        text -- then LS: hidden | LEXICAL_ERROR
+        text -- then PS: hidden | LEXICAL_ERROR
+        text -- then NUL: refused 42000/1064 | LEXICAL_ERROR
+        text --x: runs | LEXICAL_ERROR
+        text /* -- */: runs | FORBIDDEN_FUNCTION
+        text -- /*: runs | FORBIDDEN_FUNCTION
+        text nested /*: runs | FORBIDDEN_FUNCTION
+        text '\\': hidden | ACCEPT
+        text -- then nothing: hidden | ACCEPT
+        text #: hidden | ACCEPT
+        text # then CR: hidden | LEXICAL_ERROR
+        text # then NUL: refused 42000/1064 | LEXICAL_ERROR
+        text --U+0001: hidden | ACCEPT
+        text --U+0009: hidden | ACCEPT
+        text --U+007F: hidden | ACCEPT
+        text --U+0085: refused 42S22/1054 | LEXICAL_ERROR
+        text --U+00A0: refused 42S22/1054 | LEXICAL_ERROR
+        text --U+2028: refused 42S22/1054 | LEXICAL_ERROR
+        text --U+3000: refused 42S22/1054 | LEXICAL_ERROR
+        text "\\": hidden | ACCEPT
+        text /*! */: runs | EXECUTABLE_COMMENT
+        text /*M! */: runs | EXECUTABLE_COMMENT
+        text `a\\`: runs | LEXICAL_ERROR
+        name U+00A0: name | PARSE_FAILED
+        name U+0085: name | PARSE_FAILED
+        name U+2000: name | PARSE_FAILED
+        name U+2028: name | PARSE_FAILED
+        name U+3000: name | PARSE_FAILED
+        name U+00AD: name | ACCEPT
+        name U+180E: name | ACCEPT
+        name U+200B: name | ACCEPT
+        name U+200D: name | ACCEPT
+        name U+200E: name | ACCEPT
+        name U+2060: name | ACCEPT
+        name U+FEFF: name | ACCEPT
+        name U+FFF9: name | ACCEPT
+        name U+0301: name | ACCEPT
+        name U+00E9: name | ACCEPT
+        name U+0661: name | ACCEPT
+        name U+FF11: name | ACCEPT
+        name U+0040: refused 42000/1064 | LEXICAL_ERROR
+        name U+0024: name | ACCEPT
+        word 1x: name | ACCEPT
+        word 1e5x: split 100000 AS x | LEXICAL_ERROR
+        word 1ex: name | ACCEPT
+        word 0x1g: name | ACCEPT
+        word 0b12: name | ACCEPT
+        word 1$x: name | ACCEPT
+        word 1_x: name | ACCEPT
+        word <U+0661>x: name | ACCEPT
+        word 1FROM: refused 42000/1064 | ACCEPT
+        call SELECT sleep(0): resolved | FORBIDDEN_FUNCTION
+        call SELECT SLEEP (0): resolved | FORBIDDEN_FUNCTION
+        call SELECT `sleep`(0): resolved | FORBIDDEN_FUNCTION
+        call SELECT `sleep `(0): refused 42000/1458 | ACCEPT
+        call SELECT sl<U+00E8>ep(0): refused 42000/1370 | FORBIDDEN_FUNCTION
+        call SELECT <U+00DF>leep(0): refused 42000/1370 | FORBIDDEN_FUNCTION
+        call SELECT <U+017F>leep(0): resolved | FORBIDDEN_FUNCTION
+        call SELECT <U+FF33>leep(0): refused 42000/1370 | FORBIDDEN_FUNCTION
+        call SELECT sle<U+200B>ep(0): refused 42000/1370 | FORBIDDEN_FUNCTION
+        call SELECT sle<U+0301>ep(0): refused 42000/1370 | FORBIDDEN_FUNCTION
+        call SELECT benchmar<U+212A>(0, 1): refused 42000/1370 | FORBIDDEN_FUNCTION
+        """;
   }
 
   @Override

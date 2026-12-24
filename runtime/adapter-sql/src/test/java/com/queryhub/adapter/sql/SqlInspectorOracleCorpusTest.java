@@ -2,14 +2,14 @@ package com.queryhub.adapter.sql;
 
 import static com.queryhub.adapter.sql.InspectorCorpus.accept;
 import static com.queryhub.adapter.sql.InspectorCorpus.reject;
-import static com.queryhub.application.sql.SqlRejectionReason.EMPTY_SQL;
-import static com.queryhub.application.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
-import static com.queryhub.application.sql.SqlRejectionReason.LEXICAL_ERROR;
-import static com.queryhub.application.sql.SqlRejectionReason.LOCKING_CLAUSE;
-import static com.queryhub.application.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
-import static com.queryhub.application.sql.SqlRejectionReason.NOT_SELECT;
-import static com.queryhub.application.sql.SqlRejectionReason.PARSE_FAILED;
-import static com.queryhub.application.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
+import static com.queryhub.domain.sql.SqlRejectionReason.EMPTY_SQL;
+import static com.queryhub.domain.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
+import static com.queryhub.domain.sql.SqlRejectionReason.LEXICAL_ERROR;
+import static com.queryhub.domain.sql.SqlRejectionReason.LOCKING_CLAUSE;
+import static com.queryhub.domain.sql.SqlRejectionReason.MULTIPLE_STATEMENTS;
+import static com.queryhub.domain.sql.SqlRejectionReason.NOT_SELECT;
+import static com.queryhub.domain.sql.SqlRejectionReason.PARSE_FAILED;
+import static com.queryhub.domain.sql.SqlRejectionReason.POSITIONAL_PARAMETER;
 
 import com.queryhub.adapter.sql.InspectorCorpus.Case;
 import com.queryhub.domain.connection.DatabaseType;

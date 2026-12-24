@@ -66,8 +66,8 @@ class QueryHubExceptionTest {
 
   @Test
   void everyErrorCodeHasANonBlankDefaultMessage() {
-    // 데이터 API 10개, 프로토콜 4개, 관리 API 리소스 8개 (P1-09 F6).
-    assertThat(ErrorCode.values()).hasSize(22);
+    // 데이터 API 10개, 프로토콜 4개, 관리 API 리소스 8개 (P1-09 F6), SQL 검사 1개 (P2-05).
+    assertThat(ErrorCode.values()).hasSize(23);
     assertThat(Arrays.stream(ErrorCode.values()).map(ErrorCode::defaultMessage))
         .allSatisfy(message -> assertThat(message).isNotBlank());
   }

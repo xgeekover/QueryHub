@@ -35,13 +35,15 @@ import org.slf4j.LoggerFactory;
  * ReadOnlyMode#ROLLBACK_ONLY_TRANSACTION}, P1-12c F8-F10), 이 순서로:
  *
  * <ol>
- *   <li>풀에서 빌리기.
+ *   <li>풀에서 빌리기. 풀의 DB 종류가 SQL 을 검사한 종류({@code execute} 의 type)와 다르면 빌리지 않고, 열린 풀이 없을 때처럼
+ *       CONNECTION_FAILED 다 (P2-05 cycle 2: 검사와 빌리기 사이에 저장된 행의 종류가 바뀌고 다른 조회가 새 풀을 열었을 때).
  *   <li>{@code setAutoCommit(false)}, {@code rollback()} (앞에 남은 트랜잭션이 없게), Provider 의 세션 되돌리기
  *       문장({@link JdbcProviderSpi#sessionResetStatements()}, MariaDB 는 {@code SET SESSION
- *       TRANSACTION READ ONLY}, 사람의 결정 B4. SQL Server 는 {@code SET NOCOUNT OFF}, 사람의 결정 C2 「기록 +
- *       NOCOUNT 되돌리기 (권장)」), {@code SET TRANSACTION READ ONLY} (READ_ONLY_TRANSACTION 만. 늘 되돌리는
- *       트랜잭션은 이 문장을 보내지 않는다: SQL Server 에는 읽기 전용 트랜잭션이 없다, AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」). 보낼 문장이 없으면
- *       Statement 를 만들지 않는다.
+ *       TRANSACTION READ ONLY}, 사람의 결정 B4, 그리고 {@code sql_mode} 에서 따옴표 모드를 빼는 문장, PostgreSQL 은
+ *       {@code SET standard_conforming_strings = on}, P2-05 의 사람의 결정 「조회마다 고정 (권장)」. SQL Server 는
+ *       {@code SET NOCOUNT OFF}, 사람의 결정 C2 「기록 + NOCOUNT 되돌리기 (권장)」), {@code SET TRANSACTION READ
+ *       ONLY} (READ_ONLY_TRANSACTION 만. 늘 되돌리는 트랜잭션은 이 문장을 보내지 않는다: SQL Server 에는 읽기 전용 트랜잭션이 없다,
+ *       AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」). 보낼 문장이 없으면 Statement 를 만들지 않는다.
  *   <li>{@code prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)}, {@code
  *       setQueryTimeout(제한 시간 초)}, {@code setMaxRows(최대 행 수 + 1)}, {@code setFetchSize(fetchSize)},
  *       {@code execute()}. 결과 집합이 없으면 NOT_A_QUERY.
@@ -55,10 +57,10 @@ import org.slf4j.LoggerFactory;
  *       Result.fetchRemaining}, javap, ADR-005). MariaDB 는 한 호출에 여러 문장을 보내지
  *       않으므로(allowMultiQueries=false) 남는 경우는 결과 집합을 돌려주는 CALL 이다. SQL Server 도 행 뒤에 본다: mssql-jdbc
  *       13.4.0 의 {@code getMoreResults(KEEP_CURRENT_RESULT)} 는 늘 지원하지 않는다고 던진다 (javap, P1-12c F9).
- *       결과 집합이나 갱신 수가 더 있으면 MULTIPLE_STATEMENTS 이고 요약을 돌려주지 않는다. 실행 전에 SQL 을 검사하지 않는다 (Phase 2 의
- *       SQL 검사기). 뒤의 문장들은 이미 실행되었으므로 그 안의 COMMIT 이 확정한 쓰기는 남는다 (남는 위험, 통합 시험이 DB 마다 고정한다. SQL
- *       Server 는 갱신 수를 알리지 않는 문장(SET NOCOUNT ON 아래의 문장, SET, USE, COMMIT)을 이 확인이 보지 못한다: 사람의 결정 C2
- *       의 남는 위험).
+ *       결과 집합이나 갱신 수가 더 있으면 MULTIPLE_STATEMENTS 이고 요약을 돌려주지 않는다. 이 실행기는 SQL 을 검사하지 않는다. 검사는 조회
+ *       유스케이스가 복호화와 풀보다 먼저 한다 (P2-05). 검사를 거치지 않고 여기에 온 SQL 이라면 뒤의 문장들은 이미 실행되었으므로 그 안의 COMMIT 이
+ *       확정한 쓰기는 남는다 (남는 위험, 통합 시험이 DB 마다 고정한다. SQL Server 는 갱신 수를 알리지 않는 문장(SET NOCOUNT ON 아래의 문장,
+ *       SET, USE, COMMIT)을 이 확인이 보지 못한다: 사람의 결정 C2 의 남는 위험).
  *   <li>행을 하나씩 읽어 소비자에게 준다 (목록에 모으지 않는다, ADR-005). 행마다 읽기 전에 전체 기한(조회의 제한 시간, 실행을 시작한 때부터)을 보고 지났으면
  *       TIMEOUT. 최대 행 수 다음 행이 있으면 주지 않고 잘렸다고 표시한다 (오류가 아니다, 사람의 결정 B2 「1천/10만 행, 넘으면 잘림 (권장)」).
  *       소비자가 STOP 을 돌려주면 거기서 멈춘다.
@@ -112,10 +114,11 @@ public final class JdbcQueryExecutor implements QueryExecutor {
   @FunctionalInterface
   interface Borrower {
     /**
+     * @param type SQL 을 검사한 DB 종류. 다른 종류의 풀에서는 빌리지 않는다
      * @throws SQLException 빌리지 못하면
-     * @throws IllegalStateException 열린 풀이 없으면
+     * @throws IllegalStateException 열린 풀이 없거나 그 풀의 DB 종류가 type 이 아니면
      */
-    Borrowed borrow(ConnectionId id) throws SQLException;
+    Borrowed borrow(ConnectionId id, DatabaseType type) throws SQLException;
   }
 
   /** 빌린 연결과 그 연결을 풀에서 내보내는 방법 (P1-12b F13, 실패한 조회마다 쓴다: C2-R1). */
@@ -198,7 +201,7 @@ public final class JdbcQueryExecutor implements QueryExecutor {
     }
     Borrowed borrowed;
     try {
-      borrowed = Objects.requireNonNull(borrower.borrow(id), "borrower.borrow()");
+      borrowed = Objects.requireNonNull(borrower.borrow(id, type), "borrower.borrow()");
     } catch (SQLException | IllegalStateException failure) {
       throw logged(type, QueryFailureClassifier.borrowFailure(failure), start);
     }

@@ -33,7 +33,10 @@ public enum ErrorCode {
   PASSWORD_REQUIRED("비밀번호를 다시 입력해야 합니다."),
   STORED_CONNECTION_INVALID("저장된 접속 정보가 규칙에 맞지 않습니다."),
   PASSWORD_KEY_UNKNOWN("저장된 비밀번호를 암호화한 마스터 키가 없습니다."),
-  PASSWORD_DAMAGED("저장된 비밀번호를 복호화하지 못했습니다.");
+  PASSWORD_DAMAGED("저장된 비밀번호를 복호화하지 못했습니다."),
+
+  // SQL 검사 코드 (P2-05, ADR-036). SELECT 문장 하나가 아닌 SQL 을 실행 전에 거부했다. 사용자가 SQL 을 고치면 된다.
+  SQL_REJECTED("SQL 이 조회 전용 검사를 통과하지 못했습니다.");
 
   private final String defaultMessage;
 

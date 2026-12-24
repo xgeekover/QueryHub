@@ -1,7 +1,7 @@
 package com.queryhub.adapter.sql;
 
-import com.queryhub.application.sql.SqlRejectionReason;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.GenericArrayType;
@@ -196,8 +196,11 @@ import net.sf.jsqlparser.statement.select.WithSearchClause;
  *       (LOCK IN SHARE MODE 포함), FOR UPDATE OF, WAIT, NOWAIT, SKIP LOCKED. SQL Server 의 WITH 없는 표
  *       힌트(R6): 인자가 모두 맨 이름이거나 표 힌트 키워드를 가진 {@link TableFunction} ({@code FROM t (UPDLOCK)}), 열 별칭
  *       목록을 단 기본 표({@code FROM t x (UPDLOCK)}), {@code OPTION (TABLE HINT(...))}.
- *   <li>{@link SqlRejectionReason#FORBIDDEN_FUNCTION}: {@link ForbiddenFunctions} 의 함수.
+ *   <li>{@link SqlRejectionReason#FORBIDDEN_FUNCTION}: {@link ForbiddenFunctions} 의 함수. PostgreSQL
+ *       에서는 열 표기({@code x.f}, {@code (식).f})로 적은 것도 호출이다 (P2-05 cycle 2).
  * </ol>
+ *
+ * <p>MSSQL 의 문장은 위의 규칙이 모두 받은 뒤 T-SQL 에 없는 노드와 절을 담는지도 본다 ({@link #hasFormAbsentFromSqlServer}).
  */
 final class SelectShapeRules {
 
@@ -239,7 +242,7 @@ final class SelectShapeRules {
           Map.entry("ColDataType.characterSet", "문자 집합 이름"),
           Map.entry("ColDataType.dataType", "형 이름과 정수·MAX 인자 (다른 인자는 argumentsStringList 로 간다)"),
           Map.entry("CollateExpression.collate", "정렬 규칙 이름"),
-          Map.entry("Column.columnName", "식별자"),
+          Map.entry("Column.columnName", "식별자 (PostgreSQL 의 열 표기는 금지 목록이 본다)"),
           Map.entry("Column.returningQualifier", "키워드 OLD/NEW"),
           Map.entry("Column.tableDelimiter", "구분 기호 . 또는 :"),
           Map.entry("ComparisonOperator.operator", "비교 연산자"),
@@ -257,7 +260,7 @@ final class SelectShapeRules {
           Map.entry("IntervalExpression.parameter", "숫자 토큰 또는 자리표 '0' (식은 expression 필드로 간다)"),
           Map.entry("IntervalQualifier.leadingField", "날짜 단위 키워드"),
           Map.entry("IntervalQualifier.trailingField", "날짜 단위 키워드"),
-          Map.entry("JdbcNamedParameter.name", "매개변수 이름"),
+          Map.entry("JdbcNamedParameter.name", "매개변수 이름과 점 뒤의 이름 (PostgreSQL 은 금지 목록이 본다)"),
           Map.entry("JdbcNamedParameter.parameterCharacter", "기호 :"),
           Map.entry("JdbcParameter.parameterCharacter", "기호 ? (위치 매개변수는 렉서가 먼저 거부)"),
           Map.entry("JoinHint.keyword", "키워드 LOOP/HASH/MERGE/REMOTE"),
@@ -286,7 +289,7 @@ final class SelectShapeRules {
           Map.entry("OracleNamedFunctionParameter.name", "매개변수 이름"),
           Map.entry("PostgresNamedFunctionParameter.name", "매개변수 이름"),
           Map.entry("RowConstructor.name", "키워드 ROW"),
-          Map.entry("RowGetExpression.columnName", "식별자"),
+          Map.entry("RowGetExpression.columnName", "식별자 (PostgreSQL 의 열 표기는 금지 목록이 본다)"),
           Map.entry("SQLServerHints.indexName", "색인 이름"),
           Map.entry("SampleClause.percentageUnit", "키워드 PERCENT/ROWS"),
           Map.entry("Server.instanceName", "식별자"),
@@ -339,6 +342,7 @@ final class SelectShapeRules {
    * https://learn.microsoft.com/sql/t-sql/language-elements/reserved-keywords-transact-sql (2026-12
    * 확인). 목록의 "WITHIN GROUP" 은 낱말 WITHIN 으로 둔다. SQL Server 는 구분자 없이 이어진 다음 문장을 실행하고, 이 낱말들은 따옴표 없이
    * 별칭이 될 수 없으므로, 따옴표 없는 별칭이 이 낱말이면 JSqlParser 가 다음 문장을 별칭으로 읽은 것이다 ({@code SELECT 1 SHUTDOWN}).
+   * 별칭이 아닌 자리의 예약어는 {@link SqlServerSelectRules} 가 이 목록으로 본다.
    */
   static final Set<String> TSQL_RESERVED_KEYWORDS =
       words(
@@ -585,6 +589,17 @@ final class SelectShapeRules {
     return found.isEmpty() ? null : SqlRejectionReason.NOT_SELECT;
   }
 
+  /**
+   * {@link #check} 가 MSSQL 의 문장으로 받은 문장이 T-SQL 에 없는 노드나 절을 담으면 true (D-P205-7, {@link
+   * SqlServerSelectRules}). {@link #check} 와 나눈 까닭: 이 거부({@code NOT_SELECT})는 다른 모든 규칙의 뒤에 서서 이미
+   * 정해진 이유를 바꾸지 않아야 한다.
+   */
+  static boolean hasFormAbsentFromSqlServer(Statement statement) {
+    Walk walk = new Walk(DatabaseType.MSSQL);
+    walk.run(statement);
+    return walk.absentFromSqlServer;
+  }
+
   /** 한 번의 순회. 되부름 대신 스택을 써서 깊게 중첩된 SQL 에서도 스택이 넘치지 않는다. */
   private static final class Walk {
 
@@ -592,6 +607,9 @@ final class SelectShapeRules {
     private final EnumSet<SqlRejectionReason> found = EnumSet.noneOf(SqlRejectionReason.class);
     private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Deque<Object> pending = new ArrayDeque<>();
+
+    /** MSSQL 에서 T-SQL 에 없는 노드나 절을 만났다 (D-P205-7). */
+    private boolean absentFromSqlServer;
 
     Walk(DatabaseType type) {
       this.type = type;
@@ -646,6 +664,10 @@ final class SelectShapeRules {
         if (info.text() != null && !textAllowed(info.text(), value)) {
           found.add(SqlRejectionReason.NOT_SELECT);
         }
+        if (type == DatabaseType.MSSQL
+            && SqlServerSelectRules.isAbsentClause(info.field(), value)) {
+          absentFromSqlServer = true;
+        }
         push(value);
       }
     }
@@ -687,13 +709,52 @@ final class SelectShapeRules {
           && ForbiddenFunctions.isForbiddenColumn(type, List.of(column.getFullyQualifiedName()))) {
         found.add(SqlRejectionReason.FORBIDDEN_FUNCTION);
       }
+      if (type == DatabaseType.POSTGRESQL && isForbiddenColumnNotation(node)) {
+        found.add(SqlRejectionReason.FORBIDDEN_FUNCTION);
+      }
       if (type == DatabaseType.MSSQL) {
         sqlServerRules(node);
       }
     }
 
-    /** SQL Server 만의 규칙: WITH 없는 표 힌트(R6)와 구분자 없이 이어진 문장(R7). */
+    /**
+     * PostgreSQL 의 열 표기로 적은 금지 함수면 true (P2-05 cycle 2, {@link
+     * ForbiddenFunctions#isForbiddenFieldName}). JSqlParser 5.4 가 점 뒤의 이름을 두는 자리는 다음뿐이다 (받는 SQL 의
+     * 모든 토큰 자리에 필드 접근을 넣어 본 결과):
+     *
+     * <ul>
+     *   <li>한정한 {@link Column} 의 이름: {@code x.f}, {@code s.x.f}, {@code x.f[1]}. 앞의 부분은 보지 않는다: 서버는
+     *       {@code x.f.a} 와 {@code x.f.*} 를 스키마.표.열로만 읽는다.
+     *   <li>{@link RowGetExpression}: {@code (식).f}, {@code x.a[1].f}. {@code (x).f.a} 처럼 이름이 가운데에
+     *       있으면 안쪽 노드가 그 이름을 가진다.
+     *   <li>{@link JdbcNamedParameter}: {@code :p.f} 의 글이 통째로 매개변수 이름에 있다. 서버에는 {@code $1.f} 가 간다.
+     *   <li>{@link Function} 의 속성: {@code f(x).g}. PostgreSQL 의 문법에는 없지만 닫힌 쪽으로 거부한다.
+     * </ul>
+     */
+    private boolean isForbiddenColumnNotation(Object node) {
+      if (node instanceof Column column) {
+        return isQualified(column)
+            && ForbiddenFunctions.isForbiddenFieldName(type, column.getColumnName());
+      }
+      if (node instanceof RowGetExpression access) {
+        return ForbiddenFunctions.isForbiddenFieldName(type, access.getColumnName());
+      }
+      if (node instanceof JdbcNamedParameter parameter && parameter.getName() != null) {
+        int dot = parameter.getName().indexOf('.');
+        return dot >= 0
+            && ForbiddenFunctions.isForbiddenFieldName(
+                type, parameter.getName().substring(dot + 1));
+      }
+      return node instanceof Function function
+          && function.getAttribute() instanceof Column attribute
+          && ForbiddenFunctions.isForbiddenFieldName(type, attribute.getFullyQualifiedName());
+    }
+
+    /** SQL Server 만의 규칙: WITH 없는 표 힌트(R6), 구분자 없이 이어진 문장(R7), T-SQL 에 없는 모양(D-P205-7). */
     private void sqlServerRules(Object node) {
+      if (!SqlServerSelectRules.hasSqlServerForm(node)) {
+        absentFromSqlServer = true;
+      }
       if (node instanceof TableFunction function && isTableHint(function)) {
         found.add(SqlRejectionReason.LOCKING_CLAUSE);
       }
@@ -790,6 +851,11 @@ final class SelectShapeRules {
         && hintName.toUpperCase(Locale.ROOT).replaceAll("\\s+", " ").contains("TABLE HINT");
   }
 
+  /** 점 앞에 이름이 있는 열 참조면 true ({@code x.f}, {@code s.x.f}). */
+  private static boolean isQualified(Column column) {
+    return column.getTable() != null && !column.getTable().getFullyQualifiedName().isEmpty();
+  }
+
   /** 한정자 없는 열 이름이면 그 이름 (따옴표 포함), 아니면 null. */
   private static String bareName(Object expression) {
     if (expression instanceof Column column
@@ -801,17 +867,17 @@ final class SelectShapeRules {
 
   /** 따옴표({@code [x]}, {@code "x"})가 없는 이름이고 T-SQL 예약어이면 true (R7). 대소문자는 두 꼴로 본다. */
   static boolean isUnquotedReservedWord(String name) {
-    if (name == null || name.isEmpty()) {
-      return false;
+    return name != null && reservedWord(name.strip()) != null;
+  }
+
+  /** 글이 따옴표 없는 T-SQL 예약어이면 목록에 있는 꼴(대문자), 아니면 null. 따옴표로 시작하는 글은 목록에 없다. */
+  static String reservedWord(String text) {
+    String upper = text.toUpperCase(Locale.ROOT);
+    if (TSQL_RESERVED_KEYWORDS.contains(upper)) {
+      return upper;
     }
-    char first = name.charAt(0);
-    if (first == '[' || first == '"' || first == '`') {
-      return false;
-    }
-    String stripped = name.strip();
-    return TSQL_RESERVED_KEYWORDS.contains(stripped.toUpperCase(Locale.ROOT))
-        || TSQL_RESERVED_KEYWORDS.contains(
-            stripped.toLowerCase(Locale.ROOT).toUpperCase(Locale.ROOT));
+    String folded = text.toLowerCase(Locale.ROOT).toUpperCase(Locale.ROOT);
+    return TSQL_RESERVED_KEYWORDS.contains(folded) ? folded : null;
   }
 
   private static String unquoted(String name) {

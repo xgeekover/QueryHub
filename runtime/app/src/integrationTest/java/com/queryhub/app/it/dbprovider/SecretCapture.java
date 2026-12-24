@@ -25,6 +25,10 @@ import org.slf4j.bridge.SLF4JBridgeHandler;
  * <p>P1-10 (AC19): ojdbc 의 JUL 로거({@value #ORACLE_JUL_ROOT}, oracle.jdbc, oracle.net)도 가장 낮은
  * 수준(ALL)으로 두고, 그 기록은 jul-to-slf4j 다리(SLF4JBridgeHandler)로 Logback 에 들어와 같은 목록에 붙잡힌다. 다리가 설치되어 있지
  * 않으면(Spring 런타임이 없는 시험) 붙잡는 동안만 설치하고 닫을 때 지운다. Spring 이 설치한 다리는 그대로 둔다.
+ *
+ * <p>P2-05 cycle 2: application.yml 은 드라이버의 로거({@link #DRIVER_LOGGERS})를 WARN 으로 고정한다. 비밀번호 시험은 그보다
+ * 많이 보아야 하므로 이 클래스는 그 로거들도 TRACE 로 낮춘다. {@link #withConfiguredDriverLevels()} 만 설정된 수준을 그대로 두고 루트만
+ * TRACE 로 낮춘다 (운영자가 {@code logging.level.root=TRACE} 를 준 것과 같다).
  */
 final class SecretCapture implements AutoCloseable {
 
@@ -38,6 +42,13 @@ final class SecretCapture implements AutoCloseable {
   private final StringBuilder julText = new StringBuilder();
 
   static final String ORACLE_JUL_ROOT = "oracle";
+
+  /** application.yml 이 수준을 고정하는 드라이버의 로거. */
+  static final List<String> DRIVER_LOGGERS =
+      List.of(
+          "org.mariadb.jdbc", "org.postgresql", ORACLE_JUL_ROOT, "com.microsoft.sqlserver.jdbc");
+
+  private final Map<Logger, Level> driverLevels = new LinkedHashMap<>();
 
   // 강한 참조와 이전 수준. 부모(oracle)만 낮추면 드라이버가 자식에 수준을 두었을 때 막히므로 자식도 낮춘다.
   private final Map<java.util.logging.Logger, java.util.logging.Level> oracleJul =
@@ -62,21 +73,42 @@ final class SecretCapture implements AutoCloseable {
       };
 
   SecretCapture() {
+    this(true);
+  }
+
+  /** 드라이버의 로거는 설정된 수준 그대로 두고 루트만 TRACE 로 낮춘다. */
+  static SecretCapture withConfiguredDriverLevels() {
+    return new SecretCapture(false);
+  }
+
+  private SecretCapture(boolean lowerDriverLevels) {
     appender.start();
     root.addAppender(appender);
     root.setLevel(Level.TRACE);
     julHandler.setLevel(java.util.logging.Level.ALL);
-    pgjdbc.setLevel(java.util.logging.Level.ALL);
     pgjdbc.addHandler(julHandler);
-    for (String name : List.of(ORACLE_JUL_ROOT, "oracle.jdbc", "oracle.net")) {
-      java.util.logging.Logger logger = java.util.logging.Logger.getLogger(name);
-      oracleJul.put(logger, logger.getLevel());
-      logger.setLevel(java.util.logging.Level.ALL);
+    if (lowerDriverLevels) {
+      lowerDriverLevels();
     }
     bridgeInstalledHere = !SLF4JBridgeHandler.isInstalled();
     if (bridgeInstalledHere) {
       SLF4JBridgeHandler.install();
     }
+  }
+
+  /** JUL 의 이전 수준을 먼저 적는다: Spring 이 설치한 LevelChangePropagator 는 Logback 의 수준을 같은 이름의 JUL 로거에 옮긴다. */
+  private void lowerDriverLevels() {
+    for (String name : List.of(ORACLE_JUL_ROOT, "oracle.jdbc", "oracle.net")) {
+      java.util.logging.Logger logger = java.util.logging.Logger.getLogger(name);
+      oracleJul.put(logger, logger.getLevel());
+    }
+    for (String name : DRIVER_LOGGERS) {
+      Logger logger = (Logger) LoggerFactory.getLogger(name);
+      driverLevels.put(logger, logger.getLevel());
+      logger.setLevel(Level.TRACE);
+    }
+    pgjdbc.setLevel(java.util.logging.Level.ALL);
+    oracleJul.keySet().forEach(logger -> logger.setLevel(java.util.logging.Level.ALL));
   }
 
   /**
@@ -167,6 +199,7 @@ final class SecretCapture implements AutoCloseable {
     root.detachAppender(appender);
     appender.stop();
     root.setLevel(previousRootLevel);
+    driverLevels.forEach(Logger::setLevel);
     pgjdbc.removeHandler(julHandler);
     pgjdbc.setLevel(previousPgjdbcLevel);
     oracleJul.forEach(java.util.logging.Logger::setLevel);

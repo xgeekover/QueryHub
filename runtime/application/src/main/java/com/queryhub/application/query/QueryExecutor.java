@@ -13,6 +13,9 @@ import com.queryhub.domain.query.ReadOnlyQuery;
  * <p>JDBC 타입을 쓰지 않는다 (ArchUnit R4). 행은 {@link RowConsumer} 로 하나씩 주고 목록에 모으지 않는다 (ADR-005). 조회마다 읽기
  * 전용 트랜잭션을 열고 어느 경우에도 되돌린다 (커밋하지 않는다, ADR-004 결정 2). 풀은 호출한 쪽이 먼저 연다 ({@code
  * ConnectionCatalog.openPoolForQuery}).
+ *
+ * <p>이 포트는 SQL 을 검사하지 않는다. 검사(P2-05)는 {@link RunReadOnlyQueryUseCase} 가 하고, 운영 코드에서 이 포트를 부르는 것도 그
+ * 유스케이스뿐이다 (ArchUnit R13).
  */
 public interface QueryExecutor {
 

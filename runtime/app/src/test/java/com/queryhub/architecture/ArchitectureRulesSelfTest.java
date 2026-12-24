@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.queryhub.archfixture.adapter.crypto.AllowedCryptoFixture;
 import com.queryhub.archfixture.adapter.dbprovider.CommonToProviderFixture;
+import com.queryhub.archfixture.adapter.dbprovider.PoolConnectionFixture;
 import com.queryhub.archfixture.adapter.dbprovider.provider.alpha.AlphaProviderFixture;
 import com.queryhub.archfixture.adapter.dbprovider.provider.beta.BetaProviderFixture;
 import com.queryhub.archfixture.adapter.export.DirectJdbcFixture;
@@ -13,10 +14,12 @@ import com.queryhub.archfixture.adapter.metadata.DriverLeakFixture;
 import com.queryhub.archfixture.adapter.sql.AllowedJsqlparserFixture;
 import com.queryhub.archfixture.adapter.web.CryptoOutsideAdapterFixture;
 import com.queryhub.archfixture.adapter.web.JsqlparserOutsideAdapterFixture;
+import com.queryhub.archfixture.adapter.web.UninspectedQueryFixture;
 import com.queryhub.archfixture.adapter.web.admin.AdminFixture;
 import com.queryhub.archfixture.adapter.web.admin.security.NonConstantTimeTokenVerifier;
 import com.queryhub.archfixture.adapter.web.api.DataApiFixture;
 import com.queryhub.archfixture.application.LeakyUseCase;
+import com.queryhub.archfixture.application.query.RunReadOnlyQueryUseCase;
 import com.queryhub.archfixture.domain.FrameworkAwareDomain;
 import com.queryhub.archfixture.stray.StrayFixture;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -33,7 +36,8 @@ import org.junit.jupiter.api.Test;
  * <p>com.queryhub.archfixture 의 고의 위반 클래스에 같은 규칙을 적용한다. 각 규칙은 실패해야 하고, 모든 위반 내용이 그 규칙을 위한 픽스처 클래스를
  * 가리켜야 하며, 다른 규칙용 픽스처는 언급하지 않아야 한다. R6 과 R8 의 픽스처는 P0-B 가 더했다(첫 JDBC 드라이버와 Spring JDBC). P1-07 이 R8
  * 의 Boot JDBC·Flyway 위반(DirectJdbcFixture)과 R11 픽스처(Alpha/Beta Provider, CommonToProviderFixture)를
- * 더했다. P2-04 가 R12 픽스처(JsqlparserOutsideAdapterFixture, AllowedJsqlparserFixture)를 더했다.
+ * 더했다. P2-04 가 R12 픽스처(JsqlparserOutsideAdapterFixture, AllowedJsqlparserFixture)를, P2-05 가 R13
+ * 픽스처(UninspectedQueryFixture, 허용되는 RunReadOnlyQueryUseCase 와 PoolConnectionFixture)를 더했다.
  */
 class ArchitectureRulesSelfTest {
 
@@ -60,7 +64,10 @@ class ArchitectureRulesSelfTest {
           BetaProviderFixture.class,
           CommonToProviderFixture.class,
           JsqlparserOutsideAdapterFixture.class,
-          AllowedJsqlparserFixture.class);
+          AllowedJsqlparserFixture.class,
+          UninspectedQueryFixture.class,
+          RunReadOnlyQueryUseCase.class,
+          PoolConnectionFixture.class);
 
   @Test
   void fixturesAreImported() {
@@ -195,6 +202,40 @@ class ArchitectureRulesSelfTest {
         .anySatisfy(detail -> assertThat(detail).contains("net.sf.jsqlparser"))
         .noneSatisfy(
             detail -> assertThat(detail).contains(AllowedJsqlparserFixture.class.getName()));
+  }
+
+  @Test
+  void r13FailsWhenAClassOtherThanTheQueryUseCaseRunsAQuery() {
+    EvaluationResult result =
+        assertFailsOnlyBecauseOf(
+            RULES.r13OnlyTheQueryUseCaseRunsQueries(), UninspectedQueryFixture.class);
+    // 검사 없는 풀 열기, 포트의 호출, 구현 클래스의 호출, 메서드 참조, 풀의 연결을 그대로 꺼내기(호출과 메서드 참조)를 모두 잡는다.
+    // 같은 호출을 하는 유스케이스와 adapter.dbprovider 의 클래스(PoolConnectionFixture)는 허용한다.
+    assertThat(result.getFailureReport().getDetails())
+        .hasSize(6)
+        .anySatisfy(detail -> assertThat(detail).contains(".openPool(", ".openPoolForQuery("))
+        .anySatisfy(
+            detail ->
+                assertThat(detail).contains(".callPort(", "calls method", "QueryExecutor.execute("))
+        .anySatisfy(
+            detail ->
+                assertThat(detail).contains(".callImplementation(", "JdbcQueryExecutor.execute("))
+        .anySatisfy(
+            detail ->
+                assertThat(detail)
+                    .contains(".reference(", "references method", "QueryExecutor.execute("))
+        .anySatisfy(
+            detail ->
+                assertThat(detail)
+                    .contains(
+                        ".rawConnection(", "calls method", "HikariConnectionPools.getConnection("))
+        .anySatisfy(
+            detail ->
+                assertThat(detail)
+                    .contains(
+                        ".rawConnectionReference(",
+                        "references method",
+                        "HikariConnectionPools.getConnection("));
   }
 
   /**

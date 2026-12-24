@@ -156,6 +156,16 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
           + " THEN 1 ELSE 0 END"
           + " AS write_privileges";
 
+  /**
+   * 조회마다 역슬래시 규칙을 고정하는 문장 (P2-05, 사람의 결정 2026-12-23 「조회마다 고정 (권장)」). SQL 검사기는 {@code '...'} 안의
+   * 역슬래시를 보통 글자로 읽는다(서버의 기본값). 서버, 데이터베이스, 역할의 설정이 {@code off} 이면 서버는 {@code \'} 를 문자열 안의 따옴표로 읽어,
+   * 검사기가 문자열로 본 자리를 코드로 실행할 수 있다.
+   *
+   * <p>조회 끝의 rollback 이 이 SET 을 되돌리므로 조회마다 다시 보낸다. pgjdbc 는 서버가 알리는 이 값(ParameterStatus)으로 업무 SQL 을
+   * 나누므로 {@code prepareStatement} 앞에 보내야 한다 (틀의 문장은 늘 그 앞이다).
+   */
+  static final String STANDARD_CONFORMING_STRINGS_ON = "SET standard_conforming_strings = on";
+
   private final Driver driver = new org.postgresql.Driver();
 
   @Override
@@ -227,6 +237,12 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
   @Override
   public ReadOnlyMode readOnlyMode() {
     return ReadOnlyMode.READ_ONLY_TRANSACTION;
+  }
+
+  /** {@link #STANDARD_CONFORMING_STRINGS_ON} 하나 (P2-05). 실패하면 조회 실패다. */
+  @Override
+  public List<String> sessionResetStatements() {
+    return List.of(STANDARD_CONFORMING_STRINGS_ON);
   }
 
   /**

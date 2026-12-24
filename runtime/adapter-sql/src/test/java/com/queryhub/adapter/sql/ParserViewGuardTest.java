@@ -3,10 +3,10 @@ package com.queryhub.adapter.sql;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.application.sql.SqlInspection;
-import com.queryhub.application.sql.SqlRejectionReason;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.SqlParserView;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import net.sf.jsqlparser.parser.CCJSqlParser;
@@ -112,6 +112,48 @@ class ParserViewGuardTest {
 
     assertThat(ParserViewGuard.codeHasParserOnlyOpener(PG, pg)).isFalse();
     assertThat(ParserViewGuard.codeHasParserOnlyOpener(MS, pg)).isTrue();
+  }
+
+  // ---- 숫자에 붙은 낱말 (P2-05, D-P205-12) ----
+
+  private static boolean glued(DatabaseType type, Token... tokens) {
+    return ParserViewGuard.hasGluedNumber(type, chain(tokens));
+  }
+
+  /** 세 숫자 종류를 모두 본다. 지금의 파서는 점 없는 숫자에 붙은 글자를 이름 하나로 읽으므로 토큰을 만들어 본다. */
+  @Test
+  void aWordDirectlyBehindAnyKindOfNumberIsGlued() {
+    int name = CCJSqlParserConstants.S_IDENTIFIER;
+    for (DatabaseType type : DatabaseType.values()) {
+      for (int kind :
+          new int[] {
+            CCJSqlParserConstants.S_LONG,
+            CCJSqlParserConstants.S_DOUBLE,
+            CCJSqlParserConstants.S_HEX
+          }) {
+        for (String word : new String[] {"a", "Z", "_a", "#a", "@a", "$a", "\u00E9"}) {
+          assertThat(glued(type, token(kind, "5", 0), token(name, word, 1), eof(3)))
+              .as("%s %d %s", type, kind, word)
+              .isTrue();
+          assertThat(glued(type, token(kind, "5", 0), token(name, word, 2), eof(4))).isFalse();
+        }
+        // 기호, 따옴표, 이름의 글자가 없는 연산자, 글의 끝은 낱말이 아니다.
+        for (String other : new String[] {"+", ",", ")", ".", "'x'", "\"x\"", "[x]", "@>", "#>"}) {
+          assertThat(glued(type, token(kind, "5", 0), token(name, other, 1), eof(4)))
+              .as("%s %d %s", type, kind, other)
+              .isFalse();
+        }
+        assertThat(glued(type, token(kind, "5", 0), eof(1))).isFalse();
+      }
+      // 숫자가 아닌 토큰에 붙은 낱말은 보지 않는다.
+      assertThat(glued(type, token(name, ")", 0), token(name, "a", 1), eof(2))).isFalse();
+      // 낱말 바로 뒤의 숫자는 MariaDB 에서만 본다.
+      Token point = token(CCJSqlParserConstants.S_DOUBLE, ".5", 3);
+      assertThat(glued(type, token(CCJSqlParserConstants.K_NOT, "NOT", 0), point, eof(5)))
+          .as("%s NOT.5", type)
+          .isEqualTo(type == MARIA);
+    }
+    assertThat(ParserViewGuard.hasGluedNumber(MS, new Token())).isFalse();
   }
 
   // ---- 2 단계: 실제로 읽은 토큰의 줄 ----

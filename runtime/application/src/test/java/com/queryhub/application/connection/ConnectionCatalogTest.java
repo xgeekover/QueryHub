@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -949,13 +950,16 @@ class ConnectionCatalogTest {
   private static final Set<DatabaseType> QUERYABLE =
       Set.of(DatabaseType.POSTGRESQL, DatabaseType.MARIADB);
 
+  /** 복호화 전의 검사(P2-05)를 보지 않는 시험이 준다: 모두 받는다. */
+  private static final Consumer<DatabaseType> ACCEPT_ALL = type -> {};
+
   @Test
   void openPoolForQueryReadsChecksDecryptsEnsuresThePoolAtTheRowVersionAndDestroysThePassword() {
     StoredConnection created = catalog.create(In.pg("require").build(), password(secret));
     ConnectionId id = created.id();
     clearRecorders();
 
-    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
 
     assertThat(checked.settings()).isEqualTo(created.settings());
     assertThat(checked.version()).isEqualTo(1);
@@ -981,16 +985,16 @@ class ConnectionCatalogTest {
   void twoQueriesAtTheSameVersionOpenThePoolOnceAndANewVersionReopensIt() {
     ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
 
-    catalog.openPoolForQuery(id, QUERYABLE);
-    catalog.openPoolForQuery(id, QUERYABLE);
+    catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
+    catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
     assertThat(pools.ensured).containsExactly(id.value() + "@1", id.value() + "@1");
     assertThat(pools.ensureOpens).isEqualTo(1);
 
     catalog.update(id, 1, In.pg(null).name("renamed").build(), null);
     // 다른 곳에서 버전 1 의 풀을 다시 열었다고 친다: 버전이 다르면 새로 연다.
     pools.openVersions.put(id, 1L);
-    catalog.openPoolForQuery(id, QUERYABLE);
-    catalog.openPoolForQuery(id, QUERYABLE);
+    catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
+    catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
 
     assertThat(pools.ensured).endsWith(id.value() + "@2", id.value() + "@2");
     assertThat(pools.ensureOpens).isEqualTo(2);
@@ -1010,23 +1014,25 @@ class ConnectionCatalogTest {
     clearRecorders();
 
     expectFailure(
-        () -> catalog.openPoolForQuery(new ConnectionId("missing"), QUERYABLE), Kind.NOT_FOUND);
+        () -> catalog.openPoolForQuery(new ConnectionId("missing"), QUERYABLE, ACCEPT_ALL),
+        Kind.NOT_FOUND);
     ConnectionCatalogException invalid =
         expectFailure(
-            () -> catalog.openPoolForQuery(broken, QUERYABLE), Kind.STORED_CONNECTION_INVALID);
+            () -> catalog.openPoolForQuery(broken, QUERYABLE, ACCEPT_ALL),
+            Kind.STORED_CONNECTION_INVALID);
     assertThat(invalid.field()).isEqualTo("host");
     expectQueryRefusal(
-        () -> catalog.openPoolForQuery(disabled, QUERYABLE),
+        () -> catalog.openPoolForQuery(disabled, QUERYABLE, ACCEPT_ALL),
         com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
     expectQueryRefusal(
-        () -> catalog.openPoolForQuery(maria, Set.of(DatabaseType.POSTGRESQL)),
+        () -> catalog.openPoolForQuery(maria, Set.of(DatabaseType.POSTGRESQL), ACCEPT_ALL),
         com.queryhub.domain.query.QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
 
     assertThat(cipher.decryptContexts()).as("복호화 없음").isEmpty();
     assertThat(pools.ensured).as("풀 호출 없음").isEmpty();
     assertThat(events).doesNotContain("cipher.decryptChars", "pools.ensureOpen");
 
-    catalog.openPoolForQuery(valid, QUERYABLE);
+    catalog.openPoolForQuery(valid, QUERYABLE, ACCEPT_ALL);
     assertThat(pools.ensured).containsExactly(valid.value() + "@1");
   }
 
@@ -1035,28 +1041,142 @@ class ConnectionCatalogTest {
     ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
 
     pools.ensureFailure = new IllegalStateException("pool bug");
-    assertThatThrownBy(() -> catalog.openPoolForQuery(id, QUERYABLE))
+    assertThatThrownBy(() -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL))
         .isExactlyInstanceOf(IllegalStateException.class);
     pools.ensureFailure = InvalidConnectionSettingsException.optionNotAllowed("sslmode");
     ConnectionCatalogException refused =
         expectFailure(
-            () -> catalog.openPoolForQuery(id, QUERYABLE), Kind.STORED_CONNECTION_INVALID);
+            () -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL),
+            Kind.STORED_CONNECTION_INVALID);
     assertThat(refused.field()).isEqualTo("options");
     assertThat(pools.ensurePasswords).hasSize(2).allMatch(ConnectionPassword::isDestroyed);
     pools.ensureFailure = null;
 
     cipher.failNextDecrypt(Reason.UNKNOWN_KEY);
-    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.PASSWORD_KEY_UNKNOWN);
+    expectFailure(
+        () -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL), Kind.PASSWORD_KEY_UNKNOWN);
     assertThat(pools.ensured).hasSize(2);
     assertThat(cipher.decryptOutputs()).hasSize(2);
   }
 
   @Test
   void openPoolForQueryRefusesNullArguments() {
-    assertThatThrownBy(() -> catalog.openPoolForQuery(null, QUERYABLE))
+    assertThatThrownBy(() -> catalog.openPoolForQuery(null, QUERYABLE, ACCEPT_ALL))
         .isInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> catalog.openPoolForQuery(new ConnectionId("x"), null))
+    assertThatThrownBy(() -> catalog.openPoolForQuery(new ConnectionId("x"), null, ACCEPT_ALL))
         .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> catalog.openPoolForQuery(new ConnectionId("x"), QUERYABLE, null))
+        .isInstanceOf(NullPointerException.class);
+    assertThat(events).as("저장소도 부르지 않았다").isEmpty();
+  }
+
+  // ---- P2-05: 복호화 전의 검사 (beforeDecryption) ----
+
+  /** 검사는 행 검사 뒤, 복호화 앞에서 그 행의 종류로 한 번 돈다. 거부된 행(없음, 규칙 위반, 꺼짐, 목록 밖의 종류)에서는 돌지 않는다. */
+  @Test
+  void theCheckRunsOnceWithTheRowTypeAfterTheRowChecksAndBeforeDecryption() {
+    ConnectionId id = catalog.create(In.maria(null).build(), password(secret)).id();
+    ConnectionId disabled =
+        catalog.create(In.pg(null).name("off").enabled(false).build(), password(secret)).id();
+    ConnectionId broken = catalog.create(In.pg(null).name("broken").build(), password(secret)).id();
+    repository.replaceValues(
+        broken, edit(repository.row(broken).orElseThrow().values(), "host", "a/b"));
+    clearRecorders();
+    Consumer<DatabaseType> recording = type -> events.add("check." + type);
+
+    catalog.openPoolForQuery(id, QUERYABLE, recording);
+
+    assertThat(events)
+        .containsExactly(
+            "repository." + Method.FIND,
+            "provider.checkSettings",
+            "check.MARIADB",
+            "cipher.decryptChars",
+            "pools.ensureOpen",
+            "repository." + Method.FIND);
+
+    events.clear();
+    expectFailure(
+        () -> catalog.openPoolForQuery(new ConnectionId("missing"), QUERYABLE, recording),
+        Kind.NOT_FOUND);
+    expectFailure(
+        () -> catalog.openPoolForQuery(broken, QUERYABLE, recording),
+        Kind.STORED_CONNECTION_INVALID);
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(disabled, QUERYABLE, recording),
+        com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
+    expectQueryRefusal(
+        () -> catalog.openPoolForQuery(id, Set.of(DatabaseType.POSTGRESQL), recording),
+        com.queryhub.domain.query.QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
+    assertThat(events).noneMatch(event -> event.startsWith("check."));
+  }
+
+  /** 검사가 던지면 그 예외가 그대로 나가고, 복호화와 풀 호출이 없다. 앞선 조회가 연 같은 버전의 풀은 닫지 않는다. */
+  @Test
+  void aThrowingCheckDecryptsNothingCallsNoPoolAndKeepsAnOpenPool() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    IllegalStateException refusal = new IllegalStateException("refused by the caller");
+    clearRecorders();
+
+    assertThat(catchThrowable(() -> catalog.openPoolForQuery(id, QUERYABLE, throwing(refusal))))
+        .isSameAs(refusal);
+    assertThat(events).containsExactly("repository." + Method.FIND, "provider.checkSettings");
+    assertThat(cipher.decryptContexts()).as("복호화 없음").isEmpty();
+    assertThat(pools.ensured).as("풀 호출 없음").isEmpty();
+    assertThat(pools.openVersions).doesNotContainKey(id);
+
+    catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
+    assertThat(catchThrowable(() -> catalog.openPoolForQuery(id, QUERYABLE, throwing(refusal))))
+        .isSameAs(refusal);
+    assertThat(pools.openVersions).as("앞선 조회의 풀").containsEntry(id, 1L);
+    assertThat(pools.closed).isEmpty();
+    assertThat(pools.conditionalCloses).isEmpty();
+    assertThat(cipher.decryptContexts()).as("받은 조회 하나만 복호화했다").hasSize(1);
+  }
+
+  /**
+   * 다시 하는 갈래(C2-R3)도 검사를 다시 받는다: 처음 버전의 풀을 닫은 뒤, 다시 읽은 행의 종류로, 그 행을 복호화하기 전에. 그 검사가 던지면 새 행은 복호화하지도
+   * 열지도 않고 남는 풀이 없다.
+   */
+  @Test
+  void theRetryChecksTheNewRowTypeAfterClosingTheOldPoolAndBeforeDecryptingAgain() {
+    StoredConnection created = catalog.create(In.pg(null).build(), password(secret));
+    ConnectionId id = created.id();
+    IllegalStateException refusal = new IllegalStateException("refused by the caller");
+    List<DatabaseType> checked = new ArrayList<>();
+    pools.beforeEnsure = () -> catalog.update(id, 1, In.maria(null).build(), password(newSecret));
+
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                catalog.openPoolForQuery(
+                    id,
+                    QUERYABLE,
+                    type -> {
+                      checked.add(type);
+                      if (type == DatabaseType.MARIADB) {
+                        assertThat(pools.conditionalCloseResults)
+                            .as("다시 검사하기 전에 처음 버전의 풀을 정말 닫았다")
+                            .containsExactly(true);
+                        throw refusal;
+                      }
+                    }));
+
+    assertThat(thrown).isSameAs(refusal);
+    assertThat(checked).containsExactly(DatabaseType.POSTGRESQL, DatabaseType.MARIADB);
+    assertThat(cipher.decryptContexts())
+        .as("처음 행만 복호화했다")
+        .containsExactly(ConnectionSecretContexts.password(id, created.settings()));
+    assertThat(pools.ensured).containsExactly(id.value() + "@1");
+    assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
+    assertThat(pools.openVersions).as("남은 풀").doesNotContainKey(id);
+    assertThat(pools.ensurePasswords).hasSize(1).allMatch(ConnectionPassword::isDestroyed);
+  }
+
+  private static Consumer<DatabaseType> throwing(RuntimeException failure) {
+    return type -> {
+      throw failure;
+    };
   }
 
   // ---- 리뷰 B-R2: 풀을 여는 사이에 지우거나 끈 접속 정보 ----
@@ -1070,7 +1190,7 @@ class ConnectionCatalogTest {
     ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
     pools.afterEnsure = () -> catalog.delete(id);
 
-    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.NOT_FOUND);
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL), Kind.NOT_FOUND);
 
     assertThat(pools.ensured).containsExactly(id.value() + "@1");
     assertThat(pools.closed).as("관리자의 닫기").containsExactly(id);
@@ -1086,7 +1206,7 @@ class ConnectionCatalogTest {
     pools.afterEnsure = () -> catalog.update(id, 1, In.pg(null).enabled(false).build(), null);
 
     expectQueryRefusal(
-        () -> catalog.openPoolForQuery(id, QUERYABLE),
+        () -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL),
         com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
 
     assertThat(pools.ensured).containsExactly(id.value() + "@1");
@@ -1106,7 +1226,7 @@ class ConnectionCatalogTest {
     pools.beforeConditionalClose = () -> pools.openVersions.put(id, 3L);
 
     expectQueryRefusal(
-        () -> catalog.openPoolForQuery(id, QUERYABLE),
+        () -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL),
         com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
 
     assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
@@ -1123,7 +1243,7 @@ class ConnectionCatalogTest {
     ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
     pools.afterEnsure = () -> repository.failNext(Method.FIND, ConnectionStoreException.Kind.BUSY);
 
-    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.STORE_BUSY);
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL), Kind.STORE_BUSY);
 
     assertThat(pools.conditionalCloses).isEmpty();
     assertThat(pools.openVersions).as("살아 있는 행의 풀").containsEntry(id, 1L);
@@ -1141,7 +1261,7 @@ class ConnectionCatalogTest {
     ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
     pools.beforeEnsure = () -> catalog.delete(id);
 
-    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.NOT_FOUND);
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL), Kind.NOT_FOUND);
 
     assertThat(pools.closed).as("관리자의 닫기는 ensureOpen 보다 먼저").containsExactly(id);
     assertThat(pools.ensured).containsExactly(id.value() + "@1");
@@ -1159,7 +1279,7 @@ class ConnectionCatalogTest {
     pools.beforeEnsure = () -> catalog.update(id, 1, In.pg(null).enabled(false).build(), null);
 
     expectQueryRefusal(
-        () -> catalog.openPoolForQuery(id, QUERYABLE),
+        () -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL),
         com.queryhub.domain.query.QueryFailureKind.CONNECTION_DISABLED);
 
     assertThat(pools.closed).as("관리자의 닫기는 ensureOpen 보다 먼저").containsExactly(id);
@@ -1187,7 +1307,7 @@ class ConnectionCatalogTest {
         () -> updated.add(catalog.update(id, 1, In.maria(null).build(), password(newSecret)));
     clearRecorders();
 
-    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
 
     assertThat(updated).hasSize(1);
     StoredConnection v2 = updated.get(0);
@@ -1220,7 +1340,7 @@ class ConnectionCatalogTest {
     ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
     pools.afterEnsure = () -> catalog.update(id, 1, In.pg(null).name("renamed").build(), null);
 
-    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
 
     assertThat(checked.version()).isEqualTo(2);
     assertThat(checked.name().value()).isEqualTo("renamed");
@@ -1245,7 +1365,7 @@ class ConnectionCatalogTest {
         };
 
     ConnectionCatalogException busy =
-        expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.STORE_BUSY);
+        expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL), Kind.STORE_BUSY);
 
     assertThat(busy.kind()).isEqualTo(Kind.STORE_BUSY);
     assertThat(repository.row(id).orElseThrow().version()).isEqualTo(3);
@@ -1269,7 +1389,8 @@ class ConnectionCatalogTest {
           catalog.update(id, 1, In.pg(null).name("second").build(), null);
           cipher.failNextDecrypt(Reason.UNKNOWN_KEY);
         };
-    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.PASSWORD_KEY_UNKNOWN);
+    expectFailure(
+        () -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL), Kind.PASSWORD_KEY_UNKNOWN);
     assertThat(pools.ensured).containsExactly(id.value() + "@1");
     assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
     assertThat(pools.openVersions).doesNotContainKey(id);
@@ -1279,7 +1400,7 @@ class ConnectionCatalogTest {
           catalog.update(id, 2, In.pg(null).name("third").build(), null);
           pools.ensureFailure = new IllegalStateException("pool bug");
         };
-    assertThatThrownBy(() -> catalog.openPoolForQuery(id, QUERYABLE))
+    assertThatThrownBy(() -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL))
         .isExactlyInstanceOf(IllegalStateException.class);
     pools.ensureFailure = null;
     assertThat(pools.ensured).endsWith(id.value() + "@2", id.value() + "@3");
@@ -1287,7 +1408,7 @@ class ConnectionCatalogTest {
 
     pools.beforeEnsure = () -> catalog.update(id, 3, In.maria(null).build(), password(newSecret));
     expectQueryRefusal(
-        () -> catalog.openPoolForQuery(id, Set.of(DatabaseType.POSTGRESQL)),
+        () -> catalog.openPoolForQuery(id, Set.of(DatabaseType.POSTGRESQL), ACCEPT_ALL),
         com.queryhub.domain.query.QueryFailureKind.UNSUPPORTED_DATABASE_TYPE);
     assertThat(pools.ensured)
         .as("조회할 수 없는 종류의 버전 4 는 열지 않는다")
@@ -1312,7 +1433,7 @@ class ConnectionCatalogTest {
     pools.conditionalCloseFailure =
         new IllegalStateException("close bug " + secret, new RuntimeException("cause " + secret));
 
-    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE), Kind.NOT_FOUND);
+    expectFailure(() -> catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL), Kind.NOT_FOUND);
 
     assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");
     assertThat(logs.lines)
@@ -1334,7 +1455,7 @@ class ConnectionCatalogTest {
     pools.afterEnsure = () -> catalog.update(id, 1, In.pg(null).name("renamed").build(), null);
     pools.conditionalCloseFailure = new UnsupportedOperationException("close bug " + secret);
 
-    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE);
+    StoredConnection checked = catalog.openPoolForQuery(id, QUERYABLE, ACCEPT_ALL);
 
     assertThat(checked.version()).isEqualTo(2);
     assertThat(pools.conditionalCloses).containsExactly(id.value() + "@1");

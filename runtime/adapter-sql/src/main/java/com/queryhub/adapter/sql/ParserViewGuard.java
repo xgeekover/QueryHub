@@ -3,6 +3,7 @@ package com.queryhub.adapter.sql;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.SqlParserView;
 import com.queryhub.domain.sql.SqlParserView.Span;
+import java.util.ArrayList;
 import java.util.List;
 import net.sf.jsqlparser.parser.CCJSqlParserConstants;
 import net.sf.jsqlparser.parser.Token;
@@ -13,14 +14,18 @@ import net.sf.jsqlparser.parser.Token;
  *
  * <p>파서용 글에서 DB 가 주석과 문자열로 보는 자리는 이미 공백과 {@link SqlParserView#LITERAL_PLACEHOLDER} 로 바뀌었다. 남은 위험은
  * JSqlParser 가 DB 의 코드 안에서 자기만의 주석이나 인용을 여는 것이다 (MariaDB 의 {@code --1} 은 DB 에게는 빼기 두 번인데 JSqlParser
- * 에게는 주석이다). 또 하나는 JSqlParser 가 DB 가 이름에 받지 않는 글자를 이름 토큰에 삼키는 것이다 (PostgreSQL 의 {@code a#f(1)}). 세
- * 단계로 본다.
+ * 에게는 주석이다). 또 하나는 JSqlParser 가 DB 가 이름에 받지 않는 글자를 이름 토큰에 삼키는 것이고 (PostgreSQL 의 {@code a#f(1)}),
+ * 마지막은 숫자가 끝나는 자리를 다르게 읽는 것이다 (SQL Server 의 {@code 1.5EDELETE}). 네 단계로 본다. 경계가 맞는 글에서 파서가 버리거나 다르게
+ * 읽은 것을 토큰에서 찾는 검사({@link #hasListedCall}, {@link #hasCallWithoutParentheses}, {@link
+ * #hasShareLock})는 {@link SelectShapeRules} 가 문장을 받은 뒤에 따로 부른다. 파서가 SELECT 로 읽은 다른 낱말({@link
+ * #hasOtherWordForSelect})은 그 전에 본다. SQL Server 의 낱말 규칙은 {@link SqlServerSelectRules} 에 있다.
  *
  * <ol>
  *   <li>{@link #codeHasParserOnlyOpener} (파싱 전): 보호 구간 밖의 코드에 JSqlParser 가 주석이나 인용을 여는 글자가 있는지.
  *   <li>{@link #tokensMatch} (파싱 뒤): 파서가 실제로 읽은 토큰의 줄을 처음부터 끝까지 따라가며, 주석 토큰이 하나도 없고 문자열·인용 토큰이 보호
  *       구간과 정확히 겹치는지. 1 단계가 모르는 규칙이 있어도 여기서 걸린다.
  *   <li>{@link #unquotedNamesFit} (파싱 뒤, cycle 4 D-C4-1): 보호 구간 밖의 이름 토큰이 그 DB 의 따옴표 없는 이름 글자만 담는지.
+ *   <li>{@link #hasGluedNumber} (파싱 뒤, P2-05 D-P205-12): 숫자 토큰이 낱말이나 이름에 붙어 있는지.
  * </ol>
  *
  * <p>JSqlParser 5.4 의 토큰 규칙 (이 검사기의 설정으로 {@code CCJSqlParserTokenManager} 를 돌려 확인했다. {@code
@@ -140,6 +145,8 @@ final class ParserViewGuard {
    * {@code S_DOUBLE}, {@code S_HEX})가 아니면서 ASCII 글자·숫자·{@code _} 나 U+0080 이상의 글자를 하나라도 담은 모든 토큰
    * (낱말, {@code S_PARAMETER} 등). 이름 토큰의 모든 글자가 {@link #isNameChar} 이어야 한다. 낱말 토큰({@code NEXTVAL
    * FOR}) 안의 ASCII 공백·탭·줄바꿈은 받는다. 첫 글자: MARIADB 밖에서는 ASCII 숫자가 아니어야 하고 (DB 는 숫자와 낱말로 나눠 읽는다),
+   * ORACLE 과 MSSQL 에서는 유니코드의 어떤 십진 숫자도 아니어야 한다 ({@link Character#isDigit(int)}, 코드 포인트로 본다. P2-05,
+   * P2-04 cycle 4 리뷰 A 의 C4A-1: 두 서버의 이름은 글자로 시작하므로 {@code <U+0661>DELETE} 를 이름 하나로 믿지 않는다).
    * MARIADB 는 {@code 1e5x} 처럼 지수 숫자로 시작하지 않아야 하며, MSSQL 은 {@code $} 가 아니어야 한다 (돈 상수 {@code $1}).
    * MARIADB 의 {@code S_AT_IDENTIFIER} 는 앞의 {@code @}·{@code @@} 를 변수 표시로 떼고 나머지를 본다. 숫자 토큰은 ASCII 만
    * 담아야 한다.
@@ -170,11 +177,160 @@ final class ParserViewGuard {
     }
   }
 
+  /**
+   * 숫자 토큰({@code S_LONG}, {@code S_DOUBLE}, {@code S_HEX}) 바로 뒤에 낱말이나 이름이 빈틈없이 붙어 있으면 true (P2-05,
+   * D-P205-12). {@link #tokensMatch} 가 true 일 때 부른다. true 면 검사기는 {@code LEXICAL_ERROR} 로 거부한다.
+   *
+   * <p>왜: 숫자가 어디서 끝나는지를 JSqlParser 와 DB 가 다르게 읽는다. {@code SELECT 1.5EDELETE FROM t} 를 JSqlParser 는
+   * 숫자 {@code 1.5} 와 별칭 {@code EDELETE} 로, SQL Server 는 지수의 숫자가 없는 {@code 1.5E} 와 다음 문장 {@code
+   * DELETE FROM t} 로 읽는다 (SQL Server 2022 (16.0.4335.5) 에서 한 번 관찰했다. 되풀이하는 시험은 없다). {@code
+   * 1.EDELETE} 와 {@code .5EDELETE} 도 같다. 어느 글자까지 숫자인지 DB 마다 따지지 않고, 붙여 쓴 것은 네 DB 에서 모두 거부한다. 그래서
+   * {@code 1.5AS x}, {@code 1.5FROM t}, Oracle 의 {@code 1.5f}·{@code 1.5d} 도 거부한다 (알려진 잘못된 거부).
+   *
+   * <p>낱말이나 이름: ASCII 글자, {@code _}, {@code #}, {@code @}, {@code $}, U+0080 이상의 글자로 시작하는 토큰. 접두사가
+   * 있는 문자열({@code 1.5E'x'})도 들어간다. 이름의 글자가 없는 연산자 토큰({@code @>})과 따옴표로 시작하는 토큰은 아니다. 점 없는 숫자와
+   * {@code 0x} 뒤에 붙은 글자는 파서가 이름 하나로 읽으므로({@code 1EDELETE}, {@code 0xDELETE}) {@link
+   * #unquotedNamesFit} 이 본다.
+   *
+   * <p>MARIADB 는 반대 순서도 본다: 낱말 바로 뒤의 {@code .5}. JSqlParser 는 {@code NOT.5} 를 {@code NOT} 과 숫자로 읽지만
+   * MariaDB 의 렉서는 낱말에 붙은 점과 숫자를 {@code 이름.이름} 으로 읽는다 (12.3.4 에서 한 번 관찰했다. 되풀이하는 시험은 없다).
+   */
+  static boolean hasGluedNumber(DatabaseType type, Token first) {
+    for (Token token = first.next; token != null && token.next != null; token = token.next) {
+      Token next = token.next;
+      if (token.absoluteBegin + token.image.length() != next.absoluteBegin) {
+        continue;
+      }
+      if (isNumber(token.kind) && startsLikeName(next.image)) {
+        return true;
+      }
+      if (type == DatabaseType.MARIADB
+          && isNumber(next.kind)
+          && isNameChar(type, token.image.codePointBefore(token.image.length()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 파서가 {@code SELECT} 로 읽은 토큰 가운데 글이 {@code SELECT} 가 아닌 것이 있으면 true (P2-05, D-P205-13). true 면
+   * 검사기는 {@code NOT_SELECT} 로 거부한다.
+   *
+   * <p>왜: JSqlParser 는 {@code SEL} 도 {@code SELECT} 로 읽는다 (Teradata 의 줄임). 네 DB 에는 그런 낱말이 없다. SQL
+   * Server 는 배치의 첫 문장에서 {@code EXEC} 를 생략할 수 있어서 {@code SEL 1} 이 이름이 {@code sel} 인 프로시저를 실행한다 (SQL
+   * Server 2022 (16.0.4335.5) 에서 한 번 관찰했다. 되풀이하는 시험은 없다).
+   *
+   * <p>자리를 보지 않으므로 따옴표 없는 {@code t.sel} 과 매개변수 {@code :sel} 도 거부한다 (알려진 잘못된 거부. 이름은 따옴표로 싸고 매개변수는
+   * 이름을 바꾼다).
+   */
+  static boolean hasOtherWordForSelect(Token first) {
+    for (Token token = first.next; token != null && token.image != null; token = token.next) {
+      if (token.kind == CCJSqlParserConstants.K_SELECT && !token.image.equalsIgnoreCase("SELECT")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 파서가 읽은 토큰에 목록에 있는 함수의 호출 모양(점으로 이은 이름 바로 뒤의 여는 괄호)이 있으면 true (P2-05 cycle 2). 문장 객체를 보는 {@link
+   * SelectShapeRules} 의 뒤에 서는 겹이다. true 면 검사기는 {@code FORBIDDEN_FUNCTION} 으로 거부한다.
+   *
+   * <p>왜: JSqlParser 5.4 는 {@code OVER}, {@code FILTER}, {@code WITHIN GROUP} 이 붙은 함수를 다른 노드로 옮길 때
+   * 속성과 이름 붙은 인자를 버린다. {@code f(1).g(pg_sleep(1)) OVER ()} 와 {@code substring(pg_sleep(1)::text
+   * FROM 1) OVER ()} 의 호출은 문장 객체에 없다. PostgreSQL 16 과 Oracle 23ai 는 이 모양을 구문 오류로 거부한다. 그러나 MariaDB
+   * 12.3 은 {@code f(1).g(2)} 를 문법으로 읽고(이름을 찾지 못해 실패한다), SQL Server 는 확인하지 못했고, 파서를 올리면 버리는 자리가 늘 수
+   * 있다.
+   *
+   * <p>목록의 이름을 열 목록이 있는 별칭이나 CTE 의 이름으로 쓴 것({@code WITH sleep(a) AS …})도 거부한다 (알려진 잘못된 거부). ASCII
+   * 밖의 글자만으로는 거부하지 않는다: {@code WITH 통계(a) AS …} 는 받는다.
+   */
+  static boolean hasListedCall(DatabaseType type, Token first) {
+    List<String> name = new ArrayList<>();
+    boolean afterDot = false;
+    for (Token token = first.next; token != null && token.image != null; token = token.next) {
+      if (token.image.equals("(") && ForbiddenFunctions.isListedName(type, name)) {
+        return true;
+      }
+      if (token.image.equals(".")) {
+        afterDot = true;
+        continue;
+      }
+      if (!afterDot) {
+        name.clear();
+      }
+      name.add(token.image);
+      afterDot = false;
+    }
+    return false;
+  }
+
+  /**
+   * 파서가 읽은 토큰에 괄호 없이 값을 만드는 금지된 호출이 있으면 true (P2-05 cycle 3, D-P205-8, D-P205-11). {@link
+   * #hasListedCall} 처럼 파서가 문장 객체에서 버린 것({@code f(1).g(NEXT VALUE FOR s) OVER ()}, {@code
+   * f(1).g(dbms_random.value) OVER ()})을 잡는다. true 면 검사기는 {@code FORBIDDEN_FUNCTION} 으로 거부한다.
+   *
+   * <ul>
+   *   <li>모든 DB: 파서의 {@code NEXTVAL} 토큰 가운데 {@code FOR} 로 끝나는 것({@code NEXT VALUE FOR}, {@code
+   *       NEXTVAL FOR}). 같은 종류의 토큰인 홀로 선 {@code nextval} 은 열이나 별칭의 이름이므로 받는다.
+   *   <li>ORACLE: 점으로 이은 이름 전체가 열의 규칙({@link ForbiddenFunctions#isForbiddenColumn})에 맞는 것. 마지막 부분이
+   *       {@code nextval} 이거나 어느 부분이든 {@code dbms_}·{@code utl_} 로 시작하면 맞는다. 점이 없는 이름은 보지 않는다.
+   * </ul>
+   *
+   * <p>토큰만으로는 호출인지 표인지 알 수 없으므로 그런 표나 스키마의 이름도 점으로 이어 쓰면 거부한다 ({@code FROM app.nextval}, {@code
+   * FROM app.dbms_log}, {@code FROM dbms_app.t}, {@code dbms_log.*}, 알려진 잘못된 거부).
+   */
+  static boolean hasCallWithoutParentheses(DatabaseType type, Token first) {
+    List<String> name = new ArrayList<>();
+    boolean afterDot = false;
+    for (Token token = first.next; token != null && token.image != null; token = token.next) {
+      if (token.kind == CCJSqlParserConstants.K_NEXTVAL
+          && !token.image.equalsIgnoreCase("nextval")) {
+        return true;
+      }
+      if (token.image.equals(".")) {
+        afterDot = true;
+        continue;
+      }
+      if (!afterDot) {
+        name.clear();
+      }
+      name.add(token.image);
+      afterDot = false;
+      boolean nameEnds = token.next == null || !".".equals(token.next.image);
+      if (nameEnds && name.size() >= 2 && ForbiddenFunctions.isForbiddenColumn(type, name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 파서가 읽은 토큰에 따옴표 없는 낱말 {@code LOCK IN SHARE MODE} 가 이어서 있으면 true (P2-05 cycle 3). MARIADB 에서만
+   * 부른다. true 면 검사기는 {@code LOCKING_CLAUSE} 로 거부한다.
+   *
+   * <p>왜: JSqlParser 는 {@code SELECT a FROM value LOCK IN SHARE MODE} 를 값의 목록({@code VALUE} =
+   * {@code VALUES})과 {@code IN} 식으로 읽는다. MariaDB 에서 {@code VALUE} 는 예약어가 아니어서 이름이 {@code value} 인
+   * 표의 행을 잠근다. {@code LOCK} 은 MariaDB 의 예약어라 따옴표 없는 이름이 될 수 없으므로 이 규칙은 맞는 SELECT 를 거부하지 않는다.
+   */
+  static boolean hasShareLock(Token first) {
+    List<String> phrase = List.of("LOCK", "IN", "SHARE", "MODE");
+    int matched = 0;
+    for (Token token = first.next; token != null && token.image != null; token = token.next) {
+      if (!token.image.equalsIgnoreCase(phrase.get(matched))) {
+        matched = 0;
+      }
+      if (token.image.equalsIgnoreCase(phrase.get(matched)) && ++matched == phrase.size()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** 보호 구간 밖의 토큰 하나가 {@link #unquotedNamesFit} 의 규칙에 맞으면 true. */
   static boolean tokenFits(DatabaseType type, int kind, String image) {
-    if (kind == CCJSqlParserConstants.S_LONG
-        || kind == CCJSqlParserConstants.S_DOUBLE
-        || kind == CCJSqlParserConstants.S_HEX) {
+    if (isNumber(kind)) {
       return isAscii(image);
     }
     boolean identifier =
@@ -191,15 +347,15 @@ final class ParserViewGuard {
     if (from >= image.length()) {
       return false;
     }
-    char head = image.charAt(from);
-    if (type == DatabaseType.MARIADB) {
-      if (startsWithExponentNumber(image, from)) {
-        return false;
-      }
-    } else if (head >= '0' && head <= '9') {
-      return false;
-    }
-    if (type == DatabaseType.MSSQL && head == '$') {
+    int head = image.codePointAt(from);
+    boolean headFits =
+        switch (type) {
+          case MARIADB -> !startsWithExponentNumber(image, from);
+          case POSTGRESQL -> head < '0' || head > '9';
+          case ORACLE -> !Character.isDigit(head);
+          case MSSQL -> !Character.isDigit(head) && head != '$';
+        };
+    if (!headFits) {
       return false;
     }
     for (int i = from; i < image.length(); ) {
@@ -231,6 +387,21 @@ final class ParserViewGuard {
       case ORACLE -> cp == '#' || (cp >= 0x80 && Character.isLetterOrDigit(cp));
       case MSSQL -> cp == '#' || cp == '@' || (cp >= 0x80 && Character.isLetterOrDigit(cp));
     };
+  }
+
+  private static boolean isNumber(int kind) {
+    return kind == CCJSqlParserConstants.S_LONG
+        || kind == CCJSqlParserConstants.S_DOUBLE
+        || kind == CCJSqlParserConstants.S_HEX;
+  }
+
+  /** 낱말이나 이름의 첫 글자로 시작하고 {@link #hasNameLikeChar} 면 true. 연산자 {@code #>}·{@code @>} 는 아니다. */
+  private static boolean startsLikeName(String image) {
+    if (!hasNameLikeChar(image)) {
+      return false;
+    }
+    char c = image.charAt(0);
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || "_#@$".indexOf(c) >= 0 || c >= 0x80;
   }
 
   /** ASCII 글자·숫자·{@code _} 나 U+0080 이상의 글자가 하나라도 있으면 true (낱말이나 이름의 조각). */

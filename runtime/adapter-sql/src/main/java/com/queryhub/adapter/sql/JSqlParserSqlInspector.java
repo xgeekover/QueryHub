@@ -2,11 +2,11 @@ package com.queryhub.adapter.sql;
 
 import com.queryhub.application.sql.SqlInspection;
 import com.queryhub.application.sql.SqlInspector;
-import com.queryhub.application.sql.SqlRejectionReason;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.SqlLexFinding;
 import com.queryhub.domain.sql.SqlParserView;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,9 +32,12 @@ import net.sf.jsqlparser.statement.Statements;
  * 만든 파서용 글({@link SqlParserView}: DB 가 주석으로 보는 자리는 공백, 문자열은 자리표)을 읽는다 (cycle 2, 사람의 결정 Q3).
  * JSqlParser 의 주석·인용 경계는 DB 와 달라서 원문을 주면 DB 가 실행하는 코드가 파서에게 숨기 때문이다. 파서용 글을 만들 수 없거나 ({@link
  * SqlParserView#problem()}), 그 글의 코드에 JSqlParser 만 주석이나 인용으로 읽는 글자가 있거나, 파서가 읽은 토큰의 경계가 렉서와 어긋나거나,
- * 파서가 이름으로 읽은 토큰에 그 DB 가 따옴표 없는 이름에 받지 않는 글자가 있으면 ({@link ParserViewGuard}) {@link
- * SqlRejectionReason#LEXICAL_ERROR} 다. 그다음 {@link SelectShapeRules} 가 구조를 본다. 실행하는 SQL 은 언제나 원문이다:
- * 이 클래스는 파서용 글도, 파서가 다시 찍어 낸 글도 실행에 쓰지 않는다.
+ * 파서가 이름으로 읽은 토큰에 그 DB 가 따옴표 없는 이름에 받지 않는 글자가 있거나, 숫자에 낱말이나 이름이 붙어 있으면 ({@code 1.5EDELETE}, {@link
+ * ParserViewGuard}) {@link SqlRejectionReason#LEXICAL_ERROR} 다. 파서가 {@code SELECT} 로 읽은 낱말의 글이
+ * {@code SELECT} 가 아니면({@code SEL}) {@link SqlRejectionReason#NOT_SELECT} 다. 그다음 {@link
+ * SelectShapeRules} 가 구조를 보고, 받을 문장이면 마지막으로 토큰을 본다 ({@link #tokenReason}): 파서가 문장 객체에서 빠뜨리거나 다르게 읽은
+ * 금지 함수의 호출(괄호가 있는 것과 없는 것), 시퀀스의 다음 값, 잠금 절. SQL Server 에서는 그 뒤에 T-SQL 이 다르게 읽는 낱말과 모양을 본다 ({@link
+ * SqlServerSelectRules}). 실행하는 SQL 은 언제나 원문이다: 이 클래스는 파서용 글도, 파서가 다시 찍어 낸 글도 실행에 쓰지 않는다.
  *
  * <p>파서 설정 (F8): SQL Server 는 {@code [이름]}, MariaDB 는 문자열 안의 역슬래시 이스케이프를 켠다. 지원하지 않는 문장은 받지 않고
  * (allowUnsupportedStatements=false), 오류 복구는 끈다. 진입점은 {@link CCJSqlParserUtil#newParser(String)} 와
@@ -150,6 +153,15 @@ public final class JSqlParserSqlInspector implements SqlInspector {
     SqlRejectionReason shape;
     try {
       shape = SelectShapeRules.check(type, parsed.statement());
+      if (shape == null) {
+        shape = parsed.tokenReason();
+      }
+      if (shape == null
+          && type == DatabaseType.MSSQL
+          && (parsed.misplacedWord()
+              || SelectShapeRules.hasFormAbsentFromSqlServer(parsed.statement()))) {
+        shape = SqlRejectionReason.NOT_SELECT;
+      }
     } catch (RuntimeException | StackOverflowError e) {
       shape = SqlRejectionReason.NOT_SELECT;
     }
@@ -210,7 +222,33 @@ public final class JSqlParserSqlInspector implements SqlInspector {
     };
   }
 
-  private record Parsed(Statement statement, SqlRejectionReason reason) {}
+  /**
+   * 파싱의 결과. reason 이 null 이면 문장 하나와, 구조 규칙이 받을 때 볼 토큰의 이유({@link #tokenReason}), SQL Server 에서
+   * SELECT 하나에 있을 수 없는 예약어가 토큰에 있는가다 ({@link SqlServerSelectRules#hasMisplacedReservedWord}).
+   */
+  private record Parsed(
+      Statement statement,
+      SqlRejectionReason tokenReason,
+      boolean misplacedWord,
+      SqlRejectionReason reason) {
+    static Parsed rejected(SqlRejectionReason reason) {
+      return new Parsed(null, null, false, reason);
+    }
+  }
+
+  /**
+   * 구조 규칙이 받은 문장을 토큰만 보고 거부할 이유, 없으면 null: MariaDB 의 공유 잠금 절, 목록에 있는 함수의 호출, 괄호 없는 호출과 시퀀스의 다음 값.
+   */
+  private static SqlRejectionReason tokenReason(DatabaseType type, Token first) {
+    if (type == DatabaseType.MARIADB && ParserViewGuard.hasShareLock(first)) {
+      return SqlRejectionReason.LOCKING_CLAUSE;
+    }
+    if (ParserViewGuard.hasListedCall(type, first)
+        || ParserViewGuard.hasCallWithoutParentheses(type, first)) {
+      return SqlRejectionReason.FORBIDDEN_FUNCTION;
+    }
+    return null;
+  }
 
   private Parsed parse(DatabaseType type, SqlParserView view) {
     boolean slot;
@@ -218,10 +256,10 @@ public final class JSqlParserSqlInspector implements SqlInspector {
       slot = PARSE_SLOTS.tryAcquire(parseTimeLimitMillis, TimeUnit.MILLISECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      return new Parsed(null, SqlRejectionReason.PARSE_TIMEOUT);
+      return Parsed.rejected(SqlRejectionReason.PARSE_TIMEOUT);
     }
     if (!slot) {
-      return new Parsed(null, SqlRejectionReason.PARSE_TIMEOUT);
+      return Parsed.rejected(SqlRejectionReason.PARSE_TIMEOUT);
     }
     // 자리는 파서 스레드가 실제로 돌기 시작했을 때만 그 스레드가 돌려준다 (R11). 스레드를 만들었지만 시작하지 못했으면
     // (Thread.start 의 OutOfMemoryError 등) 아래 finally 가 돌려준다. 늦게 시작한 스레드와 겹쳐도 slotReturned 의
@@ -253,15 +291,23 @@ public final class JSqlParserSqlInspector implements SqlInspector {
       Token first = parser.token;
       Statements statements = CCJSqlParserUtil.parseStatements(parser, executor);
       if (!ParserViewGuard.tokensMatch(first, view)
-          || !ParserViewGuard.unquotedNamesFit(type, first, view)) {
-        return new Parsed(null, SqlRejectionReason.LEXICAL_ERROR);
+          || !ParserViewGuard.unquotedNamesFit(type, first, view)
+          || ParserViewGuard.hasGluedNumber(type, first)) {
+        return Parsed.rejected(SqlRejectionReason.LEXICAL_ERROR);
       }
       if (statements == null || statements.size() != 1) {
-        return new Parsed(null, SqlRejectionReason.MULTIPLE_STATEMENTS);
+        return Parsed.rejected(SqlRejectionReason.MULTIPLE_STATEMENTS);
       }
-      return new Parsed(statements.get(0), null);
+      if (ParserViewGuard.hasOtherWordForSelect(first)) {
+        return Parsed.rejected(SqlRejectionReason.NOT_SELECT);
+      }
+      return new Parsed(
+          statements.get(0),
+          tokenReason(type, first),
+          type == DatabaseType.MSSQL && SqlServerSelectRules.hasMisplacedReservedWord(first),
+          null);
     } catch (Exception | StackOverflowError e) {
-      return new Parsed(null, failureReason(e));
+      return Parsed.rejected(failureReason(e));
     } finally {
       executor.shutdownNow();
       if (!wrapperStarted.get()) {

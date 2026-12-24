@@ -4,9 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.application.sql.SqlInspection;
 import com.queryhub.application.sql.SqlInspector;
-import com.queryhub.application.sql.SqlRejectionReason;
 import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.ParameterName;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -55,7 +55,7 @@ final class InspectorCorpus {
     assertThat(INSPECTOR.inspect(c.type(), c.sql())).as(c.toString()).isEqualTo(c.expected());
   }
 
-  /** 네 DB 의 받는 말뭉치와 거부 말뭉치 모두 (줄 주석의 끝 cycle 3, 따옴표 없는 이름의 글자 cycle 4 포함). */
+  /** 네 DB 의 받는 말뭉치와 거부 말뭉치 모두 (줄 주석의 끝 cycle 3, 따옴표 없는 이름의 글자 cycle 4, 숫자와 SEL P2-05 포함). */
   static Stream<Case> allCases() {
     return Stream.of(
             SqlInspectorPostgreSqlCorpusTest.accepts(),
@@ -68,7 +68,8 @@ final class InspectorCorpus {
             SqlInspectorMariaDbCorpusTest.rejects(),
             MediumWritePathsCorpusTest.cases(),
             LineCommentEndCorpusTest.cases(),
-            UnquotedNameCorpusTest.cases())
+            UnquotedNameCorpusTest.cases(),
+            ParserReadingCorpusTest.cases())
         .flatMap(List::stream);
   }
 }

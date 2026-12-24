@@ -871,8 +871,11 @@ class PostgreSqlJdbcProviderTest {
     PostgreSqlJdbcProvider spi = new PostgreSqlJdbcProvider();
     assertThat(spi.readOnlyMode())
         .isEqualTo(com.queryhub.adapter.dbprovider.ReadOnlyMode.READ_ONLY_TRANSACTION);
-    // P1-12b F13 (사람의 결정 B4): 조회마다 세션을 되돌리는 문장.
-    assertThat(spi.sessionResetStatements()).isEmpty();
+    // P1-12b F13 (사람의 결정 B4), P2-05 (사람의 결정 「조회마다 고정」): 조회마다 세션을 되돌리는 문장.
+    assertThat(spi.sessionResetStatements())
+        .containsExactly("SET standard_conforming_strings = on");
+    assertThatThrownBy(() -> spi.sessionResetStatements().add("x"))
+        .isInstanceOf(UnsupportedOperationException.class);
     // P1-12b F14 (사람의 결정 B5): 여러 결과는 행 전에 (SPI 기본). 실패한 조회의 내보내기는 실행기의 규칙이다 (C2-R1).
     assertThat(spi.moreResultsCheck())
         .isEqualTo(com.queryhub.adapter.dbprovider.MoreResultsCheck.BEFORE_ROWS);

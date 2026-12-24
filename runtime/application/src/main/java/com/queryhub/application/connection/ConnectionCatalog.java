@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -45,10 +46,10 @@ import java.util.function.Supplier;
  * 로그에는 접속 ID 와 예외 클래스 이름만 남는다.
  *
  * <p>던지는 실패는 {@link ConnectionCatalogException} 하나다 ({@link #openPoolForQuery} 만 조회 거부 두 가지를 {@link
- * QueryFailedException} 으로 던진다). 메시지는 분류마다 고정이고 입력 값, 비밀번호, 암호문, 드라이버 문장을 담지 않으며 원인 예외도 없다. 저장소
- * 실패({@link ConnectionStoreException.Kind})와 암호기 실패({@link SecretCipherException.Reason})는 모두 정해진
- * 분류로 바뀐다. 그 밖에는 호출한 쪽의 프로그램 오류(null 인자, 지운 비밀번호)와 실행 환경의 문제(JDK 에 AES-GCM 이 없다, Provider 를 잘못
- * 만들었다)만 그대로 나간다.
+ * QueryFailedException} 으로 던지고, 호출한 쪽이 준 검사의 예외를 그대로 내보낸다). 메시지는 분류마다 고정이고 입력 값, 비밀번호, 암호문, 드라이버
+ * 문장을 담지 않으며 원인 예외도 없다. 저장소 실패({@link ConnectionStoreException.Kind})와 암호기 실패({@link
+ * SecretCipherException.Reason})는 모두 정해진 분류로 바뀐다. 그 밖에는 호출한 쪽의 프로그램 오류(null 인자, 지운 비밀번호)와 실행 환경의
+ * 문제(JDK 에 AES-GCM 이 없다, Provider 를 잘못 만들었다)만 그대로 나간다.
  *
  * <p>호출한 쪽이 넘긴 {@link ConnectionPassword} 는 호출한 쪽이 소유한다. 카탈로그는 그것을 지우지 않고 사본을 써서 지운다.
  *
@@ -258,9 +259,10 @@ public final class ConnectionCatalog {
    *
    * <p>순서: 행 읽기(자동 커밋의 문장 하나)와 다시 검사(NOT_FOUND, STORED_CONNECTION_INVALID) → 꺼진 접속 정보 거부
    * (CONNECTION_DISABLED) → 조회할 수 없는 DB 종류 거부 (UNSUPPORTED_DATABASE_TYPE, 조회 유스케이스가 준 목록 밖의 종류) →
-   * 복호화 → {@link ConnectionPools#ensureOpen}(행 버전) → 지우기 → 행 다시 읽기. 거부는 모두 복호화 전이고 풀을 부르지 않는다. 복호화한
-   * 배열과 카탈로그가 만든 {@link ConnectionPassword} 는 어느 경우에도 지운다 (풀은 새로 열 때 자기 사본을 둔다). 복호화는 풀이 이미 열려 있어도
-   * 조회마다 한다: 키를 잃었거나 손상된 저장 값은 열린 풀이 있어도 조회를 막는다.
+   * {@code beforeDecryption}(그 행의 DB 종류. 조회 유스케이스의 SQL 검사, P2-05) → 복호화 → {@link
+   * ConnectionPools#ensureOpen}(행 버전) → 지우기 → 행 다시 읽기. 거부는 모두 복호화 전이고 풀을 부르지 않는다. 복호화한 배열과 카탈로그가 만든
+   * {@link ConnectionPassword} 는 어느 경우에도 지운다 (풀은 새로 열 때 자기 사본을 둔다). 복호화는 풀이 이미 열려 있어도 조회마다 한다: 키를
+   * 잃었거나 손상된 저장 값은 열린 풀이 있어도 조회를 막는다.
    *
    * <p>다시 읽기 (리뷰 B-R2): 처음 읽은 뒤 관리자가 접속 정보를 지우거나 끄고({@link #delete}, {@link #update}) 풀을 닫았으면,
    * ensureOpen 이 지운 행의 비밀번호로 풀을 다시 연다. 그래서 ensureOpen 다음에 행을 다시 읽는다. 행이 없으면 NOT_FOUND, 꺼졌으면
@@ -275,19 +277,30 @@ public final class ConnectionCatalog {
    * 읽기). 그 다시 읽기에서도 버전이 또 바뀌었으면 그 버전의 풀을 닫고 STORE_BUSY (다시 해 볼 수 있다) 로 거부한다. 그래서 돌려주는 접속 정보(DB 종류와
    * 설정)는 언제나 ensureOpen 에 준 버전의 행이다: 조회 실행기의 Provider 틀과 풀의 설정이 같은 버전이다.
    *
+   * <p>복호화 전의 검사 (P2-05): {@code beforeDecryption} 은 행마다 한 번, 위의 행 검사를 통과한 바로 뒤에 그 행의 DB 종류로 부른다.
+   * 다시 하는 갈래에서도 다시 읽은 행의 종류로 또 부른다. 던지면 그 행의 비밀번호를 복호화하지 않고 그 행의 풀을 열지 않으며 예외를 그대로 내보낸다 (이미 열려 있던
+   * 풀은 닫지 않는다. 다시 하는 갈래에서는 처음 버전의 풀을 먼저 닫았다). 종류의 경쟁이 없는 까닭: 검사에 준 종류, 복호화한 비밀번호, 연 풀의 설정이 모두 메모리의
+   * 같은 행 스냅숏에서 나온다. 그사이 저장된 종류가 바뀌면 버전도 바뀌므로 다시 읽기가 알아채고 새 행으로 다시 검사한다. 그래서 돌려주는 접속 정보의 종류는 언제나
+   * 마지막으로 검사에 준 종류다. 검사 없이 풀을 여는 형태는 두지 않는다.
+   *
    * @param queryableTypes 조회할 수 있는 DB 종류 (조회 유스케이스가 정한다)
+   * @param beforeDecryption 복호화 전에 행의 DB 종류로 하는 검사. 거부하려면 던진다
    * @return 다시 검사한 접속 정보 (DB 종류와 버전). 그 버전은 마지막으로 ensureOpen 에 준 버전이다
    * @throws ConnectionCatalogException NOT_FOUND (처음 읽기, 또는 다시 읽기에서 그사이 지워졌으면),
    *     STORED_CONNECTION_INVALID, PASSWORD_KEY_UNKNOWN, PASSWORD_DAMAGED, STORE_BUSY (저장소, 또는 버전이
    *     두 번 바뀌었으면), STORE_FAILED
    * @throws QueryFailedException CONNECTION_DISABLED (복호화 전, 풀 호출 없음. 또는 다시 읽기에서 그사이 꺼졌으면),
    *     UNSUPPORTED_DATABASE_TYPE (복호화 전, 풀 호출 없음. 다시 하는 갈래에서는 처음 버전의 풀을 닫은 뒤)
+   * @throws RuntimeException beforeDecryption 이 던진 예외 그대로 (그 행의 복호화 전, 그 행의 풀 호출 없음)
    */
-  public StoredConnection openPoolForQuery(ConnectionId id, Set<DatabaseType> queryableTypes) {
+  public StoredConnection openPoolForQuery(
+      ConnectionId id, Set<DatabaseType> queryableTypes, Consumer<DatabaseType> beforeDecryption) {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(queryableTypes, "queryableTypes");
+    Objects.requireNonNull(beforeDecryption, "beforeDecryption");
     StoredConnectionRow row = find(id);
     StoredConnection connection = queryableConnection(row, queryableTypes);
+    beforeDecryption.accept(connection.settings().type());
     ensurePoolAt(id, row, connection.settings());
     StoredConnectionRow current = rereadAfterEnsureOpen(id, row.version());
     if (current.version() == row.version()) {
@@ -296,6 +309,7 @@ public final class ConnectionCatalog {
     // C2-R3: 그사이 고친 살아 있는 행. 처음 버전의 풀을 닫고 다시 읽은 행으로 한 번만 더 한다.
     closePoolAt(id, row.version());
     StoredConnection retried = queryableConnection(current, queryableTypes);
+    beforeDecryption.accept(retried.settings().type());
     ensurePoolAt(id, current, retried.settings());
     StoredConnectionRow again = rereadAfterEnsureOpen(id, current.version());
     if (again.version() != current.version()) {
