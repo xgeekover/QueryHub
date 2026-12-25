@@ -372,10 +372,12 @@ class SqlInspectorSqlServerCorpusTest {
             PARSE_FAILED),
         reject(MS, "NEXT VALUE FOR", "SELECT NEXT VALUE FOR s", FORBIDDEN_FUNCTION),
         // P2-04 cycle 2: JSqlParser 만 주석이나 인용으로 읽는 코드 (사람의 결정 Q3).
-        // P2-04 cycle 3 (D-C3-1): SQL Server 가 홀로 선 CR 에서 줄 주석을 끝내는지는 확인하지 않았다. 어느 쪽이든 거부한다.
+        // P2-04 cycle 3 (D-C3-1): SQL Server 는 홀로 선 CR 에서 줄 주석을 끝낸다 (2022, 16.0.4335.5 에서 한 번
+        // 관찰했다).
+        // 렉서는 끝나는 자리를 정하지 않고 거부한다.
         reject(
             MS,
-            "a lone carriage return inside a line comment (server rule unconfirmed)",
+            "a lone carriage return inside a line comment",
             "SELECT 1 -- x\r, NEXT VALUE FOR s",
             LEXICAL_ERROR),
         reject(MS, "// is a parser-only comment", "SELECT 1 // NEXT VALUE FOR s", LEXICAL_ERROR),

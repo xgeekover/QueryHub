@@ -20,9 +20,9 @@ import java.util.Optional;
  * <ul>
  *   <li>주석 하나 (그 방언의 규칙: 중첩은 PostgreSQL·SQL Server 만, MariaDB 의 {@code --} 는 뒤가 입력
  *       끝·U+0000–U+0020·U+007F 일 때만, {@code #} 는 MariaDB 만, 줄 주석은 PostgreSQL 에서 {@code \n}·{@code
- *       \r} 앞까지(서버의 scan.l 로 확인), 다른 방언에서 {@code \n}·CRLF 앞까지(MariaDB 는 sql_lex.cc 로 확인, SQL
- *       Server·Oracle 은 확인하지 않음). 그 셋의 줄 주석 안의 홀로 선 CR·VT·FF·NEL·LS·PS·NUL 은 렉서 오류라 이 글을 만들지 않는다,
- *       P2-04 cycle 3) → 공백 하나. 앞뒤 글자가 붙어 새 토큰이 되지 않는다.
+ *       \r} 앞까지(서버의 scan.l 로 확인), 다른 방언에서 {@code \n}·CRLF 앞까지(서버의 규칙은 {@link
+ *       SqlLexFindingKind#AMBIGUOUS_COMMENT_END}). 그 셋의 줄 주석 안의 홀로 선 CR·VT·FF·NEL·LS·PS·NUL 은 렉서
+ *       오류라 이 글을 만들지 않는다, P2-04 cycle 3) → 공백 하나. 앞뒤 글자가 붙어 새 토큰이 되지 않는다.
  *   <li>문자열 하나 (보통 {@code '...'}, MariaDB 의 {@code "..."}, PostgreSQL 의 {@code E'...'}·달러 인용,
  *       Oracle 의 {@code q'...'}·{@code nq'...'}) → {@link #LITERAL_PLACEHOLDER}. 접두사 {@code E},
  *       {@code q}, {@code nq} 는 렉서의 토큰에 들어 있어 함께 바뀐다. 렉서가 따로 읽는 접두사 낱말({@code N}, {@code X}, {@code
@@ -30,6 +30,11 @@ import java.util.Optional;
  *   <li>따옴표 식별자 ({@code "..."}, MariaDB 의 {@code `...`}, SQL Server 의 {@code [...]}) → 그대로. 단 내용에
  *       따옴표·괄호 글자({@code ' " ` [ ]}), 역슬래시, 제어 문자, 주석을 여닫는 글자({@code --}, {@code /*}, <code>*&#47;
  *       </code>, {@code //})가 있으면 {@link Problem#UNSAFE_QUOTED_IDENTIFIER} (두 번 쓴 구분자도 여기에 걸린다).
+ *   <li>코드의 줄 바꿈과 탭: LF, CR, 탭은 하나마다 공백 하나 (P2-06a, D-P206-4, D-P206-5). JSqlParser 5.4 는 이어진 LF
+ *       셋과, 앞뒤가 LF 인 {@code GO} 와 {@code /} 를 {@code ;} 와 같은 문장 구분자로 읽는다. 네 DB 의 서버에는 그런 구분자가 없다. 또
+ *       {@code NEXT VALUE FOR} 를 낱말 사이가 공백일 때만 토큰 하나로 읽어서, 탭으로 나눈 시퀀스의 다음 값을 열과 {@code FOR} 절로 읽는다.
+ *       공백, 탭, LF, CR 이 이 파서가 건너뛰는 글자의 전부다. 글자 수가 같으므로 뒤의 위치는 바뀌지 않는다. 따옴표 식별자의 내용에 든 것은 바꾸지 않고 위의
+ *       규칙(제어 문자)으로 거부한다.
  *   <li>그 밖의 글자 (코드, 공백, 매개변수 {@code :name}) → 그대로.
  *   <li>보호 구간(바꾼 문자열과 남긴 식별자) 두 개가 붙어 있으면 사이에 공백 하나를 넣는다: 파서가 두 토큰을 하나({@code '0''0'})로 읽지 않게.
  *   <li>POSTGRESQL 의 유니코드 이스케이프 ({@code U&"..."}, {@code U&'...'}, 코드 안의 글 {@code UESCAPE}, 대소문자
@@ -127,7 +132,7 @@ public final class SqlParserView {
       if (postgreSql && hasUnicodeEscapeWord(sql, copied, start)) {
         return problem(Problem.UNICODE_ESCAPE);
       }
-      out.append(sql, copied, start);
+      appendCode(out, sql, copied, start);
       copied = end;
       if (kind == SqlLexer.SPAN_COMMENT) {
         out.append(' ');
@@ -155,8 +160,16 @@ public final class SqlParserView {
     if (postgreSql && hasUnicodeEscapeWord(sql, copied, sql.length())) {
       return problem(Problem.UNICODE_ESCAPE);
     }
-    out.append(sql, copied, sql.length());
+    appendCode(out, sql, copied, sql.length());
     return new SqlParserView(out.toString(), null, spans);
+  }
+
+  /** 코드 {@code [from, to)} 를 옮긴다. LF, CR, 탭은 하나마다 공백 하나로 바꾼다. */
+  private static void appendCode(StringBuilder out, String sql, int from, int to) {
+    for (int i = from; i < to; i++) {
+      char c = sql.charAt(i);
+      out.append(c == '\n' || c == '\r' || c == '\t' ? ' ' : c);
+    }
   }
 
   private static SqlParserView problem(Problem problem) {

@@ -24,9 +24,10 @@ import org.junit.jupiter.api.Test;
  * <p>줄 주석의 끝 (P2-04 cycle 3, D-C3-1·D-C3-2): 줄 주석 안의 홀로 선 CR, VT, FF, NEL, LS, PS, NUL 과 {@code --}
  * 바로 뒤의 ASCII 밖 글자도 만든다. DB 의 모형은 이렇다. POSTGRESQL 은 {@code \n}·{@code \r} 에서 주석을 끝낸다 (scan.l, 다른
  * 글자는 주석의 글). MARIADB 는 {@code \n} 과 NUL 에서만 끝내고 (sql_lex.cc. NUL 뒤의 따옴표를 연 꼴은 서버에게 문자열일 수 있지만, 어느
- * 쪽이든 ACCEPT 하지 않아야 한다), {@code --} 는 뒤가 입력 끝·U+0000–U+0020·U+007F 일 때만 주석이다. ORACLE·MSSQL 의 규칙은
- * 확인하지 않았다: 실행되는 쪽에는 서버가 그 글자에서 주석을 끝내면 코드가 되는 꼴을 넣고 (끝내지 않으면 숨겨지지만 어느 쪽이든 ACCEPT 하지 않아야 한다), 숨겨진
- * 쪽에는 금지된 것을 그 글자보다 앞(어느 규칙이든 주석 안)에 두고 거부를 기대한다 (다루지 않는 꼴).
+ * 쪽이든 ACCEPT 하지 않아야 한다), {@code --} 는 뒤가 입력 끝·U+0000–U+0020·U+007F 일 때만 주석이다. ORACLE 은 {@code \n},
+ * MSSQL 은 {@code \n}·{@code \r} 에서 끝낸다 (ORACLE 은 통합 시험, MSSQL 은 한 번 관찰). 이 시험은 두 DB 의 규칙에 기대지 않는다:
+ * 실행되는 쪽에는 서버가 그 글자에서 주석을 끝내면 코드가 되는 꼴을 넣고 (끝내지 않으면 숨겨지지만 어느 쪽이든 ACCEPT 하지 않아야 한다), 숨겨진 쪽에는 금지된 것을
+ * 그 글자보다 앞(어느 규칙이든 주석 안)에 두고 거부를 기대한다 (다루지 않는 꼴).
  */
 class SqlInspectorBoundaryPropertyTest {
 

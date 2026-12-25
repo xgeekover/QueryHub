@@ -16,7 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * P2-04 cycle 2 (사람의 결정 Q3): 파서용 글은 렉서가 본 경계로 만든다. DB 가 주석으로 보는 자리는 공백 하나, 문자열은 자리표 {@code '0'},
- * 나머지는 그대로다. 리뷰 A 의 R1–R5 입력에서 DB 가 실행하는 코드가 파서용 글에 코드로 남는다.
+ * 코드의 LF, CR, 탭은 공백 하나씩, 나머지는 그대로다. 리뷰 A 의 R1–R5 입력에서 DB 가 실행하는 코드가 파서용 글에 코드로 남는다.
  */
 class SqlParserViewTest {
 
@@ -130,7 +130,7 @@ class SqlParserViewTest {
 
   @Test
   void aHashCommentIsACommentOnlyOnMariaDb() {
-    assertThat(text(MARIA, "SELECT 1 # sleep(5)\nFROM t")).isEqualTo("SELECT 1  \nFROM t");
+    assertThat(text(MARIA, "SELECT 1 # sleep(5)\nFROM t")).isEqualTo("SELECT 1   FROM t");
     assertThat(text(PG, "SELECT j #> '{a}' FROM t")).isEqualTo("SELECT j #> '0' FROM t");
     assertThat(text(MS, "SELECT a FROM #tmp")).isEqualTo("SELECT a FROM #tmp");
   }
@@ -138,17 +138,17 @@ class SqlParserViewTest {
   @ParameterizedTest
   @EnumSource(DatabaseType.class)
   void aLineCommentEndsAtALineFeedOrACrLf(DatabaseType type) {
-    assertThat(text(type, "SELECT 1 -- x\n, f(1)")).isEqualTo("SELECT 1  \n, f(1)");
-    assertThat(text(type, "SELECT 1 -- x\r\n, f(1)")).isEqualTo("SELECT 1  \r\n, f(1)");
+    assertThat(text(type, "SELECT 1 -- x\n, f(1)")).isEqualTo("SELECT 1   , f(1)");
+    assertThat(text(type, "SELECT 1 -- x\r\n, f(1)")).isEqualTo("SELECT 1    , f(1)");
   }
 
   /**
-   * P2-04 cycle 3 (D-C3-1): 홀로 선 CR 에서 줄 주석이 끝나는 것은 PostgreSQL(scan.l)뿐이다. MariaDB 는 {@code \n} 에서만
-   * 끝내고 SQL Server·Oracle 은 확인하지 않았으므로, 그 셋에서는 파서용 글을 만들지 않는다 (렉서 오류).
+   * P2-04 cycle 3 (D-C3-1): 렉서는 PostgreSQL(scan.l)에서만 홀로 선 CR 에서 줄 주석을 끝낸다. 서버로는 SQL Server 도 CR 에서
+   * 끝내고(2022 에서 한 번 관찰) MariaDB 와 Oracle 은 끝내지 않지만, 그 셋에서는 파서용 글을 만들지 않는다 (렉서 오류).
    */
   @Test
   void aLoneCarriageReturnEndsALineCommentOnlyOnPostgreSql() {
-    assertThat(text(PG, "SELECT 1 -- x\r, f(1)")).isEqualTo("SELECT 1  \r, f(1)");
+    assertThat(text(PG, "SELECT 1 -- x\r, f(1)")).isEqualTo("SELECT 1   , f(1)");
     for (DatabaseType type : List.of(ORA, MS, MARIA)) {
       assertThatThrownBy(() -> view(type, "SELECT 1 -- x\r, f(1)"))
           .as("%s", type)
@@ -166,6 +166,48 @@ class SqlParserViewTest {
   @Test
   void oracleHintsAreCommentsToo() {
     assertThat(text(ORA, "SELECT /*+ INDEX(t i) */ a FROM t")).isEqualTo("SELECT   a FROM t");
+  }
+
+  // ---- 코드의 줄 바꿈과 탭 (P2-06a, D-P206-4, D-P206-5) ----
+
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void everyLineFeedCarriageReturnAndTabInCodeIsOneSpace(DatabaseType type) {
+    assertThat(text(type, "SELECT a\n\n\nFROM t")).isEqualTo("SELECT a   FROM t");
+    assertThat(text(type, "SELECT a\r\nGO\r\nFROM t")).isEqualTo("SELECT a  GO  FROM t");
+    assertThat(text(type, "SELECT 4\r/\n2")).isEqualTo("SELECT 4 / 2");
+    assertThat(text(type, "\n\rSELECT\n'x'\r")).isEqualTo("  SELECT '0' ");
+    assertThat(text(type, "\tSELECT\ta\t\tFROM t\t")).isEqualTo(" SELECT a  FROM t ");
+    assertThat(text(type, "SELECT NEXT\tVALUE\r\n\tFOR s")).isEqualTo("SELECT NEXT VALUE   FOR s");
+    // 파서가 건너뛰지 않는 공백 글자는 그대로다. 그런 글은 파서가 읽지 못한다.
+    assertThat(text(type, "SELECT a\fFROM\u000Bt")).isEqualTo("SELECT a\fFROM\u000Bt");
+  }
+
+  @Test
+  void lineBreaksMoveNoPositionAndTheExecutedSqlKeepsThem() {
+    String sql = "SELECT 'a\n\n\nb',\r\n\"c\"\n\n\nFROM t\nGO\nWHERE a = :a";
+    NamedParameterSql parsed = NamedParameterSql.parse(PG, sql);
+
+    assertThat(parsed.parserView().text()).isEqualTo("SELECT '0',  \"c\"   FROM t GO WHERE a = :a");
+    assertThat(parsed.parserView().spans())
+        .containsExactly(
+            new Span(SpanKind.LITERAL, 7, 10), new Span(SpanKind.QUOTED_IDENTIFIER, 13, 16));
+    assertThat(parsed.sql()).isEqualTo(sql);
+    assertThat(parsed.toJdbc().sql())
+        .isEqualTo("SELECT 'a\n\n\nb',\r\n\"c\"\n\n\nFROM t\nGO\nWHERE a = ?");
+  }
+
+  @Test
+  void tabsMoveNoPositionAndTheExecutedSqlKeepsThem() {
+    String sql = "SELECT\t'a\tb',\t\"c\"\tFROM t\tWHERE a = :a";
+    NamedParameterSql parsed = NamedParameterSql.parse(PG, sql);
+
+    assertThat(parsed.parserView().text()).isEqualTo("SELECT '0', \"c\" FROM t WHERE a = :a");
+    assertThat(parsed.parserView().spans())
+        .containsExactly(
+            new Span(SpanKind.LITERAL, 7, 10), new Span(SpanKind.QUOTED_IDENTIFIER, 12, 15));
+    assertThat(parsed.sql()).isEqualTo(sql);
+    assertThat(parsed.toJdbc().sql()).isEqualTo("SELECT\t'a\tb',\t\"c\"\tFROM t\tWHERE a = ?");
   }
 
   // ---- 문자열 ----

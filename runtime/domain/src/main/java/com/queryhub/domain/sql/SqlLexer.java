@@ -39,7 +39,8 @@ import java.util.List;
  *
  * <p>줄 주석의 끝 (P2-04 D-C3-1): POSTGRESQL 은 서버와 같이 {@code \n} 이나 {@code \r} 에서 끝난다. 다른 방언은 {@code \n}
  * 이나 CRLF 에서 끝나고, 그 안의 홀로 선 CR, VT, FF, NEL, LS, PS, NUL 마다 {@code AMBIGUOUS_COMMENT_END} 를 남긴다
- * (MariaDB 는 {@code \n} 이나 NUL 에서 끝나고, SQL Server·Oracle 의 규칙은 확인하지 않았다).
+ * (서버의 규칙은 MariaDB 가 {@code \n} 과 NUL, Oracle 이 {@code \n}, SQL Server 가 {@code \n} 과 {@code \r}
+ * 이다. SQL Server 는 2022 에서 한 번 관찰했다, ADR-036 결정 11).
  *
  * <p>짝이 맞지 않는 서로게이트 (P2-04 C3-R1): 모든 방언에서 본 읽기와 따로 한 번 더 훑어, 문자열·주석 안을 포함해 그런 글자마다 {@code
  * UNPAIRED_SURROGATE} 를 남긴다. 드라이버는 SQL 을 UTF-8 바이트로 보내고 Java 는 그 글자를 {@code ?} 로 바꾸므로, 서버가 읽는 글이

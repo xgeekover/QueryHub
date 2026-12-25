@@ -81,7 +81,7 @@
   - TLS 를 지원하지 않거나 끈 서버에는 어떤 모드로도 연결할 수 없다(disable 포함, 결정 4).
   - 자체 서명 인증서를 쓰는 서버는 JDK 신뢰 저장소에 넣거나 trust 를 골라야 한다. disable 도 인증서를 확인한다(javap 에서 나온 추론).
   - Windows 인증(`DOMAIN\user`, 통합 인증)과 Entra ID(Azure AD) 인증은 쓸 수 없다.
-  - 풀의 readOnly 는 SQL Server 에서 쓰기를 막지 않는다. P1-12c (78eb16b (2026-12-11))부터 조회 경로가 늘 롤백하는 트랜잭션으로 쓰기를 되돌리지만(사람의 결정 Q2, 결정 6) 서버가 거부하는 것은 아니고, 조회 경로 밖에서 풀 연결을 쓰는 코드에는 이 트랜잭션이 없다. 남는 길은 P112C-4 다(P112C-1–P112C-3 은 P2-05 (커밋 전)부터 조회 유스케이스의 SQL 검사가 실행 전에 거부해 닫혔다. 시험은 단위 시험만이다).
+  - 풀의 readOnly 는 SQL Server 에서 쓰기를 막지 않는다. P1-12c (78eb16b (2026-12-11))부터 조회 경로가 늘 롤백하는 트랜잭션으로 쓰기를 되돌리지만(사람의 결정 Q2, 결정 6) 서버가 거부하는 것은 아니고, 조회 경로 밖에서 풀 연결을 쓰는 코드에는 이 트랜잭션이 없다. 남는 길은 P112C-4 다(P112C-1–P112C-3 은 P2-05 (57ab428 (2026-12-24))부터 조회 유스케이스의 SQL 검사가 실행 전에 거부해 닫혔다. 시험은 단위 시험만이다).
   - 이 Provider 의 동작을 실제 서버로 확인한 것이 없다(통합 시험 없음, P111-5). 2026-12-24 에 SQL Server 2022 에서 한 번 본 것은 SQL 검사기가 기대는 T-SQL 의 읽기뿐이고 이 Provider 를 쓰지 않았다([ADR-036](ADR-036-sql-inspector-select-only-rules.md) 결정 11).
 - 남는 위험:
   - **선언한 순서와 실제 보호 (P111-1, P1-12a (c1d7884 (2026-12-08))에서 닫음).** P1-11 의 순서 disable < trust 는 실제 보호와 달랐다: disable 은 인증서를 확인하는 신뢰 관리자를, trust 는 확인하지 않는 신뢰 관리자를 고른다(관찰. 인증서 거부 자체는 javap 추론, P111-5). 그래서 trust 는 disable 보다 약해질 수 있는데 저장한 연결을 새 비밀번호 없이 disable → trust 로 바꾸면 `PASSWORD_REQUIRED` 없이 다시 암호화됐다. 사람의 결정 Q3 「trust < disable로 변경 (권장)」(2026-12-08)에 따라 P1-12a (c1d7884 (2026-12-08))부터 순서는 trust < disable < verify-full < strict 이고 disable → trust 는 비밀번호를 다시 받는다(`PasswordRebindPolicyTest`, `ConnectionAdminApiTest`). 저장된 연결은 옮기지 않았다.

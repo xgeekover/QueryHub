@@ -29,8 +29,8 @@ import net.sf.jsqlparser.statement.Statements;
  * 에 있다.
  *
  * <p>읽기: 렉서({@link NamedParameterSql}, ADR-037)가 먼저 문장 수, 매개변수, 따옴표를 본다. JSqlParser 는 원문이 아니라 렉서가
- * 만든 파서용 글({@link SqlParserView}: DB 가 주석으로 보는 자리는 공백, 문자열은 자리표)을 읽는다 (cycle 2, 사람의 결정 Q3).
- * JSqlParser 의 주석·인용 경계는 DB 와 달라서 원문을 주면 DB 가 실행하는 코드가 파서에게 숨기 때문이다. 파서용 글을 만들 수 없거나 ({@link
+ * 만든 파서용 글({@link SqlParserView}: DB 가 주석으로 보는 자리와 코드의 줄 바꿈과 탭은 공백, 문자열은 자리표)을 읽는다 (cycle 2, 사람의 결정
+ * Q3). JSqlParser 의 주석·인용 경계는 DB 와 달라서 원문을 주면 DB 가 실행하는 코드가 파서에게 숨기 때문이다. 파서용 글을 만들 수 없거나 ({@link
  * SqlParserView#problem()}), 그 글의 코드에 JSqlParser 만 주석이나 인용으로 읽는 글자가 있거나, 파서가 읽은 토큰의 경계가 렉서와 어긋나거나,
  * 파서가 이름으로 읽은 토큰에 그 DB 가 따옴표 없는 이름에 받지 않는 글자가 있거나, 숫자에 낱말이나 이름이 붙어 있으면 ({@code 1.5EDELETE}, {@link
  * ParserViewGuard}) {@link SqlRejectionReason#LEXICAL_ERROR} 다. 파서가 {@code SELECT} 로 읽은 낱말의 글이
@@ -224,7 +224,9 @@ public final class JSqlParserSqlInspector implements SqlInspector {
 
   /**
    * 파싱의 결과. reason 이 null 이면 문장 하나와, 구조 규칙이 받을 때 볼 토큰의 이유({@link #tokenReason}), SQL Server 에서
-   * SELECT 하나에 있을 수 없는 예약어가 토큰에 있는가다 ({@link SqlServerSelectRules#hasMisplacedReservedWord}).
+   * SELECT 하나에 있을 수 없는 예약어나 T-SQL 이 16 진 글로 읽지 않는 {@code X'...'} 가 토큰에 있는가다 ({@link
+   * SqlServerSelectRules#hasMisplacedReservedWord}, {@link
+   * SqlServerSelectRules#hasQuotedHexLiteral}).
    */
   private record Parsed(
       Statement statement,
@@ -295,6 +297,9 @@ public final class JSqlParserSqlInspector implements SqlInspector {
           || ParserViewGuard.hasGluedNumber(type, first)) {
         return Parsed.rejected(SqlRejectionReason.LEXICAL_ERROR);
       }
+      // 둘째 겹이다 (P2-06a). 코드의 ; 는 렉서가 먼저 거부하고, 파서용 글에는 파서가 구분자로 읽는 줄 바꿈이 없다. 구분자가 없으면 파서는 첫
+      // 문장이 IF 일 때만 둘째 문장을 읽는다 (IF 1 = 1 SELECT 1 SELECT 2. JSqlParser 5.4 의 문법에서 한 번 읽은 것이고 시험이
+      // 고정하지 않는다). 그 글도 이 겹이 없으면 구조 규칙이 NOT_SELECT 로 거부한다.
       if (statements == null || statements.size() != 1) {
         return Parsed.rejected(SqlRejectionReason.MULTIPLE_STATEMENTS);
       }
@@ -304,7 +309,9 @@ public final class JSqlParserSqlInspector implements SqlInspector {
       return new Parsed(
           statements.get(0),
           tokenReason(type, first),
-          type == DatabaseType.MSSQL && SqlServerSelectRules.hasMisplacedReservedWord(first),
+          type == DatabaseType.MSSQL
+              && (SqlServerSelectRules.hasMisplacedReservedWord(first)
+                  || SqlServerSelectRules.hasQuotedHexLiteral(first)),
           null);
     } catch (Exception | StackOverflowError e) {
       return Parsed.rejected(failureReason(e));

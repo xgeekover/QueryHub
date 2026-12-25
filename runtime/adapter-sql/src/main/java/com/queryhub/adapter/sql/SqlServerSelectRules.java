@@ -481,6 +481,23 @@ final class SqlServerSelectRules {
   }
 
   /**
+   * 파서가 16 진 글로 읽은 {@code X'...'} 토큰이 있으면 true (P2-06a, D-P206-11). 뒤에 공백이 있든 없든 같다. true 면 검사기는
+   * {@code NOT_SELECT} 로 거부한다. {@code 0x...} 는 같은 종류의 토큰이지만 따옴표가 없어 걸리지 않는다.
+   *
+   * <p>왜: T-SQL 의 16 진 글은 {@code 0x...} 뿐이고 {@code X'0A'} 는 이름 {@code X} 와 문자열이다. 보통은 문장 객체의
+   * 규칙({@link #hasSqlServerForm})이 거부한다. 그러나 JSqlParser 는 {@code f(1).g(X'0A') OVER ()} 와 {@code
+   * substring(a FROM X'0A') OVER ()} 의 인자, 두 번 쓴 {@code ORDER BY} 의 앞의 것을 문장 객체에 남기지 않으므로 토큰에서 본다.
+   */
+  static boolean hasQuotedHexLiteral(Token first) {
+    for (Token token = first.next; token != null && token.image != null; token = token.next) {
+      if (token.kind == CCJSqlParserConstants.S_HEX && token.image.indexOf('\'') >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * {@code open} 자리의 {@code (} 가 T-SQL 에서 부분 질의를 열 수 있으면 true: 앞이 기호나 숫자, {@link #BEFORE_SUBQUERY},
    * 또는 {@code CROSS/OUTER APPLY}, {@code FETCH NEXT/FIRST}, {@code WITH TIES}, 닫는 괄호 뒤에 {@code
    * ROW(S)} 가 오는 {@code OFFSET} 이다.

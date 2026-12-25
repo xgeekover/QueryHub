@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -184,11 +185,69 @@ class ParserReadingCorpusTest {
    */
   @Test
   void everyKeywordWithMoreThanOneSpellingHasBeenReviewed() {
+    Set<String> typesWithZone = new TreeSet<>();
+    for (String type : List.of("DATE", "DATETIME", "TIME", "TIMESTAMP", "TIMESTAMPTZ")) {
+      // 렉서는 형과 WITH 사이의 공백 없이도(DATEWITH TIME ZONE) 토큰 하나로 읽는다.
+      for (String precision : List.of("", " ", "(0)", "(0) ", " (0)", " (0) ")) {
+        for (String zone : List.of("TIME ZONE", "LOCAL TIME ZONE")) {
+          typesWithZone.add(type + precision + "WITH " + zone);
+          typesWithZone.add(type + precision + "WITHOUT " + zone);
+        }
+      }
+    }
     Map<String, Set<String>> several = new TreeMap<>(ParserKeywords.spellings());
     several.values().removeIf(texts -> texts.size() == 1);
     assertThat(several)
         .isEqualTo(
             Map.of(
+                "DATA_TYPE",
+                Set.of(
+                    "BIGINT",
+                    "BISTRING",
+                    "BLOB",
+                    "BOOL",
+                    "BPCHAR",
+                    "BYTEA",
+                    "DECIMAL",
+                    "DOUBLE",
+                    "ENUM",
+                    "FLOAT",
+                    "FLOAT4",
+                    "FLOAT64",
+                    "FLOAT8",
+                    "HUGEINT",
+                    "INT",
+                    "INT1",
+                    "INT2",
+                    "INT4",
+                    "INT8",
+                    "INTEGER",
+                    "LONG",
+                    "MAP",
+                    "NCHAR",
+                    "NUMBER",
+                    "NUMERIC",
+                    "NVARCHAR",
+                    "PRECISION",
+                    "REAL",
+                    "SHORT",
+                    "SMALLINT",
+                    "TIMESTAMP_MS",
+                    "TIMESTAMP_NS",
+                    "TIMESTAMP_S",
+                    "TIMETZ",
+                    "TINYINT",
+                    "UBIGINT",
+                    "UHUGEINT",
+                    "UINTEGER",
+                    "USMALLINT",
+                    "UTINYINT",
+                    "UUID",
+                    "VARBINARY",
+                    "VARCHAR",
+                    "VARYING"),
+                "DT_ZONE",
+                typesWithZone,
                 "K_SELECT",
                 Set.of("SELECT", "SEL"),
                 "K_NEXTVAL",
@@ -221,5 +280,85 @@ class ParserReadingCorpusTest {
                     "CURRENT_TIMESTAMP()",
                     "CURRENT_TIMEZONE",
                     "CURRENT_TIMEZONE()")));
+  }
+
+  /**
+   * {@link ParserKeywords} 가 훑지 않는 토큰 종류의 사본 (P2-06a, review B4-R2). 렉서가 내지 않는 종류(문법의 조각과 표시), 공백과
+   * 주석, 이름·숫자·문자열·매개변수, 기호뿐이고 낱말은 없다. 파서를 올려 {@code K_} 로 시작하지 않는 종류가 생기면 여기서 실패한다: 글이 낱말이면 {@link
+   * ParserKeywords#OTHER_WORD_KINDS} 에, 아니면 이 사본에 넣는다.
+   */
+  @Test
+  void everyTokenKindThatIsNotSweptHasBeenReviewed() {
+    List<String> notSwept = new ArrayList<>(ParserKeywords.kinds());
+    notSwept.removeIf(ParserKeywords::isWordKind);
+    List<String> reviewed = new ArrayList<>();
+    // 렉서가 내지 않는다: 글의 끝, 도달하지 않는 상태의 표시 둘, 다른 토큰을 이루는 조각.
+    reviewed.addAll(List.of("EOF", "MIN_NON_RESERVED_WORD", "MAX_NON_RESERVED_WORD"));
+    reviewed.addAll(
+        List.of(
+            "TYPE_BIT",
+            "TYPE_BLOB",
+            "TYPE_BOOLEAN",
+            "TYPE_CLOB",
+            "TYPE_ENUM",
+            "TYPE_MAP",
+            "TYPE_DECIMAL",
+            "TYPE_TINYINT",
+            "TYPE_SMALLINT",
+            "TYPE_INTEGER",
+            "TYPE_BIGINT",
+            "TYPE_HUGEINT",
+            "TYPE_UTINYINT",
+            "TYPE_USMALLINT",
+            "TYPE_UINTEGER",
+            "TYPE_UBIGINT",
+            "TYPE_UHUGEINT",
+            "TYPE_REAL",
+            "TYPE_DOUBLE",
+            "TYPE_VARCHAR",
+            "TYPE_TIME",
+            "TYPE_TIMESTAMP",
+            "TYPE_UUID"));
+    reviewed.addAll(List.of("DIGIT", "HEX_VALUE", "HEX_DIGIT", "SPECIAL_ESC", "ESC"));
+    reviewed.addAll(List.of("LETTER", "PART_LETTER_NO_DOLLAR", "PART_LETTER", "CJK"));
+    reviewed.addAll(List.of("UnicodeIdentifierStart", "UnicodeIdentifierExtend"));
+    reviewed.addAll(List.of("Ll", "Lm", "Lo", "Lt", "Lu", "Nl", "Cf", "Mc", "Mn", "Nd", "Pc"));
+    // 공백과 주석.
+    reviewed.addAll(
+        List.of("WHITESPACE", "LINE_COMMENT", "HASH_LINE_COMMENT", "/*", "MULTI_LINE_COMMENT"));
+    // 이름, 숫자, 문자열, 매개변수.
+    reviewed.addAll(List.of("S_IDENTIFIER", "S_AT_IDENTIFIER", "S_QUOTED_IDENTIFIER"));
+    reviewed.addAll(List.of("S_DOUBLE", "S_LONG", "S_HEX", "S_PARAMETER"));
+    reviewed.addAll(List.of("S_CHAR_LITERAL", "S_DOLLAR_QUOTED_STRING"));
+    // 기호. ST_SEMICOLON 은 ; 말고도 홀로 선 줄의 GO 와 /, 이어진 LF 셋이다. 파서용 글의 코드에는 LF 가 없으므로 ; 만 남는다
+    // (LineBreakCorpusTest).
+    reviewed.addAll(List.of("ST_SEMICOLON", "DOUBLE_COLON", "S_HASH_OPERATOR"));
+    reviewed.addAll(
+        List.of(
+            "OPENING_BRACKET",
+            "CLOSING_BRACKET",
+            "OPENING_CURLY_BRACKET",
+            "CLOSING_CURLY_BRACKET",
+            "OP_GREATERTHANEQUALS",
+            "OP_COSINESIMILARITY",
+            "OP_MINORTHANEQUALS",
+            "OP_NOTEQUALSSTANDARD",
+            "OP_NOTEQUALSBANG",
+            "OP_NOTEQUALSHAT",
+            "OP_CONCAT",
+            "OP_PIPE",
+            "OP_CARET",
+            "OP_SLASH",
+            "OP_LSHIFT",
+            "OP_RSHIFT",
+            "OP_DOUBLEAND",
+            "OP_CONTAINS",
+            "OP_CONTAINEDBY"));
+    reviewed.addAll(List.of("=", "..", ".", "...", "%", "|>", "<", ">", "*", "[", "]", "?", "!"));
+    reviewed.addAll(List.of("+", "*=", "=*", "@@", "~", "~*", "!~", "!~*", "@>", "<@", "?|", "?&"));
+    reviewed.addAll(List.of("-", "-#", "<->", "<#>", "->", "&", "::", "->>", "#>", "#>>"));
+    // JDBC 이스케이프의 여는 글.
+    reviewed.addAll(List.of("{d", "{t", "{ts"));
+    assertThat(notSwept).containsExactlyInAnyOrderElementsOf(reviewed);
   }
 }

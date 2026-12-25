@@ -55,7 +55,10 @@ final class InspectorCorpus {
     assertThat(INSPECTOR.inspect(c.type(), c.sql())).as(c.toString()).isEqualTo(c.expected());
   }
 
-  /** 네 DB 의 받는 말뭉치와 거부 말뭉치 모두 (줄 주석의 끝 cycle 3, 따옴표 없는 이름의 글자 cycle 4, 숫자와 SEL P2-05 포함). */
+  /**
+   * 네 DB 의 받는 말뭉치와 거부 말뭉치 모두 (줄 주석의 끝 cycle 3, 따옴표 없는 이름의 글자 cycle 4, 숫자와 SEL P2-05, 줄 바꿈과 글의 끝
+   * P2-06a 포함).
+   */
   static Stream<Case> allCases() {
     return Stream.of(
             SqlInspectorPostgreSqlCorpusTest.accepts(),
@@ -69,7 +72,9 @@ final class InspectorCorpus {
             MediumWritePathsCorpusTest.cases(),
             LineCommentEndCorpusTest.cases(),
             UnquotedNameCorpusTest.cases(),
-            ParserReadingCorpusTest.cases())
+            ParserReadingCorpusTest.cases(),
+            LineBreakCorpusTest.cases(),
+            LiteralEndCorpusTest.cases())
         .flatMap(List::stream);
   }
 }

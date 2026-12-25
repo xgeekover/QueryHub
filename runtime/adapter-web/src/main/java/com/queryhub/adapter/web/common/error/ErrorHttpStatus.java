@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatusCode;
  * <p>저장된 상태 때문에 생기는 실패(STORED_CONNECTION_INVALID, PASSWORD_KEY_UNKNOWN, PASSWORD_DAMAGED: 사용자가 새
  * 비밀번호로 다시 저장하거나 지워서 고친다)는 NAME_TAKEN, VERSION_CONFLICT 와 같은 409 이고 서버 오류가 아니다. STORE_BUSY 는 다시
  * 시도하면 되는 503, STORE_FAILED 는 500 이다. SQL_REJECTED(P2-05)는 사용자가 SQL 을 고치면 되는 400 이다.
+ * STORED_SQL_DEFINITION_INVALID(P2-06a)는 STORED_CONNECTION_INVALID 와 같은 까닭의 409 다.
  *
  * <p>대응표는 default 가 없는 switch 식으로 만든다. 그래서 ErrorCode 에 코드를 더하고 여기에 상태를 정하지 않으면 컴파일이 실패한다. 결과는 모든
  * 코드를 담은 EnumMap 이다.
@@ -76,7 +77,8 @@ public final class ErrorHttpStatus {
           VERSION_CONFLICT,
           STORED_CONNECTION_INVALID,
           PASSWORD_KEY_UNKNOWN,
-          PASSWORD_DAMAGED ->
+          PASSWORD_DAMAGED,
+          STORED_SQL_DEFINITION_INVALID ->
           HttpStatus.CONFLICT;
     };
   }

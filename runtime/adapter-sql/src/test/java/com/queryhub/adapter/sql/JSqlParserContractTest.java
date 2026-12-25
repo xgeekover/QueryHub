@@ -1,17 +1,22 @@
 package com.queryhub.adapter.sql;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import com.queryhub.domain.connection.DatabaseType;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
+import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.parser.CCJSqlParser;
 import net.sf.jsqlparser.parser.CCJSqlParserConstants;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.parser.Token;
+import net.sf.jsqlparser.parser.TokenMgrException;
 import net.sf.jsqlparser.statement.Statements;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import org.junit.jupiter.api.Test;
@@ -119,6 +124,309 @@ class JSqlParserContractTest {
     assertThat(tokens(type, "SELECT 1 -- x\n, 2"))
         .isEqualTo(
             "K_SELECT[SELECT]@1 S_LONG[1]@8 SPECIAL LINE_COMMENT[-- x] K_COMMA[,]@15 S_LONG[2]@17 EOF");
+  }
+
+  /**
+   * P2-06a (D-P206-4): 문장 구분자 토큰의 글은 {@code ;}, 이어진 LF 셋, 앞뒤가 LF 인 {@code GO} 와 {@code /} 넷이다. 그래서
+   * 파서용 글은 코드의 LF 와 CR 을 공백으로 바꾼다 (탭도, D-P206-5). 파서를 올려 여기서 실패하면 {@code SqlParserView} 의 그 규칙을 다시
+   * 본다.
+   */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void theSeparatorTokenAlsoReadsLineFeeds(DatabaseType type) {
+    for (String separator : List.of(";", "\n\n\n", "\nGO\n", "\ngo\n", "\n/\n")) {
+      assertThat(tokens(type, "a" + separator + "b"))
+          .isEqualTo(
+              "S_IDENTIFIER[a]@1 ST_SEMICOLON["
+                  + separator
+                  + "]@2 S_IDENTIFIER[b]@"
+                  + (2 + separator.length())
+                  + " EOF");
+    }
+    for (String gap : List.of("\n\n", "\r\n\r\n\r\n", "\r\r\r", "\n \n\t\n", "   ")) {
+      assertThat(tokens(type, "a" + gap + "b"))
+          .isEqualTo("S_IDENTIFIER[a]@1 S_IDENTIFIER[b]@" + (2 + gap.length()) + " EOF");
+    }
+    assertThat(tokens(type, "a GO b"))
+        .isEqualTo("S_IDENTIFIER[a]@1 S_IDENTIFIER[GO]@3 S_IDENTIFIER[b]@6 EOF");
+  }
+
+  /** 유니코드의 공백, 제어 문자, 서식 문자 (Java 의 두 가지 공백을 모두 본다). */
+  static boolean isSpaceControlOrFormat(int c) {
+    return Character.isWhitespace(c)
+        || Character.isSpaceChar(c)
+        || Character.isISOControl(c)
+        || Character.getType(c) == Character.FORMAT;
+  }
+
+  /**
+   * P2-06a (D-P206-5): 렉서가 토큰 사이에서 건너뛰는 글자는 공백, 탭, LF, CR 뿐이다. U+0001 은 설정과 관계없이 줄 주석을 연다. 파서를 올려
+   * 여기서 실패하면 {@code SqlParserView} 가 공백으로 바꾸는 글자를 다시 본다.
+   */
+  @Test
+  void onlySpaceTabLineFeedAndCarriageReturnAreSkipped() {
+    List<Integer> skipped = new ArrayList<>();
+    for (int c = 0; c <= Character.MAX_VALUE; c++) {
+      if (Character.isSurrogate((char) c)) {
+        continue;
+      }
+      try {
+        if (tokens(DatabaseType.MSSQL, "a" + (char) c + "b")
+            .equals("S_IDENTIFIER[a]@1 S_IDENTIFIER[b]@3 EOF")) {
+          skipped.add(c);
+        }
+      } catch (TokenMgrException e) {
+        // 렉서가 읽지 못하는 글자다.
+      }
+    }
+    assertThat(skipped).containsExactly((int) '\t', (int) '\n', (int) '\r', (int) ' ');
+    assertThat(tokens(DatabaseType.MSSQL, "a \u0001 b"))
+        .startsWith("S_IDENTIFIER[a]@1 SPECIAL ")
+        .endsWith(" b] EOF");
+  }
+
+  /** 낱말이 여럿인 키워드 토큰의 사이에 렉서가 받는 공백·제어·서식 글자도 그 넷뿐이다. */
+  @Test
+  void keywordTokensAreJoinedOnlyByTheSkippedCharacters() {
+    List<String> words = ParserKeywords.all().stream().filter(word -> word.contains(" ")).toList();
+    assertThat(words)
+        .contains("NEXT VALUE FOR", "NEXTVAL FOR", "WITH TIES")
+        .hasSizeGreaterThan(100);
+    Set<Integer> inside = new TreeSet<>();
+    for (int c = 0; c <= Character.MAX_VALUE; c++) {
+      if (!isSpaceControlOrFormat(c)) {
+        continue;
+      }
+      for (String word : words) {
+        String text = word.replace(' ', (char) c);
+        try {
+          Token first = ParserKeywords.tokens(DatabaseType.MSSQL, text).next;
+          // 서식 문자는 이름의 글자라 글 전체가 이름 하나가 된다. 키워드로 읽힌 것만 센다.
+          if (first.image.equals(text)
+              && first.kind != CCJSqlParserConstants.S_IDENTIFIER
+              && first.next.kind == CCJSqlParserConstants.EOF) {
+            inside.add(c);
+          }
+        } catch (TokenMgrException e) {
+          // 렉서가 읽지 못하는 글자다.
+        }
+      }
+    }
+    assertThat(inside).containsExactly((int) '\t', (int) '\n', (int) '\r', (int) ' ');
+  }
+
+  /** 키워드가 아닌 토큰의 종류마다 글 하나 이상. */
+  private static final List<String> OTHER_TOKENS =
+      List.of(
+          // 이름, 숫자, 매개변수
+          "a",
+          "@a",
+          "#a",
+          "$t$a$t$",
+          "\"a\"",
+          "`a`",
+          "[a]",
+          "1",
+          "1.5",
+          ".5",
+          "1.",
+          "1e5",
+          "0x0A",
+          "$1",
+          // 문자열과 접두사
+          "'0'",
+          "N'0'",
+          "E'0'",
+          "R'0'",
+          "B'0'",
+          "RB'0'",
+          "_utf8'0'",
+          "$$0$$",
+          "q'[0]'",
+          "nq'(0)'",
+          "X'0'",
+          "x'0A'",
+          "X''",
+          "X'0' '0'",
+          // 기호
+          "(",
+          ")",
+          "{",
+          "}",
+          ":",
+          ">=",
+          "<=>",
+          "<=",
+          "<>",
+          "!=",
+          "^=",
+          "||",
+          "|",
+          "^",
+          "/",
+          "<<",
+          ">>",
+          "&&",
+          "&>",
+          "<&",
+          "#",
+          "=",
+          "..",
+          ".",
+          "...",
+          "%",
+          "|>",
+          "<",
+          ">",
+          "*",
+          "]",
+          "?",
+          "!",
+          "+",
+          "*=",
+          "=*",
+          "@@",
+          "~",
+          "~*",
+          "!~",
+          "!~*",
+          "@>",
+          "<@",
+          "?|",
+          "?&",
+          "-",
+          "-#",
+          "<->",
+          "<#>",
+          "->",
+          "&",
+          "{d",
+          "{t",
+          "{ts",
+          "::",
+          "->>",
+          "#>",
+          "#>>",
+          ";");
+
+  /**
+   * 렉서가 내지 않는 종류: {@code ParserReadingCorpusTest} 의 사본에 까닭이 있다. {@code [} 는 SQL Server 설정에서 이름을 연다.
+   */
+  private static final Set<String> NEVER_READ =
+      Set.of(
+          "DIGIT",
+          "HEX_VALUE",
+          "HEX_DIGIT",
+          "SPECIAL_ESC",
+          "ESC",
+          "LETTER",
+          "CJK",
+          "PART_LETTER",
+          "PART_LETTER_NO_DOLLAR",
+          "UnicodeIdentifierStart",
+          "UnicodeIdentifierExtend",
+          "Ll",
+          "Lm",
+          "Lo",
+          "Lt",
+          "Lu",
+          "Nl",
+          "Cf",
+          "Mc",
+          "Mn",
+          "Nd",
+          "Pc",
+          "EOF",
+          "MIN_NON_RESERVED_WORD",
+          "MAX_NON_RESERVED_WORD",
+          "WHITESPACE",
+          "LINE_COMMENT",
+          "HASH_LINE_COMMENT",
+          "/*",
+          "MULTI_LINE_COMMENT",
+          "S_DOLLAR_QUOTED_STRING",
+          "[");
+
+  /**
+   * P2-06a cycle 2 (D-P206-8): 끝난 뒤의 공백까지 글에 담는 토큰은 {@code X'...'} 뿐이고, 담는 글자도 공백뿐이다 (탭, LF, CR 은
+   * 담지 않는다). {@link ParserViewGuard} 가 그 공백을 빼고 센다. 모든 토큰 종류를 본다. 파서를 올려 여기서 실패하면 {@code endOf} 를
+   * 다시 본다.
+   */
+  @Test
+  void onlyHexLiteralsReadSpacesBehindTheirEnd() {
+    List<String> samples = new ArrayList<>(ParserKeywords.all());
+    samples.addAll(OTHER_TOKENS);
+    Set<String> kindsSeen = new TreeSet<>();
+    Set<String> readBehind = new TreeSet<>();
+    for (String sample : samples) {
+      for (char c : new char[] {' ', '\t', '\n', '\r'}) {
+        // 뒤에 무엇이 오든 같다: 글의 끝, 이름.
+        for (String rest : List.of("", "" + c, "a")) {
+          CCJSqlParser parser = CCJSqlParserUtil.newParser(sample + c + rest);
+          Token token = parser.withSquareBracketQuotation(true).getNextToken();
+          kindsSeen.add(name(token).replaceAll("^\"|\"$", ""));
+          assertThat(token.image).as(sample).startsWith(sample);
+          if (token.image.length() > sample.length()) {
+            assertThat(token.image.strip()).isEqualTo(sample);
+            readBehind.add(name(token) + " " + sample + " U+" + Integer.toHexString(c));
+          }
+        }
+      }
+    }
+    assertThat(readBehind)
+        .containsExactlyInAnyOrder(
+            "S_HEX X'0' U+20", "S_HEX x'0A' U+20", "S_HEX X'' U+20", "S_HEX X'0' '0' U+20");
+    Set<String> notSeen = new TreeSet<>(ParserKeywords.kinds());
+    notSeen.removeAll(kindsSeen);
+    notSeen.removeIf(kind -> kind.startsWith("TYPE_"));
+    assertThat(notSeen).containsExactlyInAnyOrderElementsOf(NEVER_READ);
+  }
+
+  /** {@code X'0'} 의 토큰: 뒤의 공백과, 공백을 사이에 둔 자리표까지 하나다. 다른 자리표는 따옴표에서 끝난다. */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void aHexLiteralTokenHoldsTheSpacesAndLiteralsBehindIt(DatabaseType type) {
+    assertThat(tokens(type, "X'0'  AND")).isEqualTo("S_HEX[X'0'  ]@1 K_AND[AND]@7 EOF");
+    assertThat(tokens(type, "X'0'AND")).isEqualTo("S_HEX[X'0']@1 K_AND[AND]@5 EOF");
+    assertThat(tokens(type, "X'0' ")).isEqualTo("S_HEX[X'0' ]@1 EOF");
+    assertThat(tokens(type, "X'0' '0' a")).isEqualTo("S_HEX[X'0' '0' ]@1 S_IDENTIFIER[a]@10 EOF");
+    assertThat(tokens(type, "0x0A a")).isEqualTo("S_HEX[0x0A]@1 S_IDENTIFIER[a]@6 EOF");
+    assertThat(tokens(type, "N'0' a")).isEqualTo("S_CHAR_LITERAL[N'0']@1 S_IDENTIFIER[a]@6 EOF");
+  }
+
+  /**
+   * P2-06a cycle 2 (D-P206-9): 이름 뒤에서 글이 렉서가 읽지 못하는 글자 하나로 끝나면 파서는 그 글자를 말없이 버리고 문장을 받는다. 렉서의 예외를
+   * 이름 다음의 토큰을 미리 볼 때 삼키기 때문이다. 뒤에 공백 하나라도 더 있거나 앞이 이름이 아니면 실패한다. {@link
+   * ParserViewGuard#tokensMatch} 가 토큰 사이와 끝의 글을 본다.
+   */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void anUnreadableLastCharacterBehindANameIsDroppedWithoutAnError(DatabaseType type)
+      throws Exception {
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      for (String c : List.of("\\", "\u0000", "\u2603", "\uFF1B", "\u00A0")) {
+        CCJSqlParser parser = parser(type, "SELECT a FROM t " + c);
+        Token first = parser.token;
+        assertThat(CCJSqlParserUtil.parseStatements(parser, executor)).hasSize(1);
+        Token table = first.next.next.next.next;
+        assertThat(table.image).isEqualTo("t");
+        assertThat(table.next.kind).isEqualTo(CCJSqlParserConstants.EOF);
+
+        assertThatExceptionOfType(TokenMgrException.class)
+            .isThrownBy(() -> tokens(type, "SELECT a FROM t " + c));
+        for (String sql : List.of("SELECT a FROM t " + c + " ", "SELECT 1 " + c, c + " SELECT a")) {
+          assertThatExceptionOfType(JSQLParserException.class)
+              .isThrownBy(() -> CCJSqlParserUtil.parseStatements(parser(type, sql), executor));
+        }
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private static CCJSqlParser parser(DatabaseType type, String sql) {
+    return JSqlParserSqlInspector.configure(type, CCJSqlParserUtil.newParser(sql), 5_000);
   }
 
   @ParameterizedTest

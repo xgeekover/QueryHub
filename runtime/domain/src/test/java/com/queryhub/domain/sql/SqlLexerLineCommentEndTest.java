@@ -19,8 +19,9 @@ import org.junit.jupiter.params.provider.EnumSource;
  * <ul>
  *   <li>POSTGRESQL: 서버(scan.l)와 같이 {@code \n} 이나 {@code \r} 에서 끝난다. 다른 글자는 주석의 글이다.
  *   <li>MARIADB, ORACLE, MSSQL: {@code \n} 이나 CRLF 에서 끝난다. 그 안의 홀로 선 CR, VT, FF, NEL, LS, PS, NUL 은
- *       글자마다 {@code AMBIGUOUS_COMMENT_END} 다 (MariaDB 는 {@code \n} 이나 NUL 에서 끝나고, SQL Server·Oracle
- *       은 확인하지 않았다). 여는 {@code --}·{@code #} 바로 뒤의 NUL 도 그렇다 (D-C3-1 의 보탬).
+ *       글자마다 {@code AMBIGUOUS_COMMENT_END} 다 (서버의 규칙은 셋이 다르다: MariaDB 는 {@code \n} 과 NUL, Oracle 은
+ *       {@code \n}, SQL Server 는 {@code \n} 과 {@code \r}. SQL Server 는 한 번 관찰했다). 여는 {@code
+ *       --}·{@code #} 바로 뒤의 NUL 도 그렇다 (D-C3-1 의 보탬).
  *   <li>MARIADB 의 {@code --}: 바로 뒤가 입력 끝, U+0000–U+0020, U+007F 일 때만 주석이다. 그 밖의 글자(ASCII 밖의 모든 글자)
  *       앞에서는 코드다.
  * </ul>
@@ -111,7 +112,8 @@ class SqlLexerLineCommentEndTest {
   @ParameterizedTest
   @EnumSource(DatabaseType.class)
   void aNulDirectlyAfterTheOpenerIsAFindingOutsidePostgreSql(DatabaseType type) {
-    // D-C3-1 의 보탬: MariaDB 의 줄 주석 고리는 NUL 에서도 끝난다 (sql_lex.cc). SQL Server·Oracle 은 모른다.
+    // D-C3-1 의 보탬: MariaDB 의 줄 주석 고리는 NUL 에서도 끝난다 (sql_lex.cc). Oracle 과 SQL Server 에서는 끝나지 않는다
+    // (Oracle 은 통합 시험, SQL Server 는 2022 에서 한 번 관찰). 세 DB 모두 거부한다.
     for (String opener : type == DatabaseType.MARIADB ? List.of("--", "#") : List.of("--")) {
       String sql = "SELECT 1 " + opener + "\u0000:x FOR UPDATE\nFROM t";
       NamedParameterSql parsed = parse(type, sql);
@@ -121,7 +123,8 @@ class SqlLexerLineCommentEndTest {
       assertThat(parsed.occurrences()).as(label).isEmpty();
       if (type == DatabaseType.POSTGRESQL) {
         assertThat(parsed.findings()).as(label).isEmpty();
-        assertThat(parsed.parserView().text()).as(label).isEqualTo("SELECT 1  \nFROM t");
+        // 주석 하나와 그 뒤의 LF 가 공백 하나씩이다.
+        assertThat(parsed.parserView().text()).as(label).isEqualTo("SELECT 1   FROM t");
       } else {
         assertThat(kinds(parsed))
             .as(label)
@@ -162,7 +165,7 @@ class SqlLexerLineCommentEndTest {
       }
     }
     assertThat(parse(type, "SELECT 1 -- x\r\n, f(1)").parserView().text())
-        .isEqualTo("SELECT 1  \r\n, f(1)");
+        .isEqualTo("SELECT 1    , f(1)");
   }
 
   @Test

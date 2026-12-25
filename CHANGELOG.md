@@ -10,7 +10,52 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 
 Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 「Phase 계획」에, 태스크 분할(P2-03–P2-11)은 같은 문서의 「Phase 2 태스크」에 있다. Phase 2 의 계획은 P2-02 다음에 사람에게 먼저 보였고, 사람이 2026-12-19 에 분할과 결정 R0–R15 를 모두 권장안대로 정했다(「권장안대로 진행해줘.」, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-16). 그 전에 Phase 1 보고 「다음 단계」 3 의 사람의 검토(제안 상태였던 ADR 15 건, 「사람이 고를 것」 다섯)도 2026-12-19 에 사람이 모두 권장안대로 정했다(AR-15). P2-01 과 P2-02 는 Phase 2 의 범위가 아니라 후속이다(P0-D 뒤의 P1-01 과 같다).
 
-#### P2-05 SQL 검사기를 조회 경로에 연결, 세션 따옴표 모드의 고정, P2-04 의 커밋 표시와 CI 실행 (커밋 전)
+#### P2-06a 저장하는 SQL 정의의 도메인 규칙, SQL 검사기의 줄 바꿈과 탭, P2-05 의 후속 (커밋 전)
+
+태스크 T-20261224-221404-dd81. Phase 2 의 넷째 범위 태스크 P2-06(SQL 정의의 저장)을 둘로 나눈 앞쪽이다(R0 이 허용한다). P2-06a 는 저장하는 SQL 정의의 도메인 규칙과 P2-05 의 후속이고, P2-06b 는 Flyway V3, 저장소, 저장 유스케이스, 409 다. 「추가」의 도메인 규칙을 부르는 운영 코드는 아직 없다. 지금 있는 조회 경로의 동작은 「수정」의 넷만 바뀐다. 새 의존성은 없다.
+
+##### 추가
+
+- 새 domain 패키지 `com.queryhub.domain.sqldefinition`. 규칙과 까닭은 새 [ADR-038](docs/ADR/ADR-038-sql-definition-domain-rules.md)에 있다.
+- `ParameterDataType`: SQL 파라미터의 데이터 형식 아홉(STRING, INTEGER, LONG, DECIMAL, BOOLEAN, DATE, TIME, DATETIME, TIMESTAMP)과, 형식마다 하나뿐인 엄격한 값 읽기. 오프셋이 있는 DATETIME 과 오프셋이 없는 TIMESTAMP 는 거부한다(사람의 결정 R4). DECIMAL 은 지수를 받지 않고 숫자 65 개까지다.
+- `ValidationRule`: 파라미터 하나의 검증 규칙(사람의 결정 R5). STRING 은 minLength·maxLength·pattern·allowedValues, 수는 min·max·allowedValues, 날짜와 시각은 min·max 를 쓰고 BOOLEAN 은 키가 없다. 형식에 맞지 않는 키, 거꾸로 된 범위, 형식에 맞지 않는 경계와 허용 값, 같은 값인 허용 값(DECIMAL 의 `1.0` 과 `1.00`), 다른 키를 어기는 허용 값은 규칙을 만들 때 거부한다(허용 값은 1–100 개). 값은 4,096 자까지이고 글자 수는 코드 포인트로 센다. 만들 수 없는 까닭(`ValidationRuleProblem`)과 값이 어긴 규칙(`ValidationFailure`)은 닫힌 목록이다.
+- `BoundedPattern`: 검증 규칙의 정규식을 돌리는 자체 검사기(사람의 결정 「작은 검사기를 직접 만들기 (권장)」, 2026-12-25, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-19 Q4). `java.util.regex` 는 200 자 안의 패턴으로도 끝나지 않을 수 있기 때문이다. 흔한 문법만 받고 뜻은 `java.util.regex` 의 `matches()` 와 같다. 앞뒤 보기, 역참조, 게으른 되풀이 등 나머지는 규칙을 만들 때 까닭과 위치로 거부한다. 되풀이를 펼친 상태는 1,000 개까지이고, 검사의 걸음은 상태의 수 × (글자 수 + 1) 을 넘지 않는다. `BoundedPatternTest` 가 걸음을 세어 상한을 고정하고, 고정한 목록, 모든 코드 포인트, 씨앗이 고정된 무작위 짝 200,000 개(맞음 42,705)에서 자바와 답이 같음을 본다.
+- SQL 정의의 값(사람의 결정 R8): `SqlCode`(영문자로 시작하는 64 자, 대소문자를 가리지 않는 키), `SqlDefinitionContent`(이름 1–100 자, 설명 1,000 자까지, SQL 1–100,000 자, 파라미터 100 개까지), 저장된 것을 읽는 `SqlDefinition` 과 `SqlDefinitionVersion`. 이름이 겹친 파라미터는 거부하고, 대소문자만 다른 이름은 다른 파라미터다. SQL 은 받은 그대로 두고, 길이는 검사기의 상한과 같은 UTF-16 문자로 센다.
+- `SqlParameterDefinition`: 파라미터 정의. 기본값은 데이터 형식과 검증 규칙에 맞아야 한다. 필수인 파라미터도 기본값을 가질 수 있다(R4 는 빠진 값에 기본값을 먼저 쓴다). 목록 파라미터는 늘 필수이고 기본값이 없다(사람의 결정 「항상 필수로 (권장)」).
+- `SqlParameterMatch`: SQL 의 파라미터와 정의를 견준다. 정의가 없는 이름과 쓰이지 않은 이름을 모두 한 번에 알리고, `IN (:ids)`·`NOT IN (:ids)` 밖에 쓴 목록 파라미터(R3)와, 목록의 원소가 하나뿐이어도 한 호출의 상한 2,000 개를 넘는 SQL 을 찾는다.
+- `SqlDefinitionException` 과 오류 코드 `STORED_SQL_DEFINITION_INVALID`(HTTP 409, 오류 코드는 24개가 됐다). 규칙을 어긴 정의는 400 `INVALID_PARAMETER` 다. 검증 규칙을 만들 수 없다는 `ValidationRuleException` 도 이 예외라서, 규칙을 만드는 쪽이 따로 바꾸지 않아도 500 이 되지 않는다. 409 를 내는 코드는 P2-06b 가 더한다.
+
+##### 수정
+
+- SQL 검사기가 빈 줄 둘이 이어지거나 `GO` 나 `/` 만 있는 줄이 든 보통의 SELECT 를 거부하던 것(Queen 의 정함 D-P206-4). JSqlParser 5.4 가 그런 줄 바꿈을 문장 구분자로 읽기 때문이었다. 파서용 글(`SqlParserView`)이 코드의 LF 와 CR 을 하나마다 공백 하나로 바꾸므로, 여러 줄로 쓴 SQL 의 답은 한 줄로 쓴 같은 SQL 의 답이다([ADR-036](docs/ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 10). 실행하는 SQL 은 원문이다. 줄을 나눈 `NEXT VALUE FOR` 와 `FOR UPDATE` 는 이제 정확한 이유(`FORBIDDEN_FUNCTION`, `LOCKING_CLAUSE`)로 거부하고, 글 끝에 남은 `/` 나 `GO` 는 이름으로 읽히지 않으면 `PARSE_FAILED` 다. 예외는 `WITH TIES` 를 CRLF, 빈 줄, 탭 둘로 나눈 것(`PARSE_FAILED`)이다.
+- SQL 검사기가 탭으로 나눈 시퀀스의 다음 값을 받던 것(Queen 의 정함 D-P206-5). `SELECT NEXT<탭>VALUE<탭>FOR json PATH` 를 JSqlParser 는 열과 `FOR JSON` 절로 읽지만 T-SQL 의 문법으로는 시퀀스의 다음 값이고, 그 값을 쓰는 것은 부수 효과다(서버로 확인하지 않았다). P2-05 의 검사기는 네 DB 모두에서 받았다. 파서용 글이 코드의 탭도 공백 하나로 바꾸므로 이제 공백으로 쓴 글처럼 `FORBIDDEN_FUNCTION` 이다. 탭 하나로 나눈 `WITH TIES` 는 이제 공백 하나로 쓴 것처럼 받는다.
+- SQL 검사기가 뒤에 공백이 오는 16 진 글을 거부하던 것(Queen 의 정함 D-P206-8, 첫 코드 리뷰 A1-R1). PostgreSQL, MariaDB, Oracle 에서 `SELECT a FROM t WHERE id = X'0A' AND b = 1` 과 `SELECT X'0A' AS x FROM t` 가 `LEXICAL_ERROR` 였다. JSqlParser 의 16 진 글 토큰이 닫는 따옴표 뒤의 공백까지 담기 때문이다. 한 줄에 쓴 글은 P2-05 가 검사기를 조회 경로에 연결한 뒤로 거부했고, `X'0A'` 바로 뒤에서 줄을 바꾸거나 탭을 넣은 글은 받다가 위의 고침으로 함께 거부하게 됐던 것이다. 이제 토큰의 끝을 따옴표로 센다. `X'0A',` 와 `(X'0A')` 는 전부터 받았다. 붙여 쓴 `X'0A'AND` 와 이어 쓴 `X'0A' '0B'` 는 그대로 거부하고, SQL Server 는 `X'…'` 를 받지 않는다(`NOT_SELECT`).
+- SQL 검사기가 SQL Server 에서 JSqlParser 가 구문 트리에 남기지 않는 자리의 `X'…'` 를 받던 것(Queen 의 정함 D-P206-11). `SELECT f(1).g(X'0A') OVER () FROM t` 와 `SELECT a FROM t ORDER BY X'0A',b ORDER BY a` 를 P2-05 의 검사기는 받았다. T-SQL 의 문법으로는 구문 오류다(서버로 확인하지 않았다). T-SQL 의 16 진 글은 `0x…` 뿐이므로 이제 `X'…'` 토큰이 하나라도 있으면 `NOT_SELECT` 다. `0x0A` 와 다른 세 DB 의 답은 그대로다.
+- SQL 검사기가 글의 맨 끝에 있는, 파서가 읽지 못하는 글자 하나를 못 보던 것(Queen 의 정함 D-P206-9, 첫 코드 리뷰 A1-R2). `SELECT a FROM t \` 처럼 이름 뒤에 역슬래시, NUL, U+2603, 전각 세미콜론, NBSP 같은 글자 하나가 남은 글을 네 DB 모두에서 받았다. JSqlParser 가 그 글자를 말없이 버리는데 서버는 읽는다. 해로운 쓰임은 찾지 못했다. 이제 토큰의 앞, 사이, 뒤가 공백뿐이 아니면 `LEXICAL_ERROR` 다. 글의 끝에 남은 NBSP, 전각 공백, VT, FF 도 거부하므로 지워야 한다.
+- 새 단위 시험 `LiteralEndCorpusTest` 가 뒤의 세 고침을 고정한다: 접두사가 있는 글의 꼴마다 뒤가 공백, 줄 바꿈, 탭, 주석, 쉼표, 괄호, 글의 끝인 네 DB 의 답, 16 진 글 뒤에 문장이나 금지 함수를 숨긴 글, 파서가 구문 트리에 남기지 않는 자리의 `X'0A'` 와 `0x0A`, 파서가 읽지 못하는 모든 글자(U+3000 까지)로 끝나는 글. `JSqlParserContractTest` 는 끝난 뒤의 공백까지 담는 토큰이 `X'…'` 뿐임을 모든 토큰 종류에서 고정한다.
+- 새 단위 시험 `LineBreakCorpusTest` 가 앞의 두 고침을 고정한다: 네 DB 의 사례와, 말뭉치의 공백을 줄 바꿈이나 탭으로 바꾸어도 답이 같다는 성질. `JSqlParserContractTest` 는 파서의 문장 구분자 토큰의 글과, 파서가 건너뛰는 글자가 공백, 탭, LF, CR 뿐임을 고정한다.
+
+##### 변경
+
+- 단위 시험 `SecondStatementSweepTest`(P2-05 의 네 번째 코드 리뷰 B4-R2): 이름이 `K_` 로 시작하지 않지만 글이 낱말인 토큰 종류 여섯도 훑는다. 형의 이름(`DATA_TYPE`, 44 글), 시간대가 붙은 형(`DT_ZONE`, 120 글), 문법에 이름이 없는 전문 검색의 구절 넷이다. SQL Server 의 글은 832,850 개에서 1,071,326 개가 됐고 받는 것은 없다. 클래스의 시간은 같은 머신에서 56 초에서 69 초가 됐다.
+- 새 단위 시험 `everyTokenKindThatIsNotSweptHasBeenReviewed`(`ParserReadingCorpusTest`): 훑지 않는 토큰 종류 122 개를 고정한다. 파서를 올려 `K_` 로 시작하지 않는 종류가 생기면 실패한다. 형의 이름과 시간대가 붙은 형의 글도 같은 클래스가 고정한다.
+- 주석(B4-R3): 줄 주석이 끝나는 글자를 Oracle(통합 시험)과 SQL Server(2022 에서 한 번 관찰)에서 「확인하지 않았다」고 적던 곳, 그리고 SQL Server 가 이름 안의 서식 문자를 모두 받지 않는다고 적던 `ParserViewGuard` 의 Javadoc 을 본 것에 맞췄다(U+FEFF 는 받고 U+200B 에서는 나눈다). 규칙은 그대로 엄격하다.
+- [ADR-036](docs/ADR/ADR-036-sql-inspector-select-only-rules.md): 맨 앞에 검사기의 겹 열다섯을 코드의 순서로 적은 표를 두었다(B4-R4). 결정 11 의 실행 계획 방법은 받은 글 201,847 개 가운데 74,117 개에서만 문장의 수를 보았다고 고쳤다(B4-R1. BACKLOG P205-1 과 아래 P2-05 의 「보안」도). 같은 결정에 MariaDB, PostgreSQL, Oracle 과의 한 번의 자동 견줌과, Oracle 23ai 가 D-P205-11 의 두 글을 거부한다는 것을 적었다.
+- [ADR-037](docs/ADR/ADR-037-named-parameters-and-binding.md) 결정 11: 발견 사항과 파라미터 정의의 잘못이 어떤 코드가 되는지를 지금의 코드에 맞췄다. [ADR-033](docs/ADR/ADR-033-connection-test-write-privilege-warning.md): 조회 경로가 서버 프로그램과 서버 파일을 쓰는 문장을 거부하지 않는다고 남아 있던 글을 고쳤다.
+- [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md): AR-18 에 P2-05 뒤의 사람 결정 둘(「넣지 않기」, 「금지 목록 유지 (권장)」), 새 AR-19 에 P2-06 의 사람 결정 넷(「이력도 함께 삭제 (권장)」, 「바꾸지 못하게 (권장)」, 「항상 필수로 (권장)」, 「작은 검사기를 직접 만들기 (권장)」)을 적었다. AR-16 의 R3·R4·R5·R8 은 일부 구현이 됐다.
+- P2-05 의 커밋 표시: P2-05 를 57ab428 (2026-12-24)로 적었다. 공개 저장소의 커밋은 c36f50e(풀 리퀘스트 #2)다. CI 실행 51590883734(main)과 51579912581(풀 리퀘스트)을 BACKLOG CI-1, TEST_PLAN 「CI」, 아래 P2-05 의 「남은 것」에 적었고, main 의 실행은 BACKLOG P112F-4, README, ARCHITECTURE 의 미검증 줄, [ADR-020](docs/ADR/ADR-020-ci-runs-gate-scripts.md), ADR 목록에도 적었다.
+
+##### 보안
+
+- 정규식의 서비스 거부(ReDoS): 사용자가 준 패턴을 `java.util.regex` 로 돌리지 않는다. 자체 검사기는 되돌아가지 않고 정해진 걸음 안에 끝난다.
+- SQL, 기본값, 패턴, 허용 값, 설명은 SQL 정의의 예외 메시지와 `toString` 에 없다. 메시지는 고정 문장과 필드 이름뿐이고, 어긋난 파라미터의 이름은 자료로 따로 나른다.
+- 탭으로 나눈 시퀀스의 다음 값과, 파서가 말없이 버리는 마지막 글자를 받던 것을 닫았다(위 「수정」). SQL 을 받는 HTTP 엔드포인트는 아직 없다.
+
+테스트(macOS arm64 로컬, 2026-12-25): `build.sh` exit 0. `test.sh` exit 0: runtime 단위 8525(JUnit 파일 156 개, 건너뜀 0. P2-05 의 5401 + domain 792 + adapter-sql 2329 + adapter-web 3), vitest 44, cargo test 79(`lib=79`). `integration.sh` exit 0: 통합 248(JUnit 파일 15 개, 실패·오류·건너뜀 0), 443 초(제한 780 초), 원격 방식. `lint.sh` exit 0(spotlessCheck, `docs-check.sh` 포함).
+
+- 남은 것: 저장소, 저장 유스케이스, 저장할 때의 검사, 409(P2-06b), 요청의 값의 검증과 바인딩(P2-07). 목록의 모든 값에 드는 검사의 상한(BACKLOG P206A-1, P2-07), 규칙의 JSON 과 정의 전체의 상한(P206A-2, P2-06b), 규칙의 예외에 파라미터의 이름(P206A-3, P2-06b). 도메인 규칙은 실제 DB 나 저장소로 시험하지 않았다.
+
+#### P2-05 SQL 검사기를 조회 경로에 연결, 세션 따옴표 모드의 고정, P2-04 의 커밋 표시와 CI 실행 — 57ab428 (2026-12-24)
 
 태스크 T-20261223-182753-f220. Phase 2 의 셋째 범위 태스크다. 사람의 결정 R9 「파서 규칙으로 모두 막는다」(2026-12-19, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-16)에 따라 P2-04 의 SQL 검사기를 읽기 전용 조회 경로에 연결한다: 조회 유스케이스가 모든 실행 전에, 비밀번호의 복호화와 풀보다 먼저 검사한다([ADR-032](docs/ADR/ADR-032-read-only-query-path.md) 결정 12, [ADR-036](docs/ADR/ADR-036-sql-inspector-select-only-rules.md)). 계획 중 사람의 결정 「조회마다 고정 (권장)」(2026-12-23, AR-18)을 받아 서버의 세션 따옴표 모드를 조회마다 맞춘다. 연결하기 전에 P2-04 의 네 번째 코드 리뷰가 남긴 C4A-1–C4A-4 를 고쳤다. 개발 1회차의 코드 리뷰(2026-12-24)는 연결한 검사기에서 PostgreSQL 의 열 표기로 금지 함수를 부르는 우회를 찾았고, 2회차가 그것과 리뷰의 나머지 지적을 고쳤다. 2회차의 코드 리뷰(2026-12-24)는 SQL Server 에서 구분자 없는 둘째 문장이 숨는 우회를 찾았고, 3회차가 그것과 나머지 지적을 고쳤다. 3회차의 코드 리뷰(2026-12-24)는 SQL Server 에서 두 갈래(숫자에 붙은 낱말, `SEL`)를 더 찾았고, 사람이 「고치고 계속 (권장)」과 「임시로 띄워 확인 (권장)」을 골라(AR-18) 4회차가 고치고 SQL Server 2022 에서 한 번 확인했다(아래 「보안」). 저장할 때의 검사(P2-06)와 SQL 을 실행하는 HTTP 엔드포인트(P2-08, P2-09)는 아직 없다. 새 의존성은 없고 게이트 스크립트, `.github/`, desktop, deploy, `runtime/gradle` 은 바꾸지 않았다.
 
@@ -43,10 +88,10 @@ Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기
 
 - SQL Server 의 숨은 둘째 문장(2회차의 코드 리뷰가 찾아 3회차에 닫음, 심각도 high): JSqlParser 는 `DIV`, `XOR`, `LIMIT`, `REGEXP`, `INTERVAL` 같은 낱말을 연산자나 절로 읽지만 T-SQL 에서는 별칭이 될 수 있는 이름이다. 그래서 `SELECT 1 div EXEC('COMMIT; DELETE FROM t')` 를 검사기가 받았다. 뒤의 문장이 실행되면 `EXEC` 의 글이 모든 규칙을 지난다. 아직 릴리스한 버전이 없고 SQL 을 받는 HTTP 엔드포인트도 없다. 고친 규칙은 위 「추가」의 `SqlServerSelectRules` 다.
 - 숫자에 붙은 둘째 문장과 `SEL`(3회차의 코드 리뷰가 찾아 4회차에 닫음, 심각도 high 와 medium): SQL Server 는 `SELECT 1.5EDELETE FROM t` 를 숫자 `1.5E` 와 `DELETE FROM t` 로 읽는데 JSqlParser 는 숫자와 별칭 `EDELETE` 로 읽어 검사기가 받았다. `SEL 1` 은 JSqlParser 에게만 SELECT 이고 SQL Server 에게는 이름이 `sel` 인 프로시저의 실행이다.
-- SQL Server 의 한 번의 확인(사람의 결정 「임시로 띄워 확인 (권장)」, 2026-12-24): 임시 컨테이너의 SQL Server 2022(16.0.4335.5)에서 위의 우회들이 사실임을 보았다(숨은 DELETE 가 행을 지웠고 프로시저가 실행됐다). 자동으로 만든 글을 서버와 견주어, 고치기 전의 검사기는 `1.5E` 와 `SEL` 의 두 원인에서만 걸렸고 고친 뒤에는 받은 글 244,094 개와 201,847 개(두 방법)에서 하나도 걸리지 않았다. 방법과 한계는 ADR-036 결정 11 에 있다. 저장소와 CI 에는 되풀이하는 시험이 없고(R11), 조회 경로 자체는 서버로 보지 않았다(P112C-5).
+- SQL Server 의 한 번의 확인(사람의 결정 「임시로 띄워 확인 (권장)」, 2026-12-24): 임시 컨테이너의 SQL Server 2022(16.0.4335.5)에서 위의 우회들이 사실임을 보았다(숨은 DELETE 가 행을 지웠고 프로시저가 실행됐다). 자동으로 만든 글을 서버와 견주어, 고치기 전의 검사기는 `1.5E` 와 `SEL` 의 두 원인에서만 걸렸고 고친 뒤에는 걸린 글이 없었다. 구문만 보는 방법은 받은 글 244,094 개에서 둘째 문장을 찾지 못했다(5 개는 정하지 못함). 실행 계획의 방법은 받은 글 201,847 개 가운데 74,117 개에서만 문장의 수를 보았다: 나머지는 서버가 거부했고, 적어도 86,957 개는 모르는 이름 때문이며, 이름 오류는 둘째 문장을 가릴 수 있다. 방법과 한계는 ADR-036 결정 11 에 있다. 저장소와 CI 에는 되풀이하는 시험이 없고(R11), 조회 경로 자체는 서버로 보지 않았다(P112C-5).
 - MariaDB 의 공유 잠금(3회차의 개발이 찾음, D-P205-10): 이름이 `value` 인 표에서 `SELECT a FROM value LOCK IN SHARE MODE` 를 파서가 값의 목록으로 읽어 검사기가 받았다. `mariadb:12.3` 의 읽기 전용 트랜잭션에서 행이 잠기는 것을 한 번 보았다. 지금은 `LOCKING_CLAUSE` 다(단위 시험만).
 - 파서가 빠뜨리는 시퀀스 식(2회차의 코드 리뷰가 찾음, D-P205-8): `SELECT f(1).g(NEXT VALUE FOR s) OVER ()` 의 식도 토큰에서 찾아 네 DB 모두 거부한다. 이런 글을 실행하는 서버는 보지 못했다. 빠뜨린 자리의 PostgreSQL 열 표기는 토큰에서 찾지 않고 서버가 구문 오류로 거부하는 것에 기댄다(통합 시험이 고정한다).
-- 파서가 빠뜨리는 Oracle 의 괄호 없는 호출(3회차에 문서를 맞추면서 찾음, D-P205-11): 패키지 함수는 괄호 없이 부를 수 있는데 `SELECT f(1).g(dbms_random.value) OVER () FROM dual` 의 호출은 구문 트리에 없어 검사기가 받았다. 지금은 토큰에서 점으로 이은 이름 전체를 보고 거부한다(단위 시험만). 서버가 이 글을 실행하는지는 보지 않았다.
+- 파서가 빠뜨리는 Oracle 의 괄호 없는 호출(3회차에 문서를 맞추면서 찾음, D-P205-11): 패키지 함수는 괄호 없이 부를 수 있는데 `SELECT f(1).g(dbms_random.value) OVER () FROM dual` 의 호출은 구문 트리에 없어 검사기가 받았다. 지금은 토큰에서 점으로 이은 이름 전체를 보고 거부한다(단위 시험만). Oracle 23ai 도 이 글을 거부하는 것을 나중에 한 번 보았다(ADR-036 결정 11).
 - PostgreSQL 의 열 표기(1회차의 코드 리뷰가 찾아 2회차에 닫음, 심각도 high): PostgreSQL 은 인자 하나짜리 함수를 `x.f` 와 `(식).f` 로도 부르는데 검사기는 이것을 열로 보고 받았다. `postgres:16-alpine`(16.16)에서 LOGIN 만 있는 계정이 읽기 전용 트랜잭션에서 이 표기로 글 안의 SQL 을 실행하고(`ts_stat`), rollback 뒤에도 남는 세션 잠금을 잡는 것(`pg_advisory_lock`)을 확인했다. 아직 릴리스한 버전이 없고 SQL 을 받는 HTTP 엔드포인트도 없다. 지금은 JSqlParser 가 점 뒤의 이름을 두는 네 자리(한정한 열, 필드 접근, `:p.f` 의 매개변수 이름, 함수의 속성)를 모두 목록과 맞춘다(Queen 의 정함 D-P205-3).
 - 파서가 빠뜨리는 호출(2회차의 개발이 찾음): JSqlParser 5.4 는 `OVER`, `FILTER`, `WITHIN GROUP` 앞의 함수에서 속성과 이름 붙은 인자를 버려, 그 안의 금지된 호출이 구문 트리에 없었다. 이런 호출을 실행하는 서버는 보지 못했다(PostgreSQL, Oracle, MariaDB 는 모두 오류, SQL Server 는 미확인). 파서가 읽은 토큰에서 목록의 이름 바로 뒤에 `(` 가 오면 네 DB 모두 거부한다(D-P205-6).
 - C4A-1: ORACLE 과 MSSQL 에서 따옴표 없는 이름의 첫 글자는 유니코드의 어떤 십진 숫자도 아니어야 한다(코드 포인트로 본다). `SELECT <U+0661>DELETE FROM t`(SQL Server)가 ACCEPT 였고 지금은 `LEXICAL_ERROR` 다. 보조 평면의 숫자(U+1D7CF)는 JSqlParser 가 읽지 못해 `PARSE_FAILED` 다.
@@ -56,7 +101,7 @@ Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기
 
 테스트(macOS arm64 로컬, 2026-12-24): `build.sh` exit 0. `test.sh` exit 0: runtime 단위 5401(JUnit 파일 148 개, 건너뜀 0. P2-04 의 4258 + adapter-sql 1081 + application 23 + domain 15 + provider-mariadb 14 + app 8 + adapter-dbprovider 1 + adapter-web 1), vitest 44, cargo test 79(`lib=79`). `integration.sh` exit 0: 통합 248(JUnit 파일 15 개, 실패·오류·건너뜀 0), 483 초(제한 780 초), 원격 방식. `lint.sh` exit 0(spotlessCheck, `docs-check.sh` 포함). 이 태스크의 게이트 실행 수는 Queen 의 품질 게이트가 센다.
 
-- 남은 것: 저장할 때의 검사와 SQL 정의의 저장(P2-06), 값의 바인딩과 드라이버의 `{…}` 이스케이프(P2-07). 받는 SQL 에 `:name` 이 있으면 P2-07 전에는 드라이버나 서버의 오류로 끝난다. BACKLOG P112B-4, P112B-6, P205-1, P205-2. P2-05 의 커밋 표시와 CI 실행은 다음 태스크가 적는다.
+- 남은 것: 저장할 때의 검사와 SQL 정의의 저장(P2-06), 값의 바인딩과 드라이버의 `{…}` 이스케이프(P2-07). 받는 SQL 에 `:name` 이 있으면 P2-07 전에는 드라이버나 서버의 오류로 끝난다. BACKLOG P112B-4, P112B-6, P205-1, P205-2. 이 태스크는 57ab428 (2026-12-24)로 커밋되어 공개 저장소에 풀 리퀘스트 #2 로 들어갔다(공개 커밋 c36f50e, 2026-12-24, fast-forward 병합). 그 커밋 표시와 CI 실행은 다음 태스크 P2-06a 가 적었다. 풀 리퀘스트의 CI 실행 51579912581 은 3회차에, 병합 뒤 main 의 실행 51590883734 은 2회차에 세 작업이 모두 성공했다(2026-12-24). 앞 회차들에서는 macOS 작업이 러너를 받지 못했고(작업은 돌지 않았다), Linux 와 Windows 는 두 실행 모두 1회차에 성공했다. 두 실행의 수는 같다(gates: runtime 단위 5401(JUnit 파일 148), vitest 44, cargo test 79, 통합 248(15 파일, local, 291 초와 267 초); macOS vitest 44, cargo test 79; Windows vitest 44, cargo test 41).
 
 #### P2-04 SQL 검사기(JSqlParser 5.4), P2-03 리뷰 후속, P2-03 의 커밋 표시와 CI 실행 — 927352a (2026-12-23)
 

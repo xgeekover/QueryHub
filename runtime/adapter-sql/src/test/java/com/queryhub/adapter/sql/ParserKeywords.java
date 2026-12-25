@@ -25,27 +25,55 @@ import net.sf.jsqlparser.parser.TokenMgrException;
  * JSqlParser 의 키워드를 파서 자신의 렉서({@link CCJSqlParserTokenManager})의 표에서 읽는다. 토큰 종류 하나에 글이 여럿이면({@code
  * SELECT} 와 {@code SEL}) 모두 읽는다 (P2-05 AC28). 목록을 베껴 두지 않으므로 파서를 올려 키워드나 글이 늘면 이것을 쓰는 시험이 새 글도 본다.
  *
+ * <p>키워드로 보는 토큰 종류: 이름이 {@code K_} 로 시작하는 것과 {@link #OTHER_WORD_KINDS}. 그 밖의 종류의 목록은 {@code
+ * ParserReadingCorpusTest} 가 고정하므로, 파서를 올려 다른 이름의 종류가 생기면 시험이 실패한다 (P2-06a, review B4-R2).
+ *
  * <p>JavaCC 는 글이 하나인 토큰을 {@code stringLiterals} 표에, 글이 여럿이거나 되풀이가 있는 토큰을 상태 기계(NFA)의 표에 둔다. 두 표의
  * 모양이 바뀌거나, 글을 하나도 찾지 못한 키워드가 있거나, 찾은 글이 키워드 하나로 읽히지 않으면 {@link #spellings()} 가 실패한다.
  */
 final class ParserKeywords {
 
+  /**
+   * 이름이 {@code K_} 로 시작하지 않지만 글이 낱말인 토큰 종류: 형의 이름, 시간대가 붙은 형({@code TIMESTAMP WITH TIME ZONE}), 그리고
+   * 문법에 이름이 없는 전문 검색의 구절 넷.
+   */
+  static final Set<String> OTHER_WORD_KINDS =
+      Set.of(
+          "DATA_TYPE",
+          "DT_ZONE",
+          "IN NATURAL LANGUAGE MODE",
+          "IN NATURAL LANGUAGE MODE WITH QUERY EXPANSION",
+          "IN BOOLEAN MODE",
+          "WITH QUERY EXPANSION");
+
   private ParserKeywords() {}
 
-  /** 모든 키워드 토큰의 모든 글과 형 이름의 토큰. */
+  /** 모든 키워드 토큰의 모든 글. */
   static List<String> all() {
     List<String> words = new ArrayList<>();
     spellings().values().forEach(words::addAll);
-    words.add("INT");
     return List.copyOf(words);
   }
 
-  /** 키워드 토큰의 이름({@code K_…})마다 그 토큰으로 읽히는 모든 글 (대문자, 낱말 사이의 공백은 하나). */
+  /** 렉서의 모든 토큰 종류의 이름. 자리가 종류의 번호다. 문법에 이름이 없는 토큰은 그 글({@code =})이 이름이다. */
+  static List<String> kinds() {
+    return Arrays.stream(CCJSqlParserConstants.tokenImage)
+        .map(image -> image.substring(1, image.length() - 1))
+        .toList();
+  }
+
+  /** 글이 낱말인 토큰 종류면 true. */
+  static boolean isWordKind(String kind) {
+    return kind.startsWith("K_") || OTHER_WORD_KINDS.contains(kind);
+  }
+
+  /** 키워드 토큰의 이름마다 그 토큰으로 읽히는 모든 글 (대문자, 이어진 공백은 하나, 숫자는 {@code 0}). */
   static Map<String, Set<String>> spellings() {
+    List<String> kinds = kinds();
     Map<Integer, String> names = new HashMap<>();
-    for (Field field : CCJSqlParserConstants.class.getFields()) {
-      if (field.getName().startsWith("K_")) {
-        names.put((Integer) valueOf(field), field.getName());
+    for (int i = 0; i < kinds.size(); i++) {
+      if (isWordKind(kinds.get(i))) {
+        names.put(i, kinds.get(i));
       }
     }
     Map<String, Set<String>> found = new TreeMap<>();
@@ -141,12 +169,13 @@ final class ParserKeywords {
     for (char c = ' '; c < 0x7F; c++) {
       boolean lowerCaseTwin =
           c >= 'a' && c <= 'z' && nfa.reads(state, Character.toUpperCase(c)); // 대문자로 이미 보았다.
-      if (!nfa.reads(state, c) || lowerCaseTwin) {
+      boolean otherDigit = c > '0' && c <= '9' && nfa.reads(state, '0'); // 0 으로 이미 보았다.
+      if (!nfa.reads(state, c) || lowerCaseTwin || otherDigit) {
         continue;
       }
       String text = prefix + c;
       if (names.containsKey(nfa.kinds()[state])) {
-        texts.add(text);
+        texts.add(text.replaceAll(" +", " "));
       }
       for (int next : nfa.next(state)) {
         walk(nfa, next, text, path, leads, names, texts);

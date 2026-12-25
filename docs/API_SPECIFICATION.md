@@ -59,14 +59,14 @@
 
 ### 오류 코드
 
-`ErrorCode`(`runtime/domain/src/main/java/com/queryhub/domain/error/ErrorCode.java`)의 23개 값과 HTTP 상태(`runtime/adapter-web/src/main/java/com/queryhub/adapter/web/common/error/ErrorHttpStatus.java`)다. 메시지는 `ErrorCode` 의 한국어 기본 문구다.
+`ErrorCode`(`runtime/domain/src/main/java/com/queryhub/domain/error/ErrorCode.java`)의 24개 값과 HTTP 상태(`runtime/adapter-web/src/main/java/com/queryhub/adapter/web/common/error/ErrorHttpStatus.java`)다. 메시지는 `ErrorCode` 의 한국어 기본 문구다.
 
 | 코드 | HTTP | 쓰임 |
 |---|---|---|
 | `INVALID_REQUEST` | 400 | 깨진 요청 (구현됨). 연결 리소스에서는 깨진 JSON, 빈 본문, 알 수 없는 속성, 크기 상한(본문 64 KiB, 문자열 값 4096 자)을 넘은 본문(P1-09) |
 | `INVALID_PARAMETER` | 400 | 값의 누락·타입·규칙 오류. 연결 리소스에서 구현됨(P1-09, `field` 가 붙는다). 데이터 API 는 계획 |
 | `PASSWORD_REQUIRED` | 400 | 새 비밀번호 없는 연결 수정이 정책에 걸렸다 (구현됨, P1-09) |
-| `SQL_REJECTED` | 400 | SQL 이 조회 전용 검사를 통과하지 못했다: SELECT 문장 하나가 아니거나 금지 함수를 부른다 (P2-05 (커밋 전)). 지금은 내부 조회 유스케이스의 실패 분류에만 대응하고, SQL 을 실행하는 엔드포인트가 아직 없어 이 코드를 내는 HTTP 요청도 없다 (관리 API 의 저장·시험 실행은 계획, P2-08·P2-09). 고정된 이유 코드 14개([ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 1)를 응답에 어떻게 보일지도 그때 정한다 |
+| `SQL_REJECTED` | 400 | SQL 이 조회 전용 검사를 통과하지 못했다: SELECT 문장 하나가 아니거나 금지 함수를 부른다 (P2-05 (57ab428 (2026-12-24))). 지금은 내부 조회 유스케이스의 실패 분류에만 대응하고, SQL 을 실행하는 엔드포인트가 아직 없어 이 코드를 내는 HTTP 요청도 없다 (관리 API 의 저장·시험 실행은 계획, P2-08·P2-09). 고정된 이유 코드 14개([ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 1)를 응답에 어떻게 보일지도 그때 정한다 |
 | `UNAUTHORIZED` | 401 | 관리자 토큰이 없거나 틀리다 (구현됨, P1-03). 데이터 API 의 API Key 실패는 계획 |
 | `FORBIDDEN` | 403 | desktop 관리 요청의 루프백·Host 검사 실패 (구현됨, P1-03). API 별 권한은 계획 |
 | `NOT_FOUND` | 404 | 없는 경로, 없는 연결 (구현됨) |
@@ -75,6 +75,7 @@
 | `NAME_TAKEN` | 409 | 같은 이름이 이미 있다 (구현됨, P1-09: 연결 이름, 대소문자 무시) |
 | `VERSION_CONFLICT` | 409 | 다른 곳에서 먼저 고쳤다. 다시 읽고 고친다 (구현됨, P1-09) |
 | `STORED_CONNECTION_INVALID` | 409 | 저장된 접속 정보가 규칙에 맞지 않는다 (구현됨, P1-09, `field` 가 붙는다) |
+| `STORED_SQL_DEFINITION_INVALID` | 409 | 저장된 SQL 정의가 규칙에 맞지 않는다 (P2-06a (커밋 전)). 지금은 코드와 상태의 대응만 있다. SQL 정의의 저장소(P2-06b)와 관리 API(P2-08)가 아직 없어 이 코드를 내는 요청도 없다 |
 | `PASSWORD_KEY_UNKNOWN` | 409 | 저장된 비밀번호를 암호화한 마스터 키가 없다 (구현됨, P1-09) |
 | `PASSWORD_DAMAGED` | 409 | 저장된 비밀번호를 복호화하지 못했다 (구현됨, P1-09) |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | 지원하지 않는 Content-Type (구현됨) |
@@ -87,7 +88,7 @@
 | `STORE_BUSY` | 503 | 저장소가 사용 중이다. 잠시 뒤 다시 시도한다 (구현됨, P1-09) |
 | `QUERY_TIMEOUT` | 504 | 쿼리·API timeout (계획) |
 
-코드와 상태의 대응은 23개 모두 구현됐다(P2-05 에서 `SQL_REJECTED` 를, P1-09 에서 관리 리소스 코드 여덟 개 `NAME_TAKEN`, `VERSION_CONFLICT`, `STORE_BUSY`, `STORE_FAILED`, `PASSWORD_REQUIRED`, `STORED_CONNECTION_INVALID`, `PASSWORD_KEY_UNKNOWN`, `PASSWORD_DAMAGED` 를 더했다, [ADR-029](ADR/ADR-029-connection-admin-api.md)). 「계획」은 그 코드를 내는 기능이 아직 없다는 뜻이다. 앞의 넷은 다른 리소스도 쓸 수 있는 일반 이름이고, 연결 리소스의 응답 메시지는 표의 기본 문구가 아니라 연결용 고정 문구다. 503 은 WARN 한 줄(스택 트레이스 없음), 그 밖의 5xx 는 ERROR 와 예외, 4xx 는 INFO 로 남는다(`GlobalExceptionHandler`). 컨테이너 오류의 HTTP 상태를 코드로 바꿀 때는 404, 405, 415 가 각자의 코드가 되고, 그 밖의 4xx 는 `INVALID_REQUEST`, 나머지는 `INTERNAL_ERROR` 가 된다(`ErrorHttpStatus`).
+코드와 상태의 대응은 24개 모두 구현됐다(P2-06a 에서 `STORED_SQL_DEFINITION_INVALID` 를, P2-05 에서 `SQL_REJECTED` 를, P1-09 에서 관리 리소스 코드 여덟 개 `NAME_TAKEN`, `VERSION_CONFLICT`, `STORE_BUSY`, `STORE_FAILED`, `PASSWORD_REQUIRED`, `STORED_CONNECTION_INVALID`, `PASSWORD_KEY_UNKNOWN`, `PASSWORD_DAMAGED` 를 더했다, [ADR-029](ADR/ADR-029-connection-admin-api.md)). 「계획」은 그 코드를 내는 기능이 아직 없다는 뜻이다. 앞의 넷은 다른 리소스도 쓸 수 있는 일반 이름이고, 연결 리소스의 응답 메시지는 표의 기본 문구가 아니라 연결용 고정 문구다. 503 은 WARN 한 줄(스택 트레이스 없음), 그 밖의 5xx 는 ERROR 와 예외, 4xx 는 INFO 로 남는다(`GlobalExceptionHandler`). 컨테이너 오류의 HTTP 상태를 코드로 바꿀 때는 404, 405, 415 가 각자의 코드가 되고, 그 밖의 4xx 는 `INVALID_REQUEST`, 나머지는 `INTERNAL_ERROR` 가 된다(`ErrorHttpStatus`).
 
 ### X-Request-Id
 

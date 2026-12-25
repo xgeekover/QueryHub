@@ -22,8 +22,8 @@ import com.queryhub.domain.sql.SqlRejectionReason;
  *       SqlRejectionReason#MULTIPLE_STATEMENTS}, {@code ?}·{@code :1}·{@code $1} 은 {@link
  *       SqlRejectionReason#POSITIONAL_PARAMETER}, 규칙을 어긴 이름은 {@link
  *       SqlRejectionReason#INVALID_PARAMETER_NAME}.
- *   <li>파서용 글: 파서는 원문이 아니라 렉서가 만든 글(DB 의 주석은 공백, 문자열은 자리표)을 읽는다. 그 글을 만들 수 없거나 (안전하지 않은 따옴표 식별자,
- *       PostgreSQL 의 유니코드 이스케이프 인용), 그 글의 코드에 파서만 주석이나 인용의 시작으로 읽는 글자가 남았으면 {@link
+ *   <li>파서용 글: 파서는 원문이 아니라 렉서가 만든 글(DB 의 주석과 코드의 줄 바꿈과 탭은 공백, 문자열은 자리표)을 읽는다. 그 글을 만들 수 없거나 (안전하지
+ *       않은 따옴표 식별자, PostgreSQL 의 유니코드 이스케이프 인용), 그 글의 코드에 파서만 주석이나 인용의 시작으로 읽는 글자가 남았으면 {@link
  *       SqlRejectionReason#LEXICAL_ERROR}.
  *   <li>파서: 제한 시간을 넘으면 {@link SqlRejectionReason#PARSE_TIMEOUT}, 읽지 못하면 {@link
  *       SqlRejectionReason#PARSE_FAILED}, 파서가 읽은 토큰의 경계가 렉서와 어긋나거나 따옴표 없는 이름에 그 DB 가 받지 않는 글자가 있거나

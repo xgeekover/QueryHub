@@ -272,6 +272,52 @@ class ParserViewGuardTest {
     assertThat(ParserViewGuard.tokensMatch(commented, view)).isFalse();
   }
 
+  /** P2-06a cycle 2 (D-P206-9): 토큰이 아닌 글은 어디에 있든 공백뿐이어야 한다. */
+  @Test
+  void onlySpacesMayStandBetweenTheTokens() {
+    for (String c : new String[] {"\\", "\u0000", "\u2603", "\uFF1B", "\u00A0", "x", "+", ""}) {
+      boolean onlySpaces = c.isEmpty();
+      int at = c.length();
+      assertThat(gapsFit(" " + c + " SELECT a", 2 + at, 9 + at))
+          .as("첫 토큰 앞 %s", c)
+          .isEqualTo(onlySpaces);
+      assertThat(gapsFit("SELECT " + c + " a", 0, 8 + at)).as("토큰 사이 %s", c).isEqualTo(onlySpaces);
+      assertThat(gapsFit("SELECT a" + c, 0, 7)).as("마지막 토큰 바로 뒤 %s", c).isEqualTo(onlySpaces);
+      assertThat(gapsFit("SELECT a " + c, 0, 7)).as("마지막 토큰 뒤 %s", c).isEqualTo(onlySpaces);
+    }
+  }
+
+  /** {@code SELECT} 와 {@code a} 두 토큰뿐인 줄이 글과 맞는가. */
+  private static boolean gapsFit(String sql, int select, int a) {
+    Token first =
+        chain(
+            token(CCJSqlParserConstants.K_SELECT, "SELECT", select),
+            token(CCJSqlParserConstants.S_IDENTIFIER, "a", a),
+            eof(sql.length()));
+    return ParserViewGuard.tokensMatch(first, view(ORA, sql));
+  }
+
+  /** P2-06a cycle 2 (D-P206-8): {@code X'...'} 토큰은 닫는 따옴표에서 끝난다. 뒤의 공백은 자리표도 낱말도 아니다. */
+  @Test
+  void aHexTokenEndsAtItsClosingQuote() throws Exception {
+    for (DatabaseType type : DatabaseType.values()) {
+      assertThat(parsedTokensMatch(type, view(type, "SELECT X'0A' AS x, X'0B'  FROM t")))
+          .as("%s", type)
+          .isTrue();
+      assertThat(parsedTokensMatch(type, view(type, "SELECT X'0A' "))).as("%s", type).isTrue();
+      // 토큰 하나가 자리표 둘을 덮는다.
+      assertThat(parsedTokensMatch(type, view(type, "SELECT X'0A' '0B' FROM t"))).isFalse();
+      assertThat(parsedTokensMatch(type, view(type, "SELECT X'0A' '0B' "))).isFalse();
+
+      int hex = CCJSqlParserConstants.S_HEX;
+      int name = CCJSqlParserConstants.S_IDENTIFIER;
+      assertThat(glued(type, token(hex, "X'0' ", 0), token(name, "a", 5), eof(6))).isFalse();
+      assertThat(glued(type, token(hex, "X'0'   ", 0), token(name, "a", 7), eof(8))).isFalse();
+      assertThat(glued(type, token(hex, "X'0'", 0), token(name, "a", 5), eof(6))).isFalse();
+      assertThat(glued(type, token(hex, "X'0'", 0), token(name, "a", 4), eof(5))).isTrue();
+    }
+  }
+
   @Test
   void aLiteralTokenMayCarryOnlyAWordPrefix() {
     SqlParserView view = view(PG, "SELECT N'a'");

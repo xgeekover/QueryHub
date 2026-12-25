@@ -1,7 +1,7 @@
 package com.queryhub.domain.sql;
 
 /**
- * SQL 을 읽다가 찾은 것의 종류 (P2-03 F5). 찾기만 한다: 저장할 때 거부할지는 P2-06 이, 검사기에서 거부할지는 P2-04 가 정한다.
+ * SQL 을 읽다가 찾은 것의 종류 (P2-03 F5). 찾기만 한다: 저장할 때 거부할지는 P2-06b 가, 검사기에서 거부할지는 P2-04 가 정한다.
  *
  * <p>{@link #isLexicalError()} 가 true 인 종류는 SQL 을 끝까지 읽을 수 없었거나 서버가 읽는 글과 렉서가 읽은 글이 다를 수 있다는 뜻이다
  * (닫히지 않은 문자열·주석, 서버와 드라이버가 다르게 읽는 인용, 짝이 맞지 않는 서로게이트, 서버가 끝을 다르게 읽을 수 있는 줄 주석).
@@ -69,10 +69,12 @@ public enum SqlLexFindingKind {
    * NUL(U+0000). MARIADB, ORACLE, MSSQL 에서 그런 글자마다 하나이고(여는 {@code --}·{@code #} 바로 뒤의 글자도), 시작 위치는
    * 그 글자다. CRLF 는 보통의 줄 끝이다.
    *
-   * <p>왜 오류인가: 줄 주석이 어디서 끝나는지 서버의 소스로 확인한 것은 POSTGRESQL(scan.l: {@code \n} 이나 {@code \r})과
-   * MARIADB(sql_lex.cc: {@code \n} 과 NUL)뿐이고, SQL Server 와 Oracle 은 확인하지 않았다. 렉서가 주석이 끝났다고 본 뒤의 글을
-   * 서버는 주석으로 읽으면 (또는 그 반대이면) 렉서가 연 문자열이 서버의 코드를 숨긴다. 예: MARIADB 의 {@code -- <CR>'<LF>1 FOR UPDATE
-   * #'}. 그래서 이 글자들은 거부한다(fail closed). POSTGRESQL 은 확인한 규칙대로 읽으므로 이 발견 사항이 없다.
+   * <p>왜 오류인가: 줄 주석이 끝나는 글자는 서버마다 다르다. POSTGRESQL(scan.l)은 {@code \n} 과 {@code \r}, MARIADB
+   * (sql_lex.cc)는 {@code \n} 과 NUL, ORACLE(통합 시험이 23ai 에서 고정한다)은 {@code \n} 뿐이다. SQL Server 는
+   * {@code \n} 과 {@code \r} 이고 나머지 여섯에서는 끝나지 않는다 (2022, 16.0.4335.5 에서 한 번 관찰했다. 되풀이하는 시험은 없다,
+   * ADR-036 결정 11). 렉서가 주석이 끝났다고 본 뒤의 글을 서버는 주석으로 읽으면 (또는 그 반대이면) 렉서가 연 문자열이 서버의 코드를 숨긴다. 예:
+   * MARIADB 의 {@code -- <CR>'<LF>1 FOR UPDATE #'}. 그래서 세 DB 에서는 서버의 규칙을 하나하나 따르지 않고 이 글자들을 모두
+   * 거부한다(fail closed). POSTGRESQL 은 서버의 규칙대로 읽으므로 이 발견 사항이 없다.
    */
   AMBIGUOUS_COMMENT_END(true);
 

@@ -366,6 +366,12 @@ class UnquotedNameCorpusTest {
     // 낱말 토큰 안의 공백은 받고, 이름 토큰 안의 공백은 받지 않는다.
     assertThat(ParserViewGuard.tokenFits(ORA, nextval, "NEXTVAL FOR")).isTrue();
     assertThat(ParserViewGuard.tokenFits(ORA, identifier, "a b")).isFalse();
+    // 파서용 글의 코드에는 줄 바꿈과 탭이 없으므로(P2-06a) 낱말 토큰 안에서도 받지 않는다.
+    int zone = net.sf.jsqlparser.parser.CCJSqlParserConstants.DT_ZONE;
+    assertThat(ParserViewGuard.tokenFits(PG, zone, "TIMESTAMP WITH TIME ZONE")).isTrue();
+    assertThat(ParserViewGuard.tokenFits(PG, zone, "TIMESTAMP\tWITH TIME ZONE")).isFalse();
+    assertThat(ParserViewGuard.tokenFits(PG, zone, "TIMESTAMP\nWITH TIME ZONE")).isFalse();
+    assertThat(ParserViewGuard.tokenFits(PG, zone, "TIMESTAMP\rWITH TIME ZONE")).isFalse();
     // 이름 글자가 없는 연산자 토큰은 보지 않는다. 이름 종류의 토큰은 글자가 없어도 본다.
     assertThat(ParserViewGuard.tokenFits(PG, hashOperator, "#")).isTrue();
     assertThat(ParserViewGuard.tokenFits(PG, identifier, "##")).isFalse();

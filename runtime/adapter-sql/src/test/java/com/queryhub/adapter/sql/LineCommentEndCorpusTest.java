@@ -20,7 +20,8 @@ import org.junit.jupiter.params.provider.MethodSource;
  *   <li>MARIADB: 줄 주석은 {@code \n} 이나 NUL 에서 끝난다 (sql_lex.cc). 홀로 선 CR, VT, FF, NEL, LS, PS, NUL 이 든
  *       줄 주석은 렉서 오류다 (LEXICAL_ERROR, 여는 {@code --}·{@code #} 바로 뒤의 NUL 도). {@code --} 바로 뒤가 ASCII
  *       밖의 글자이면 주석이 아니고, 코드에 남은 {@code --} 를 검사기가 거부한다.
- *   <li>ORACLE, MSSQL: 서버의 규칙을 확인하지 않았으므로 같은 글자가 든 줄 주석은 거부한다 (fail closed).
+ *   <li>ORACLE: 서버는 {@code \n} 에서만 끝낸다 (통합 시험이 23ai 에서 고정한다). MSSQL: {@code \n} 과 {@code \r} 에서 끝낸다
+ *       (2022, 16.0.4335.5 에서 한 번 관찰했다. 되풀이하는 시험은 없다). 두 DB 도 같은 글자가 든 줄 주석은 거부한다 (fail closed).
  *   <li>POSTGRESQL: 서버(scan.l)와 같이 {@code \n} 이나 {@code \r} 에서 끝나고, 다른 글자는 주석의 글이다. CR 뒤의 코드는 검사기에
  *       보인다.
  *   <li>모든 DB: CRLF 와 LF 는 보통의 줄 끝이고, 그 뒤의 코드는 검사기에 보인다.
@@ -74,33 +75,34 @@ class LineCommentEndCorpusTest {
               "# comment with " + name + " then a quote",
               "SELECT a FROM t WHERE 1 = # x" + c + "'\n1 FOR UPDATE #'",
               LEXICAL_ERROR));
-      // R-C2-3: SQL Server·Oracle 이 이 글자에서 줄 주석을 끝내는지는 확인하지 않았다. 끝내든 잇든 거부한다.
+      // R-C2-3: SQL Server 는 이 글자 가운데 CR 에서만 줄 주석을 끝내고(한 번 관찰) Oracle 은 어디에서도 끝내지 않는다(통합 시험).
+      // 끝내든 잇든 거부한다.
       cases.add(
           reject(
               ORA,
-              "-- comment with " + name + " (server rule unconfirmed)",
+              "-- comment with " + name,
               "SELECT a FROM t WHERE 1 = -- x" + c + "1 FOR UPDATE",
               LEXICAL_ERROR));
       cases.add(
           reject(
               ORA,
-              "-- comment with " + name + " then a quote (server rule unconfirmed)",
+              "-- comment with " + name + " then a quote",
               "SELECT a FROM dual WHERE 1 = -- x" + c + "'\n1 FOR UPDATE --'",
               LEXICAL_ERROR));
       cases.add(
           reject(
               MS,
-              "-- comment with " + name + " (server rule unconfirmed)",
+              "-- comment with " + name,
               "SELECT a FROM t -- x" + c + "SHUTDOWN",
               LEXICAL_ERROR));
       cases.add(
           reject(
               MS,
-              "-- comment with " + name + " then a quote (server rule unconfirmed)",
+              "-- comment with " + name + " then a quote",
               "SELECT 1 AS a -- x" + c + "'\n, NEXT VALUE FOR s --'",
               LEXICAL_ERROR));
     }
-    // D-C3-1 의 보탬: 여는 글자 바로 뒤의 NUL. MariaDB 는 NUL 에서 주석을 끝낸다 (sql_lex.cc). 다른 둘은 모른다.
+    // D-C3-1 의 보탬: 여는 글자 바로 뒤의 NUL. MariaDB 는 NUL 에서 주석을 끝낸다 (sql_lex.cc). 다른 둘은 끝내지 않는다.
     cases.add(
         reject(
             MARIA,
@@ -116,15 +118,11 @@ class LineCommentEndCorpusTest {
     cases.add(
         reject(
             ORA,
-            "-- then NUL directly (server rule unconfirmed)",
+            "-- then NUL directly",
             "SELECT a FROM t WHERE 1 = --\u00001 FOR UPDATE",
             LEXICAL_ERROR));
     cases.add(
-        reject(
-            MS,
-            "-- then NUL directly (server rule unconfirmed)",
-            "SELECT a FROM t --\u0000SHUTDOWN",
-            LEXICAL_ERROR));
+        reject(MS, "-- then NUL directly", "SELECT a FROM t --\u0000SHUTDOWN", LEXICAL_ERROR));
     // R-C2-2 (리뷰 A 의 입력): MariaDB 는 -- 뒤의 바이트 하나를 보므로 ASCII 밖의 글자 앞의 -- 는 빼기 둘이다.
     for (String after : List.of("\u2028", "\u2029", "\u0085", "\u3000", "\u00A0", "\uFEFF")) {
       cases.add(

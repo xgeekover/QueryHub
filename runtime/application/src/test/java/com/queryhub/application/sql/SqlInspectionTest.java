@@ -7,6 +7,7 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.ParameterName;
 import com.queryhub.domain.sql.SqlRejectionReason;
+import com.queryhub.domain.sqldefinition.SqlDefinitionContent;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -48,6 +49,8 @@ class SqlInspectionTest {
   @Test
   void theLengthLimitIsOneHundredThousandCharacters() {
     assertThat(SqlInspector.MAX_SQL_LENGTH).isEqualTo(100_000);
+    // 저장할 수 있는 SQL 을 검사기가 길이로 거부하지 않는다 (P2-06a).
+    assertThat(SqlDefinitionContent.MAX_SQL_LENGTH).isEqualTo(SqlInspector.MAX_SQL_LENGTH);
   }
 
   /** SQL 을 담을 자리가 없다: 문자열 필드, 문자열을 돌려주는 메서드(toString 밖), 문자열을 받는 생성자·팩토리가 없다. */

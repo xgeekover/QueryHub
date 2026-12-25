@@ -23,7 +23,7 @@ import net.sf.jsqlparser.parser.Token;
  * <ol>
  *   <li>{@link #codeHasParserOnlyOpener} (파싱 전): 보호 구간 밖의 코드에 JSqlParser 가 주석이나 인용을 여는 글자가 있는지.
  *   <li>{@link #tokensMatch} (파싱 뒤): 파서가 실제로 읽은 토큰의 줄을 처음부터 끝까지 따라가며, 주석 토큰이 하나도 없고 문자열·인용 토큰이 보호
- *       구간과 정확히 겹치는지. 1 단계가 모르는 규칙이 있어도 여기서 걸린다.
+ *       구간과 정확히 겹치며, 토큰이 아닌 글이 공백뿐인지. 1 단계가 모르는 규칙이 있어도 여기서 걸린다.
  *   <li>{@link #unquotedNamesFit} (파싱 뒤, cycle 4 D-C4-1): 보호 구간 밖의 이름 토큰이 그 DB 의 따옴표 없는 이름 글자만 담는지.
  *   <li>{@link #hasGluedNumber} (파싱 뒤, P2-05 D-P205-12): 숫자 토큰이 낱말이나 이름에 붙어 있는지.
  * </ol>
@@ -36,13 +36,22 @@ import net.sf.jsqlparser.parser.Token;
  *       (MariaDB 의 {@code --1} 과 모든 방언의 {@code //} 는 DB 에게 코드다).
  *   <li>{@code MULTI_LINE_COMMENT}: {@code /*} 부터. 중첩을 센다.
  *   <li>{@code HASH_LINE_COMMENT}: {@code withHashLineComments} 를 켰을 때만. 검사기는 켜지 않으므로 {@code #} 는
- *       연산자나 식별자의 글자다 (PostgreSQL 의 {@code #>}, SQL Server 의 {@code #tmp}).
+ *       연산자나 식별자의 글자다 (PostgreSQL 의 {@code #>}, SQL Server 의 {@code #tmp}). 설정과 관계없이 U+0001 은 이 주석을
+ *       연다. 그 글은 {@link #tokensMatch} 가 거부한다.
+ *   <li>건너뛰는 글자: 공백, 탭, LF, CR 뿐이다. 파서용 글의 코드에는 공백만 남는다 (P2-06a, D-P206-4, D-P206-5).
  *   <li>{@code S_CHAR_LITERAL}: {@code '...'} (접두사 {@code N E R B RB _utf8 Q NQ}), 태그 없는 달러 인용
  *       {@code $$...$$} (방언과 관계없이). q-quote 는 마지막 닫는 글자까지 읽고 {@code q''} 처럼 {@code '} 도 구분자로 받는다.
- *   <li>{@code S_HEX}: {@code X'...'} (와 {@code 0x...}).
+ *   <li>{@code S_HEX}: {@code X'...'} (와 {@code 0x...}). {@code X'...'} 는 닫는 따옴표 뒤의 공백과, 공백을 사이에 두고
+ *       이어진 {@code '...'} 까지 토큰 하나로 읽는다. 끝에 공백을 담는 토큰은 이것뿐이다. 그래서 토큰이 끝나는 자리는 {@link #endOf} 로 센다
+ *       (P2-06a, D-P206-8).
  *   <li>{@code S_QUOTED_IDENTIFIER}: {@code "..."}, {@code `...`} (방언과 관계없이), {@code [...]} (SQL
  *       Server 설정의 {@code withSquareBracketQuotation} 일 때만. 끄면 {@code [} 하나로 되돌린다).
  *   <li>{@code $tag$...$tag$} 는 {@code withDollarQuotedStringTags} 를 켰을 때만 문자열이다. 검사기는 켜지 않는다.
+ *   <li>{@code ST_SEMICOLON} (문장 구분자): {@code ;}, 이어진 LF 셋, 앞뒤가 LF 인 {@code GO}(대소문자 무시)와 {@code
+ *       /}. 파서용 글의 코드에는 LF 와 CR 이 없으므로 {@code ;} 만 남고, 그것은 렉서가 먼저 거부한다 (P2-06a, D-P206-4).
+ *   <li>읽지 못하는 글자: 렉서는 예외를 던진다. 그러나 이름 다음의 토큰을 미리 볼 때는 파서가 그 예외를 삼키고, 그 글자가 글의 맨 끝이면 다음 토큰을 EOF 로
+ *       읽어 문장을 받는다 ({@code SELECT a FROM t \}). 버린 글자는 토큰 뒤에 남으므로 {@link #tokensMatch} 가 거부한다
+ *       (P2-06a, D-P206-9).
  * </ul>
  */
 final class ParserViewGuard {
@@ -86,7 +95,8 @@ final class ParserViewGuard {
    * 빈 토큰)이고, 파싱이 성공했으므로 줄은 EOF 까지 이어진다.
    *
    * <p>맞는다는 것: 어떤 토큰에도 주석(special token)이 붙어 있지 않다. 토큰의 글은 그 위치({@code absoluteBegin}, 1 부터)의 글과 같고
-   * 앞 토큰과 겹치지 않는다. 보호 구간에 닿지 않는 토큰은 문자열·인용 종류가 아니고 따옴표를 담지 않는다. 보호 구간에 닿는 토큰은 그 구간 하나에서 정확히 끝난다:
+   * 앞 토큰과 겹치지 않는다. 첫 토큰의 앞, 토큰과 토큰의 사이, 마지막 토큰의 뒤에는 공백만 있다: 파서가 토큰으로 내지 않은 글자는 DB 만 읽는 글자이므로 거부한다.
+   * 보호 구간에 닿지 않는 토큰은 문자열·인용 종류가 아니고 따옴표를 담지 않는다. 보호 구간에 닿는 토큰은 그 구간 하나에서 정확히 끝난다({@link #endOf}):
    * 문자열 자리표는 {@code S_CHAR_LITERAL} 이나 {@code S_HEX} 이고 앞에 붙은 것이 ASCII 글자·숫자·{@code _} 의 접두사뿐이며,
    * 따옴표 식별자는 {@code S_QUOTED_IDENTIFIER} 이고 구간과 같다. 모든 보호 구간이 이렇게 한 번씩 덮인다.
    */
@@ -103,17 +113,18 @@ final class ParserViewGuard {
         return false;
       }
       if (token.kind == CCJSqlParserConstants.EOF) {
-        return spanIndex == spans.size();
+        return spanIndex == spans.size() && isBlank(text, previousEnd, text.length());
       }
       String image = token.image;
       int start = token.absoluteBegin - 1;
       if (image == null
           || image.isEmpty()
           || start < previousEnd
-          || !text.startsWith(image, start)) {
+          || !text.startsWith(image, start)
+          || !isBlank(text, previousEnd, start)) {
         return false;
       }
-      int end = start + image.length();
+      int end = endOf(token);
       Span span = spanIndex < spans.size() ? spans.get(spanIndex) : null;
       if (span != null && span.end() <= start) {
         // 이 구간을 덮는 토큰이 없었다.
@@ -138,18 +149,19 @@ final class ParserViewGuard {
    *
    * <p>왜: JSqlParser 5.4 의 {@code S_IDENTIFIER} 는 DB 가 이름에 받지 않는 글자도 삼킨다. PostgreSQL 은 {@code
    * a#pg_terminate_backend(1)} 를 연산자 {@code #} 와 함수 호출로 읽는데 파서는 이름 하나로 읽어 금지 함수 검사를 비켜 간다 (review A
-   * F2). Oracle·SQL Server 는 {@code x<U+200B>SHUTDOWN} 같은 이름 안의 서식 문자를 이름에 받지 않는다 (F3). SQL Server,
-   * Oracle, PostgreSQL 은 {@code 1SHUTDOWN} 을 숫자와 낱말로 읽는데 파서는 이름 하나로 읽는다.
+   * F2). Oracle 은 이름 안의 서식 문자를 받지 않고, SQL Server 는 {@code x<U+200B>DELETE} 를 U+200B 에서 둘로 나눈다 (F3).
+   * SQL Server 도 U+FEFF 는 이름의 글자로 받지만 (둘 다 2022, 16.0.4335.5 에서 한 번 관찰했다) 서식 문자는 모두 거부한다. SQL
+   * Server, Oracle, PostgreSQL 은 {@code 1SHUTDOWN} 을 숫자와 낱말로 읽는데 파서는 이름 하나로 읽는다.
    *
    * <p>이름 토큰: 종류가 {@code S_IDENTIFIER} 나 {@code S_AT_IDENTIFIER} 인 토큰, 그리고 숫자 종류({@code S_LONG},
    * {@code S_DOUBLE}, {@code S_HEX})가 아니면서 ASCII 글자·숫자·{@code _} 나 U+0080 이상의 글자를 하나라도 담은 모든 토큰
    * (낱말, {@code S_PARAMETER} 등). 이름 토큰의 모든 글자가 {@link #isNameChar} 이어야 한다. 낱말 토큰({@code NEXTVAL
-   * FOR}) 안의 ASCII 공백·탭·줄바꿈은 받는다. 첫 글자: MARIADB 밖에서는 ASCII 숫자가 아니어야 하고 (DB 는 숫자와 낱말로 나눠 읽는다),
-   * ORACLE 과 MSSQL 에서는 유니코드의 어떤 십진 숫자도 아니어야 한다 ({@link Character#isDigit(int)}, 코드 포인트로 본다. P2-05,
-   * P2-04 cycle 4 리뷰 A 의 C4A-1: 두 서버의 이름은 글자로 시작하므로 {@code <U+0661>DELETE} 를 이름 하나로 믿지 않는다).
-   * MARIADB 는 {@code 1e5x} 처럼 지수 숫자로 시작하지 않아야 하며, MSSQL 은 {@code $} 가 아니어야 한다 (돈 상수 {@code $1}).
-   * MARIADB 의 {@code S_AT_IDENTIFIER} 는 앞의 {@code @}·{@code @@} 를 변수 표시로 떼고 나머지를 본다. 숫자 토큰은 ASCII 만
-   * 담아야 한다.
+   * FOR}) 안의 ASCII 공백은 받는다 (파서용 글의 코드에는 줄 바꿈과 탭이 없다). 첫 글자: MARIADB 밖에서는 ASCII 숫자가 아니어야 하고 (DB 는
+   * 숫자와 낱말로 나눠 읽는다), ORACLE 과 MSSQL 에서는 유니코드의 어떤 십진 숫자도 아니어야 한다 ({@link Character#isDigit(int)}, 코드
+   * 포인트로 본다. P2-05, P2-04 cycle 4 리뷰 A 의 C4A-1: 두 서버의 이름은 글자로 시작하므로 {@code <U+0661>DELETE} 를 이름 하나로
+   * 믿지 않는다). MARIADB 는 {@code 1e5x} 처럼 지수 숫자로 시작하지 않아야 하며, MSSQL 은 {@code $} 가 아니어야 한다 (돈 상수 {@code
+   * $1}). MARIADB 의 {@code S_AT_IDENTIFIER} 는 앞의 {@code @}·{@code @@} 를 변수 표시로 떼고 나머지를 본다. 숫자 토큰은
+   * ASCII 만 담아야 한다.
    */
   static boolean unquotedNamesFit(DatabaseType type, Token first, SqlParserView view) {
     if (first == null) {
@@ -194,11 +206,13 @@ final class ParserViewGuard {
    *
    * <p>MARIADB 는 반대 순서도 본다: 낱말 바로 뒤의 {@code .5}. JSqlParser 는 {@code NOT.5} 를 {@code NOT} 과 숫자로 읽지만
    * MariaDB 의 렉서는 낱말에 붙은 점과 숫자를 {@code 이름.이름} 으로 읽는다 (12.3.4 에서 한 번 관찰했다. 되풀이하는 시험은 없다).
+   *
+   * <p>숫자가 끝나는 자리는 {@link #endOf} 다: {@code X'0A' AND} 는 붙어 있지 않고 {@code X'0A'AND} 는 붙어 있다.
    */
   static boolean hasGluedNumber(DatabaseType type, Token first) {
     for (Token token = first.next; token != null && token.next != null; token = token.next) {
       Token next = token.next;
-      if (token.absoluteBegin + token.image.length() != next.absoluteBegin) {
+      if (endOf(token) != next.absoluteBegin - 1) {
         continue;
       }
       if (isNumber(token.kind) && startsLikeName(next.image)) {
@@ -360,7 +374,7 @@ final class ParserViewGuard {
     }
     for (int i = from; i < image.length(); ) {
       int cp = image.codePointAt(i);
-      boolean wordSpace = !identifier && (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r');
+      boolean wordSpace = !identifier && cp == ' ';
       if (!wordSpace && !isNameChar(type, cp)) {
         return false;
       }
@@ -435,6 +449,31 @@ final class ParserViewGuard {
   private static boolean isAscii(String image) {
     for (int i = 0; i < image.length(); i++) {
       if (image.charAt(i) > 0x7F) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 토큰이 끝나는 자리 (파서용 글의 인덱스, 끝은 포함하지 않는다). {@code S_HEX} 는 닫는 따옴표 뒤의 공백까지 글에 담으므로 그 공백을 뺀다 (P2-06a,
+   * D-P206-8). DB 는 따옴표에서 끝난 것으로 읽는다. 자리표 둘을 담은 토큰({@code X'0' '0'})은 줄지 않으므로 {@link
+   * #coversExactly} 가 거부한다.
+   */
+  private static int endOf(Token token) {
+    int length = token.image.length();
+    if (token.kind == CCJSqlParserConstants.S_HEX) {
+      while (length > 0 && token.image.charAt(length - 1) == ' ') {
+        length--;
+      }
+    }
+    return token.absoluteBegin - 1 + length;
+  }
+
+  /** {@code [from, to)} 가 공백({@code ' '})뿐이거나 비어 있으면 true. 파서용 글의 코드에는 다른 건너뛰는 글자가 없다. */
+  private static boolean isBlank(String text, int from, int to) {
+    for (int i = from; i < to; i++) {
+      if (text.charAt(i) != ' ') {
         return false;
       }
     }
