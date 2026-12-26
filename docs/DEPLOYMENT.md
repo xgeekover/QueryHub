@@ -75,7 +75,7 @@
 - `-wal` 은 있고 `-shm` 이 없는 저장소(예: `-shm` 없이 복사한 사본)는 거부하지 않는다. 데이터 디렉터리는 쓸 수 있어야 하므로 SQLite 가 `-shm` 을 0600 으로 다시 만들고 `-wal` 의 내용을 읽는다.
 - Windows 는 권한과 소유자를 확인하지 않는다. 사용자 프로필의 기본 ACL 에만 기댄다(마스터 키와 같다, 미검증 PLAT-1). 데이터 디렉터리를 다른 사용자가 읽을 수 있는 곳에 두지 않는다.
 - 소유자 판정: Linux 에서는 `/proc/self` 의 소유자, 그 밖에서는 `user.name` 의 사용자와 비교한다. 둘 다 안 되면 기동을 거부한다. 다른 소유자의 경우는 값을 넣은 단위 시험으로만 확인했다(root 없이 만들 수 없다).
-- SQLite 설정(`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `transaction_mode=IMMEDIATE`)과 런타임 URL 의 `open_mode=2`(DB 파일을 만들지 않는다, P1-07)는 런타임이 정한다. `spring.datasource.hikari.data-source-properties` 로 그 이름(`open_mode` 포함)을 주거나 `connection-init-sql` 로 값을 바꾸면 기동을 거부한다. 풀 크기(`spring.datasource.hikari.maximum-pool-size`, 기본 4)는 바꿔도 된다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)). P1-12e 부터 `spring.datasource.hikari` 아래에서 받는 설정은 허용 목록(풀 크기, 제한 시간, 누수 감지, `pool-name`, `data-source-properties`)뿐이고 다른 키는 기동을 거부한다([ADR-034](ADR/ADR-034-startup-configuration-guard.md)).
+- SQLite 설정(`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `secure_delete=ON`(P2-06b (커밋 전)), `busy_timeout=5000`, `transaction_mode=IMMEDIATE`)과 런타임 URL 의 `open_mode=2`(DB 파일을 만들지 않는다, P1-07)는 런타임이 정한다. `spring.datasource.hikari.data-source-properties` 로 그 이름(`open_mode` 포함)을 주거나 `connection-init-sql` 로 값을 바꾸면 기동을 거부한다. 풀 크기(`spring.datasource.hikari.maximum-pool-size`, 기본 4)는 바꿔도 된다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)). P1-12e 부터 `spring.datasource.hikari` 아래에서 받는 설정은 허용 목록(풀 크기, 제한 시간, 누수 감지, `pool-name`, `data-source-properties`)뿐이고 다른 키는 기동을 거부한다([ADR-034](ADR/ADR-034-startup-configuration-guard.md)).
 
 ### 로컬 디스크만
 
@@ -137,6 +137,7 @@ sqlite-jdbc 는 실행 JAR 안의 네이티브 라이브러리를 첫 연결 때
 - **`queryhub.db` 와 마스터 키는 같은 시점에 함께 백업하고 함께 되살린다.** P1-08b 부터 저장소는 업무 DB 비밀번호를 그 키로 암호화한 암호문으로만 담는다(`database_connection.encrypted_password`. 키는 저장소에 없다). 키 없이 되살린 저장소의 비밀번호는 되살릴 수 없다: 그 행을 열면 `PASSWORD_KEY_UNKNOWN` 이고 기동 때 키 보고가 WARN 한 줄로 개수를 보인다([ADR-028](ADR/ADR-028-connection-storage.md) 결정 9). 다른 키와 짝지은 저장소도 같다.
   - server: `QUERYHUB_MASTER_KEY` 의 값이나 `QUERYHUB_MASTER_KEY_FILE` 의 파일.
   - desktop: `<앱 로컬 데이터 디렉터리>/secrets/master.key`(데이터 디렉터리 `data/` 옆, 아래 「마스터 키」).
+- P2-06b (커밋 전)부터 저장소와 그 백업에는 SQL 정의가 평문으로 있다: SQL 원문, 기본값, 검증 규칙, 설명, 그리고 지난 버전 모두. 마스터 키 없이 읽을 수 있다. 백업도 저장소와 같은 권한으로 지킨다([SECURITY.md](SECURITY.md) 「SQL 정의의 저장」).
 - 보관 장소는 나눌 수 있다(예: DB 사본은 백업 저장소, 키 사본은 사내 비밀 보관소). 둘을 한곳에 같이 두면 그 백업을 읽는 사람은 비밀번호를 풀 수 있으므로 그 백업 전체를 키와 같은 비밀 값으로 다룬다([SECURITY.md](SECURITY.md) 「Metadata 저장소 파일」).
 - `queryhub.lock` 과 `native/` 는 백업하지 않아도 된다(런타임이 다시 만든다).
 
@@ -157,6 +158,7 @@ sqlite3 "$db" ".timeout 5000" ".backup '/backup/queryhub-$(date +%Y%m%d-%H%M%S).
 ```
 
 - `VACUUM INTO` 와 `.backup` 은 WAL 의 커밋된 내용까지 담은 파일 하나를 만든다. 사본에는 `-wal`·`-shm` 이 필요 없다.
+- 지운 글이 저장소 파일에 남아 있으면(아래 「지운 글 없애기」) `VACUUM INTO` 의 사본에는 들어가지 않고, `.backup` 과 방법 2 의 사본에는 그대로 들어간다. `VACUUM INTO` 는 살아 있는 행만 새 파일에 쓰고, 나머지 둘은 페이지를 그대로 옮기기 때문이다.
 - 같은 때에 마스터 키도 백업한다(위).
 - 사본을 확인하려면 `sqlite3 <사본> "PRAGMA integrity_check"` 가 `ok` 인지 본다.
 
@@ -177,8 +179,92 @@ sqlite3 "$db" ".timeout 5000" ".backup '/backup/queryhub-$(date +%Y%m%d-%H%M%S).
 
 - 손상으로 기동이 거부되었을 때도 이 순서다. 손상된 파일은 옮겨 두고 고치려 하지 않는다. 런타임은 거부할 때 `queryhub.db` 와 `-wal` 을 바꾸지 않으므로 2단계에서 옮기는 파일은 거부되던 때 그대로다(`-shm` 은 데이터가 없는 색인이라 SQLite 가 고쳐 쓸 수 있다).
 - `queryhub.db` 만 옮기고 `-wal` 을 남기면 다음 시작은 「데이터가 남아 있어」로 거부된다. SQLite 는 빈 DB 옆의 WAL 을 지우므로 런타임이 새 DB 를 만들기 전에 멈춘다.
-- 더 새 런타임이 마이그레이션한 저장소를 오래된 런타임으로 여는 경우는 감지하지 않는다(P1-06 범위 밖). 되살릴 때는 백업을 만든 런타임과 같거나 더 새 런타임을 쓴다.
+- 더 새 런타임이 마이그레이션한 저장소를 오래된 런타임으로 여는 경우는 감지하지 않는다(P1-06 범위 밖, 아래 「V3 으로 올리기」). 되살릴 때는 백업을 만든 런타임과 같거나 더 새 런타임을 쓴다.
 - 저장소에서 직접 바꿔 런타임이 읽지 못하는 연결 행이 하나라도 있으면(STRICT·CHECK 를 우회해 쓰인 행) 연결 목록 API 가 500 `STORE_FAILED` 이고 기동 때의 키 보고도 실패한다(기동은 계속). 그 행을 sqlite3 로 찾아 고치거나 지우는 절차는 [ADR-028](ADR/ADR-028-connection-storage.md) 결정 7 에 있다(P1-08b 리뷰 RA2, [BACKLOG.md](BACKLOG.md) P108-8). 실제 런타임의 저장소에서는 실행해 보지 않았다.
+
+### 지운 글 없애기 (P2-06b (커밋 전))
+
+런타임은 지우거나 바꾼 값의 자리를 0 으로 덮는다. 보통은 할 일이 없다. 다음 두 경우에만 `VACUUM` 을 한 번 한다. `VACUUM` 은 살아 있는 행만으로 파일을 새로 쓴다.
+
+- P2-06b 전부터 쓰던 저장소에서, 그때 지우거나 비밀번호를 바꾼 연결의 암호문까지 없애고 싶을 때. 올린 뒤에 한 번이면 된다.
+- 지운 글이 파일에 하나도 없어야 할 때(예: SQL 에 비밀 값을 적은 정의를 지웠다). SQLite 가 행을 옮기며 남긴 옛 자리는 런타임이 덮지 못한다([SECURITY.md](SECURITY.md) 「SQL 정의의 저장」).
+
+순서:
+
+1. SQL 에 적은 비밀 값이면 그 비밀 값부터 바꾼다.
+2. 런타임에서 정의나 연결을 지운다. 정의를 고치기만 하면 옛 글이 지난 버전에 남는다.
+3. 런타임을 멈춘다. `VACUUM` 은 디스크에 저장소 크기의 두 배까지 빈 자리를 쓸 수 있다(SQLite 문서).
+4. 저장소를 새로 쓴다.
+
+   ```sh
+   db="<데이터 디렉터리>/queryhub.db"
+   sqlite3 "$db" "VACUUM"
+   sqlite3 "$db" "PRAGMA integrity_check"       # ok
+   ```
+
+5. 런타임을 시작한다.
+6. 전에 만든 백업에는 그 글이 그대로 있다. 새로 백업하고 옛 백업을 지울지 정한다.
+
+`sqlite3` 3.54.0 과 시험용 파일로 해 보았다. macOS 의 `sqlite3` 는 끝난 뒤 빈 `queryhub.db-wal` 과 `queryhub.db-shm` 을 남긴다. 그대로 두어도 런타임이 시작했다(빈 저장소로 한 번 확인).
+
+### V3 으로 올리기 (P2-06b (커밋 전))
+
+P2-06b 의 런타임은 처음 시작할 때 저장소를 V3 으로 올린다. SQL 정의의 테이블 셋과 트리거를 더하고, 있던 연결과 설정의 행은 그대로 둔다. 올리다가 실패하면 아무것도 바뀌지 않고 기동이 멈춘다.
+
+- **먼저 백업한다.** 런타임을 멈추고 위 「방법 2」로 저장소와 마스터 키를 복사한다.
+- **되돌아가는 길은 그 백업뿐이다.** V3 을 V2 로 내리는 기능은 없다. V3 저장소를 그 전의 런타임으로 열지 않는다. 막아 주지 않는다: Flyway 12.4.0 은 모르는 더 새 버전을 오류로 보지 않고 WARN 한 줄(「Schema … has a version (3) that is newer than the latest available migration (2)」)만 남긴다. V1 과 V2 만 아는 Flyway 로 V3 저장소를 열어 확인했다. 이전 런타임 전체로 해 보지는 않았다. 그 런타임은 SQL 정의를 모르고, 지운 값의 자리도 덮지 않는다. 코드로 보면 정의가 쓰는 연결을 지우거나 DB 종류를 바꾸는 요청은 데이터베이스가 막아 409 가 아니라 500 `STORE_FAILED` 가 된다.
+- **올린 뒤의 `VACUUM` 은 고를 수 있다.** 이 런타임부터 지운 값의 자리를 덮는다. 그 전에 지운 연결의 암호문까지 파일에서 없애려면 위 「지운 글 없애기」를 한 번 한다.
+
+### SQL 정의를 sqlite3 로 고치기 (P2-06b (커밋 전))
+
+런타임은 이런 상태를 만들지 않는다. 저장소를 도구로 고친 뒤에만 필요하다. 아래 명령은 V3 까지의 스크립트로 만든 시험용 파일과 `sqlite3` 3.54.0 으로만 해 보았다. 실제 런타임의 저장소에서는 하지 않았다.
+
+1. 런타임을 멈추고 백업한다(위 「방법 2」).
+2. **모든 명령에 `PRAGMA foreign_keys=ON` 을 함께 준다.** `sqlite3` 는 외래 키를 끈 채로 시작한다. 끈 채로 정의를 지우면 그 버전과 파라미터가 남고, `OR REPLACE` 가 정의가 쓰는 연결을 없앨 수 있고, 공개하지 않은 정의가 커밋된다. `PRAGMA defer_foreign_keys` 도 쓰지 않는다: 켰다가 커밋 전에 끄면 외래 키를 끈 것과 같은 일이 생긴다([ADR-039](ADR/ADR-039-sql-definition-storage.md) 결정 3).
+3. 트리거를 끄거나 지우지 않는다. 트리거가 막는 것은 저장된 이력을 바꾸는 일, 정의가 쓰는 연결을 지우거나 그 종류를 바꾸는 일, 연결의 ID 를 바꾸는 일이다. 외래 키를 꺼도 막는다.
+4. 도구로 지운 값의 자리는 덮이지 않을 수 있다(`secure_delete` 는 연결마다의 설정이다). 지운 것이 비밀 값이면 끝난 뒤 위 「지운 글 없애기」의 `VACUUM` 을 한다.
+
+```sh
+db="<데이터 디렉터리>/queryhub.db"
+# 첫째: 주인 없는 행. 아무것도 나오지 않아야 한다. SQL 정의의 세 테이블에는 행 번호가 없어서 그 칸은 비어 있다
+sqlite3 "$db" "PRAGMA foreign_key_check"
+# 둘째: 공개하지 않은 채 남은 버전 찾기
+sqlite3 "$db" "SELECT v.definition_id, v.version FROM sql_definition_version v
+               JOIN sql_definition d USING (definition_id) WHERE v.version > d.current_version"
+# 셋째: 한 번도 공개하지 않은 정의 찾기
+sqlite3 "$db" "SELECT definition_id, sql_code FROM sql_definition WHERE current_version = 0"
+# 넷째: 연결을 잃은 정의와, 그 연결의 DB 종류 찾기
+sqlite3 "$db" "SELECT d.definition_id, d.sql_code, d.connection_id, v.database_type FROM sql_definition d
+               LEFT JOIN sql_definition_version v ON v.definition_id = d.definition_id AND v.version = d.current_version
+               WHERE d.connection_id NOT IN (SELECT connection_id FROM database_connection)"
+# 다섯째: 버전 없이 남은 파라미터 찾기
+sqlite3 "$db" "SELECT DISTINCT p.definition_id, p.version FROM sql_parameter p
+               WHERE NOT EXISTS (SELECT 1 FROM sql_definition_version v
+                                 WHERE v.definition_id = p.definition_id AND v.version = p.version)"
+# 여섯째: 정의 없이 남은 버전 찾기
+sqlite3 "$db" "SELECT v.definition_id, v.version FROM sql_definition_version v
+               WHERE v.definition_id NOT IN (SELECT definition_id FROM sql_definition)"
+```
+
+| 보이는 것 | 까닭 | 고치는 법 |
+|---|---|---|
+| 한 정의의 저장이 늘 500 `STORE_FAILED` 다 | 손으로 넣고 공개하지 않은 다음 버전이 남아 있거나(둘째 명령이 찾는다), 다음 버전의 파라미터만 남아 있다(다섯째 명령이 찾는다) | 버전이 남았으면 `PRAGMA foreign_keys=ON; DELETE FROM sql_definition_version WHERE definition_id='<ID>' AND version=<버전>`. 그 파라미터도 함께 지워진다. 파라미터만 남았으면 `PRAGMA foreign_keys=ON; DELETE FROM sql_parameter WHERE definition_id='<ID>' AND version=<버전>`. 둘 다 명령이 보인 ID 와 버전을 쓴다. 공개한 버전은 트리거가 지우지 못하게 하므로 잘못 적어도 이력은 남는다 |
+| 고치기가 409 `STORED_SQL_DEFINITION_INVALID`, 필드 `createdAt` 이다 | 만든 시각을 읽을 수 없다. 저장해도 바뀌지 않는 값이라 고칠 길이 없다 | 정의를 지우고 다시 만든다. 이력도 없어진다. 도구로 지울 때는 `PRAGMA foreign_keys=ON; DELETE FROM sql_definition WHERE definition_id='<ID>'` |
+| 다른 필드의 409 `STORED_SQL_DEFINITION_INVALID` 다 | 저장된 값이 규칙을 어긴다 | 도구가 필요 없다. 정의를 다시 저장하거나 지운다. 망가진 옛 버전은 이력에 남는다 |
+| 정의의 저장이 400, 필드 `connectionId` 이고 넷째 명령이 그 정의를 보인다 | 외래 키의 검사를 끄거나 버린 도구가 쓰이는 연결을 `OR REPLACE` 로 없앴다. 정의는 그대로 읽힌다 | 도구가 필요 없는 길: 정의를 다른 연결로 옮겨 저장하거나 지운다. 연결을 되살리려면 백업에서 같은 ID 의 행을 옮긴다(아래). 새로 지어낸 행은 쓰지 않는다: 저장된 비밀번호는 그 행의 ID 와 접속 대상에 묶여 있어 다른 행의 것은 풀리지 않는다. 다른 DB 종류로는 트리거가 넣지 못하게 한다 |
+| 목록에 ID 와 버전 0 만 보이고, 읽으면 409 `STORED_SQL_DEFINITION_INVALID`, 필드 `version` 이다 | 외래 키의 검사를 끄거나 버린 도구가 한 번도 공개하지 않은 정의를 남겼다. 그 코드와 연결은 쓰이는 것으로 남는다 | `PRAGMA foreign_keys=ON; DELETE FROM sql_definition WHERE definition_id='<ID>' AND current_version=0`. 잃는 이력은 없다 |
+| `PRAGMA foreign_key_check` 가 `sql_definition_version` 이나 `sql_parameter` 의 행을 보인다 | 외래 키의 검사를 끄거나 버린 도구가 정의나 버전만 지웠거나 버전 없이 파라미터만 넣었다. 런타임은 그 행을 읽지 않는다. 다만 도구가 같은 ID 로 정의를 다시 넣으면 남은 버전이 그 정의의 것이 된다. 런타임이 만드는 ID 는 겹치지 않는다 | 다섯째 명령이 보이는 것 가운데 정의가 있는 것은 첫 줄처럼 지운다. 정의가 이미 없는 것(여섯째 명령)은 이렇게 지운다: `PRAGMA foreign_keys=ON; DELETE FROM sql_parameter WHERE definition_id NOT IN (SELECT definition_id FROM sql_definition); DELETE FROM sql_definition_version WHERE definition_id NOT IN (SELECT definition_id FROM sql_definition);` |
+
+잃은 연결을 백업에서 되살리기. 같은 이름의 연결이 있으면 `UNIQUE constraint failed` 로 멈추므로 먼저 런타임에서 그 연결의 이름을 바꾼다.
+
+```sh
+sqlite3 "$db" ".bail on" "PRAGMA foreign_keys=ON; ATTACH '<백업의 queryhub.db>' AS old; BEGIN;
+  INSERT INTO database_connection SELECT * FROM old.database_connection WHERE connection_id = '<ID>';
+  INSERT OR IGNORE INTO database_connection_option SELECT * FROM old.database_connection_option WHERE connection_id = '<ID>';
+  COMMIT"
+```
+
+끝나면 `PRAGMA foreign_key_check` 가 비었고 `PRAGMA integrity_check` 가 `ok` 인지 보고 런타임을 시작한다.
 
 ## 개발용 DB (P1-06 에서 없어졌다)
 
@@ -222,7 +308,7 @@ bash scripts/gate/build.sh
 - 서버: 시크릿 파일을 마운트하고 `QUERYHUB_ADMIN_TOKEN_FILE` 에 그 경로를 준다. Docker 이미지는 Phase 8 계획이다.
 - server 프로파일의 Host 검사: `queryhub.admin.allowed-hosts` 에 이름(호스트 이름, IPv4, `[IPv6]`. 와일드카드와 포트는 받지 않는다)을 주면 그 Host 만 받는다. 비워 두면 검사하지 않는다. 기본 설정에서는 리버스 프록시의 `X-Forwarded-*` 를 읽지 않는다(`server.forward-headers-strategy: none`, `server.tomcat.remoteip.*` 없음). server 프로파일(`allow-remote=true`)은 이 설정을 막지 않는다. `allow-remote=false` 로 두면 두 설정과 Tomcat 파이프라인의 RemoteIpValve 를 기동에서 거부한다.
 - 두 프로파일 모두 기동을 거부하는 설정은 아래 「기동 거부 설정」에 있다. 관리 체인이 보호하지 않는 경로·포트로 관리 API 나 actuator 를 옮기거나, 토큰이 로그에 남을 수 있는 설정이다.
-- 로그 수준: 실제 관리자 토큰이나 업무 DB 비밀번호가 오가는 곳에서는 `org.apache.coyote` 와 Spring JDBC 의 매개변수 로그(`org.springframework.jdbc`)를 TRACE 로 켜지 않는다. Tomcat 11.0.27 의 `Http11InputBuffer` 는 TRACE 에서 토큰과 본문의 평문 비밀번호가 든 원시 요청을 DEBUG 표시로 적고([BACKLOG.md](BACKLOG.md) P109-1), Spring JDBC 의 TRACE 는 저장하는 비밀번호의 암호문을 적는다(P108-2). 기동 검사는 이 둘을 막지 않는다([SECURITY.md](SECURITY.md)). P2-05 (57ab428 (2026-12-24))부터 JDBC 드라이버의 로거(`org.mariadb.jdbc`, `org.postgresql`, `oracle`, `com.microsoft.sqlserver.jdbc`)는 기본 설정이 WARN 으로 고정한다. 이 이름을 적어 DEBUG 나 TRACE 로 낮추면 실행한 SQL 과 그 안의 값이 로그에 나오므로 운영에서는 낮추지 않는다.
+- 로그 수준: 실제 관리자 토큰이나 업무 DB 비밀번호가 오가는 곳에서는 `org.apache.coyote` 와 `org.springframework.jdbc.core.StatementCreatorUtils` 를 TRACE 로 켜지 않는다. Tomcat 11.0.27 의 `Http11InputBuffer` 는 TRACE 에서 토큰과 본문의 평문 비밀번호가 든 원시 요청을 DEBUG 표시로 적고([BACKLOG.md](BACKLOG.md) P109-1), `StatementCreatorUtils` 는 저장소에 묶는 값을 모두 적는다: 저장하는 비밀번호의 암호문, SQL 정의의 SQL 원문, 기본값, 검증 규칙, 설명. P2-06b (커밋 전)부터 기본 설정이 이 로거를 WARN 으로 고정하므로 루트, `org.springframework`, `org.springframework.jdbc` 를 TRACE 로 낮춰도 나오지 않는다. 그 이름을 적어 직접 낮추면(`logging.level.org.springframework.jdbc.core.StatementCreatorUtils=trace`) 나온다. 기동 검사는 이 둘을 막지 않는다([SECURITY.md](SECURITY.md)). P2-05 (57ab428 (2026-12-24))부터 JDBC 드라이버의 로거(`org.mariadb.jdbc`, `org.postgresql`, `oracle`, `com.microsoft.sqlserver.jdbc`)는 기본 설정이 WARN 으로 고정한다. 이 이름을 적어 DEBUG 나 TRACE 로 낮추면 실행한 SQL 과 그 안의 값이 로그에 나오므로 운영에서는 낮추지 않는다.
 - desktop 셸: 셸이 실행마다 토큰을 만들어 넘기므로 설정하지 않는다. 셸 자신의 환경에 있는 `QUERYHUB_ADMIN_TOKEN`, `QUERYHUB_ADMIN_TOKEN_FILE` 은 런타임에 넘어가지 않는다. desktop 프로파일의 JAR 을 손으로 실행하면 위 변수가 필요하고, 관리 요청은 루프백에서 `Host: localhost`·`127.0.0.1`·`[::1]` 로만 받는다.
 
 ### 기동 거부 설정 (P1-03, 두 프로파일)

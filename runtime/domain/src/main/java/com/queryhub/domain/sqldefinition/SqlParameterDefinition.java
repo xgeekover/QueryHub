@@ -1,7 +1,9 @@
 package com.queryhub.domain.sqldefinition;
 
 import com.queryhub.domain.sql.ParameterName;
+import java.util.List;
 import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * SQL 파라미터 하나의 정의 (P2-06a AC08).
@@ -54,6 +56,25 @@ public record SqlParameterDefinition(
     if (!SqlDefinitionContent.isDescription(description)) {
       throw SqlDefinitionException.parameter(name, "description");
     }
+  }
+
+  /** 이 파라미터의 글 가운데 정의 전체의 상한이 세는 것. */
+  Stream<String> ruleTexts() {
+    return ruleTexts(
+        defaultValue,
+        validationRule.pattern(),
+        validationRule.min(),
+        validationRule.max(),
+        validationRule.allowedValues());
+  }
+
+  /** 정의 전체의 상한({@link SqlDefinitionContent#MAX_RULE_TEXT_LENGTH})이 세는 글. 없는 것(null)은 뺀다. */
+  static Stream<String> ruleTexts(
+      String defaultValue, String pattern, String min, String max, List<String> allowedValues) {
+    return Stream.concat(
+            Stream.of(defaultValue, pattern, min, max),
+            allowedValues == null ? Stream.empty() : allowedValues.stream())
+        .filter(Objects::nonNull);
   }
 
   /** 이름, 기본값, 설명, 규칙의 내용은 보이지 않는다. */

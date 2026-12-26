@@ -137,7 +137,8 @@ class MetadataStartupFailureTest {
 
   /** P1-07: 거부 메시지는 런타임이 정하는 설정을 모두(open_mode 포함) 이름으로만 든다. 넘긴 값은 메시지에 없다. */
   private static final String MANAGED_KEY_LIST =
-      "(런타임이 정하는 설정: journal_mode, synchronous, foreign_keys, busy_timeout, transaction_mode, open_mode)";
+      "(런타임이 정하는 설정: journal_mode, synchronous, foreign_keys, secure_delete, busy_timeout,"
+          + " transaction_mode, open_mode)";
 
   /** P1-12e 리뷰 A2-R2: Boot 가 dataSource 빈을 LazyConnectionDataSourceProxy 로 감싸게 하는 설정. */
   private static final String LAZY_CONNECTION_FETCH = "--spring.datasource.connection-fetch=lazy";
@@ -149,7 +150,8 @@ class MetadataStartupFailureTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"journal_mode=DELETE", "synchronous=OFF", "busy_timeout=0"})
+  @ValueSource(
+      strings = {"journal_mode=DELETE", "synchronous=OFF", "secure_delete=false", "busy_timeout=0"})
   void dataSourcePropertiesThatChangeTheStoreSettingsAreRefused(String setting) {
     String key = setting.substring(0, setting.indexOf('='));
     Path dataDir = tmp.resolve("data");

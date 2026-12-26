@@ -150,13 +150,16 @@ public final class ConnectionCatalog {
    * 검사하고(어기면 STORED_CONNECTION_INVALID) {@link PasswordRebindPolicy} 가 정한다: KEEP 은 저장 값을 그대로 두고,
    * REENCRYPT 는 옛 문맥으로 복호화해 새 문맥으로 암호화하며, PASSWORD_REQUIRED 는 실패다. 실패하면 아무것도 쓰지 않고 풀을 닫지 않는다.
    *
+   * <p>SQL 정의가 쓰는 접속 정보의 DB 종류는 바꾸지 못한다 (CONNECTION_IN_USE, P2-06b). 저장소가 쓰기 트랜잭션에서 보므로, 새 비밀번호 없이
+   * 종류를 바꾸는 요청은 쓰이는지와 관계없이 PASSWORD_REQUIRED 가 먼저다.
+   *
    * @param expectedVersion 호출한 쪽이 읽은 버전
    * @param newPassword 새 비밀번호. null 이면 저장된 비밀번호를 쓴다. 호출한 쪽이 소유한다
    * @return 고친 접속 정보 (버전 + 1)
    * @throws ConnectionCatalogException INVALID_SETTINGS, OPTION_REJECTED,
    *     UNSUPPORTED_DATABASE_TYPE, NOT_FOUND, VERSION_CONFLICT, STORED_CONNECTION_INVALID,
-   *     PASSWORD_REQUIRED, PASSWORD_KEY_UNKNOWN, PASSWORD_DAMAGED, INVALID_PASSWORD, NAME_TAKEN,
-   *     STORE_BUSY, STORE_FAILED
+   *     PASSWORD_REQUIRED, PASSWORD_KEY_UNKNOWN, PASSWORD_DAMAGED, INVALID_PASSWORD,
+   *     CONNECTION_IN_USE, NAME_TAKEN, STORE_BUSY, STORE_FAILED
    * @throws NullPointerException id 나 input 이 null 이면
    */
   public StoredConnection update(
@@ -201,9 +204,9 @@ public final class ConnectionCatalog {
   }
 
   /**
-   * 접속 정보를 지운다. 규칙을 어긴 행도 지운다. 지운 다음 그 풀을 닫는다.
+   * 접속 정보를 지운다. 규칙을 어긴 행도 지운다. 지운 다음 그 풀을 닫는다. SQL 정의가 쓰면 지우지 않고 풀도 닫지 않는다.
    *
-   * @throws ConnectionCatalogException NOT_FOUND, STORE_BUSY, STORE_FAILED
+   * @throws ConnectionCatalogException NOT_FOUND, CONNECTION_IN_USE, STORE_BUSY, STORE_FAILED
    */
   public void delete(ConnectionId id) {
     Objects.requireNonNull(id, "id");
@@ -702,6 +705,7 @@ public final class ConnectionCatalog {
           case NOT_FOUND -> Kind.NOT_FOUND;
           case NAME_TAKEN -> Kind.NAME_TAKEN;
           case VERSION_CONFLICT -> Kind.VERSION_CONFLICT;
+          case IN_USE -> Kind.CONNECTION_IN_USE;
           case BUSY -> Kind.STORE_BUSY;
           case FAILED -> Kind.STORE_FAILED;
         };

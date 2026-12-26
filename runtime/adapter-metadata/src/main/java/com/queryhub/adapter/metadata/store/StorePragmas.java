@@ -19,6 +19,9 @@ import java.util.Locale;
  *   <li>journal_mode=WAL: 읽기와 쓰기 하나가 함께 돈다.
  *   <li>synchronous=FULL(2): 전원이 꺼져도 커밋한 쓰기를 잃지 않는다(메타데이터 쓰기는 드물고, 암호화한 비밀번호를 담게 된다).
  *   <li>foreign_keys=ON(1).
+ *   <li>secure_delete=ON(1): 지우거나 바꾼 값의 자리를 0 으로 덮는다. SQLite 의 기본은 자리만 비워서, 지운 SQL 원문과 비밀번호의 암호문이
+ *       DB 파일과 그 뒤의 백업에 남는다. 이 설정도 다 지우지는 못한다: 켜기 전에 비운 자리, 아직 덮어쓰지 않은 WAL, 전에 만든 백업, 그리고 SQLite 가
+ *       행을 다른 페이지로 옮기고 남긴 옛 자리는 그대로다. DB 파일에 남은 것은 VACUUM 이 없앤다.
  *   <li>busy_timeout=5000: 다른 연결이 쓰기 잠금을 쥐고 있으면 최대 5 초 기다린 뒤 실패한다.
  *   <li>transaction_mode=IMMEDIATE (드라이버 설정): 트랜잭션은 처음부터 쓰기 잠금을 잡아, 읽다가 쓰기로 올리는 교착(SQLITE_BUSY)이
  *       없다.
@@ -42,6 +45,7 @@ public final class StorePragmas {
           "journal_mode",
           "synchronous",
           "foreign_keys",
+          "secure_delete",
           "busy_timeout",
           "transaction_mode",
           "open_mode");
@@ -58,6 +62,10 @@ public final class StorePragmas {
     String foreignKeys = single(connection, "PRAGMA foreign_keys");
     if (!"1".equals(foreignKeys)) {
       mismatches.add("foreign_keys=" + foreignKeys + " (기대 1)");
+    }
+    String secureDelete = single(connection, "PRAGMA secure_delete");
+    if (!"1".equals(secureDelete)) {
+      mismatches.add("secure_delete=" + secureDelete + " (기대 1)");
     }
     String synchronous = single(connection, "PRAGMA synchronous");
     if (!"2".equals(synchronous)) {

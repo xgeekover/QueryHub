@@ -35,21 +35,24 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /**
- * P1-08b AC2, AC1 (재시작), AC3: P1-06 의 저장소(V1 만 있다)를 런타임이 V2 로 올린다.
+ * P1-08b AC2, AC1 (재시작), AC3: P1-06 의 저장소(V1 만 있다)를 런타임이 V2 와 그 뒤의 마이그레이션(P2-06b 의 V3)으로 올린다.
  *
  * <ul>
  *   <li>V1 만 있는 저장소를 만든다: 런타임의 저장소 검사({@link StoreBootstrap#open})로 열고, 같은 V1 스크립트를 Flyway target 1
  *       로 적용하고, app_setting 행 하나를 저장소 어댑터로 쓴다.
- *   <li>런타임이 뜨면 V2 만 적용된다: 이력은 [1, 2], V1 이력 행과 app_setting 행(created_at 포함)은 그대로다. 다시 띄우면 아무것도
- *       적용하지 않는다.
+ *   <li>런타임이 뜨면 V2 와 V3 이 적용된다: 이력은 [1, 2, 3], V1 이력 행과 app_setting 행(created_at 포함)은 그대로다. 다시 띄우면
+ *       아무것도 적용하지 않는다.
  *   <li>V2 와 접속 정보 쓰기 뒤에도 DB, WAL, 공유 메모리 파일은 0600, 데이터 디렉터리는 0700 이다 (AC3).
  *   <li>체크섬이 다른 V2 는 Flyway 검증이 웹 서버가 포트를 열기 전에 거부한다.
  * </ul>
  */
 class MetadataV2UpgradeIntegrationTest {
 
-  private static final List<Map<String, Object>> V1_AND_V2 =
-      List.of(Map.of("version", "1", "success", 1L), Map.of("version", "2", "success", 1L));
+  private static final List<Map<String, Object>> V1_TO_V3 =
+      List.of(
+          Map.of("version", "1", "success", 1L),
+          Map.of("version", "2", "success", 1L),
+          Map.of("version", "3", "success", 1L));
 
   private static final String SETTING_ROW = "SELECT * FROM app_setting WHERE setting_key = ?";
 
@@ -64,7 +67,7 @@ class MetadataV2UpgradeIntegrationTest {
   }
 
   @Test
-  void aV1OnlyStoreGetsOnlyV2AndKeepsItsRowsAndARestartAppliesNothing() throws Exception {
+  void aV1OnlyStoreGetsV2AndV3AndKeepsItsRowsAndARestartAppliesNothing() throws Exception {
     Path dataDir = tmp.resolve("data");
     Path db = dataDir.resolve("queryhub.db");
     Instant written = Instant.parse("2026-01-02T03:04:05.123456Z");
@@ -84,7 +87,7 @@ class MetadataV2UpgradeIntegrationTest {
             });
 
     try (ConfigurableApplicationContext runtime = IntegrationRuntime.start(dataDir)) {
-      assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_AND_V2);
+      assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_TO_V3);
       assertThat(rows(db, V1_HISTORY)).as("V1 의 이력 행").isEqualTo(v1HistoryBefore);
       assertThat(rows(db, SETTING_ROW, "it.upgrade"))
           .as("V2 전에 쓴 app_setting 행 (created_at 포함)")

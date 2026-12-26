@@ -2,7 +2,7 @@
 
 - 상태: 승인됨 (사람의 결정 R2·R3, 「권장안대로 진행해줘.」 2026-12-19, 아래 「근거」. 결정 3–11 의 렉서와 변환의 세부는 P2-03 의 계획과 구현에서 정한 구현 세부다)
 - 날짜: 2026-12-19
-- 구현: 일부 구현 (P2-03 (dd24487 (2026-12-19)), P2-04 (927352a (2026-12-23))) — 결정 1–2 의 렉서 부분과 결정 3–11 은 `runtime/domain` 의 `com.queryhub.domain.sql` 에 있고, macOS arm64 로컬의 단위 시험 242 건(`com.queryhub.domain.sql` 의 렉서 시험 237 건과 `runtime/provider-postgresql` 에서 실제 pgjdbc 와 비교하는 차분 시험 5 건)이 확인한다(DB 에 닿지 않는다). P2-03 에서는 221 건과 3 건이었고, P2-04 가 리뷰 후속 C3-R1·C3-R2·C3-R3·C3-R5 의 시험을 더했다. P2-04 의 SQL 검사기([ADR-036](ADR-036-sql-inspector-select-only-rules.md))가 렉서의 결과를 거부 이유로 바꾸고, 렉서가 본 경계로 JSqlParser 에게 줄 파서용 글을 만든다(같은 패키지의 `SqlParserView` 와 그 시험 40 건, ADR-036 결정 10). SQL 의 파라미터와 파라미터 정의를 견주는 값(`SqlParameterMatch`)은 P2-06a (커밋 전)가 domain 에 두었고([ADR-038](ADR-038-sql-definition-domain-rules.md) 결정 9), 저장할 때 발견 사항과 그 결과로 거부하는 것은 계획 (P2-06b), 요청의 값의 검증·변환과 `PreparedStatement` 바인딩은 계획 (P2-07)이다. 이 ADR 은 렉서와 변환만 다룬다. 데이터 형식과 검증 규칙(사람의 결정 R4·R5)은 ADR-038 이 정했고, 요청의 값에 대는 것과 SQL Server 의 증명 방법(R11)은 P2-07 이 이 ADR 에 더한다
+- 구현: 일부 구현 (P2-03 (dd24487 (2026-12-19)), P2-04 (927352a (2026-12-23))) — 결정 1–2 의 렉서 부분과 결정 3–11 은 `runtime/domain` 의 `com.queryhub.domain.sql` 에 있고, macOS arm64 로컬의 단위 시험 242 건(`com.queryhub.domain.sql` 의 렉서 시험 237 건과 `runtime/provider-postgresql` 에서 실제 pgjdbc 와 비교하는 차분 시험 5 건)이 확인한다(DB 에 닿지 않는다). P2-03 에서는 221 건과 3 건이었고, P2-04 가 리뷰 후속 C3-R1·C3-R2·C3-R3·C3-R5 의 시험을 더했다. P2-04 의 SQL 검사기([ADR-036](ADR-036-sql-inspector-select-only-rules.md))가 렉서의 결과를 거부 이유로 바꾸고, 렉서가 본 경계로 JSqlParser 에게 줄 파서용 글을 만든다(같은 패키지의 `SqlParserView` 와 그 시험 40 건, ADR-036 결정 10). SQL 의 파라미터와 파라미터 정의를 견주는 값(`SqlParameterMatch`)은 P2-06a (361b21b (2026-12-25))가 domain 에 두었고([ADR-038](ADR-038-sql-definition-domain-rules.md) 결정 9), 저장할 때 발견 사항과 그 결과로 거부하는 것은 P2-06b (커밋 전)의 저장 유스케이스다([ADR-039](ADR-039-sql-definition-storage.md) 결정 8). 요청의 값의 검증·변환과 `PreparedStatement` 바인딩은 계획 (P2-07)이다. 이 ADR 은 렉서와 변환만 다룬다. 데이터 형식과 검증 규칙(사람의 결정 R4·R5)은 ADR-038 이 정했고, 요청의 값에 대는 것과 SQL Server 의 증명 방법(R11)은 P2-07 이 이 ADR 에 더한다
 
 ## 맥락
 
@@ -16,7 +16,7 @@
 
 사람이 정한 것(결정 1, 2):
 
-1. **`:name` 만 받는다** (사람의 결정 R2). 이름은 영문·숫자·밑줄 64 자다(`NamedParameterSql.MAX_NAME_LENGTH`. 정규식 꼴 `[A-Za-z_][A-Za-z0-9_]{0,63}` 과 첫 글자 규칙은 구현 세부다). 대소문자를 가리고(`:id` 와 `:ID` 는 다른 파라미터다) 같은 이름을 여러 번 써도 된다. `::` 는 캐스트로 보고 파라미터를 시작하지 않는다. 따옴표·주석 안의 `:` 는 무시한다. 위치 `?` 와 Oracle 꼴 `:1` 은 저장할 때 거부한다(거부는 P2-06b). PostgreSQL jsonb 의 `?` 연산자는 함수(예: `jsonb_exists`)로 쓰게 한다.
+1. **`:name` 만 받는다** (사람의 결정 R2). 이름은 영문·숫자·밑줄 64 자다(`NamedParameterSql.MAX_NAME_LENGTH`. 정규식 꼴 `[A-Za-z_][A-Za-z0-9_]{0,63}` 과 첫 글자 규칙은 구현 세부다). 대소문자를 가리고(`:id` 와 `:ID` 는 다른 파라미터다) 같은 이름을 여러 번 써도 된다. `::` 는 캐스트로 보고 파라미터를 시작하지 않는다. 따옴표·주석 안의 `:` 는 무시한다. 위치 `?` 와 Oracle 꼴 `:1` 은 저장할 때 거부한다(P2-06b 부터 SQL 검사기의 `POSITIONAL_PARAMETER` 로). PostgreSQL jsonb 의 `?` 연산자는 함수(예: `jsonb_exists`)로 쓰게 한다.
 2. **컬렉션 파라미터는 `IN (:ids)`·`NOT IN (:ids)` 안에서만 쓴다** (사람의 결정 R3). 실행할 때 `?, ?, …` 로 펼친다. 빈 목록과 NULL 원소는 400 이다(값의 검사는 P2-07). 상한은 컬렉션마다 1,000 개(`MAX_COLLECTION_SIZE`), 한 호출의 바인딩 합계 2,000 개(`MAX_BINDS_PER_CALL`)다. Oracle 의 IN 목록 1,000 개와 SQL Server 의 파라미터 2,100 개 한도([DATABASE_SUPPORT.md](../DATABASE_SUPPORT.md) 「네 DB 의 비교」) 아래다.
 
 P2-03 의 계획과 구현에서 정한 구현 세부(결정 3–11, 사람에게 보인 권장안에는 없던 것이다. 리뷰가 본다):
@@ -33,7 +33,7 @@ P2-03 의 계획과 구현에서 정한 구현 세부(결정 3–11, 사람에�
 8. **IN 목록의 유일한 항목.** 공백과 주석을 빼고 앞 토큰이 `(`, 그 앞이 따옴표 없는 낱말 `IN`(대소문자 무시)이고 뒤 토큰이 `)` 일 때다. `IN (:ids)`, `NOT IN ( :ids )`, `in (/*c*/:ids)` 는 맞고 `IN (:a, :b)`, `IN ((:a))`, `IN (:a + 1)`, `= :a`, `MAIN(:a)` 는 아니다. 낱말 `IN` 의 뜻은 보지 않으므로 목록이 아닌 `IN` 도 맞는다(예: PostgreSQL `POSITION('x' IN (:s))`). 거기에 컬렉션을 주면 DB 오류가 될 뿐이고 값은 그대로 바인딩된다.
 9. **JDBC 변환.** `toJdbc(Map<String, Integer>)` 는 `JdbcSql` 을 돌려준다: 스칼라가 나온 곳마다 `?`, 컬렉션이 나온 곳마다 원소 수만큼의 `?` 를 `, ` 로 이은 글이고, 다른 글자는 그대로 옮긴다(따옴표, 주석, `::` 포함). 바인딩 순서는 `BindSlot`(이름과 컬렉션 원소 번호, 스칼라는 `BindSlot.SCALAR` = -1)의 목록이다. 같은 스칼라가 n 번 나오면 자리도 n 개이고, 여러 곳에 쓴 컬렉션은 곳마다 펼친다.
 10. **변환의 거부.** 발견 사항이 하나라도 있으면 `IllegalStateException`, 컬렉션 수가 1 미만이거나 1,000 을 넘거나, 바인딩 합계가 2,000 을 넘거나, 컬렉션이 IN 목록의 유일한 항목이 아닌 곳에 나오거나, SQL 에 없는 이름이거나, 맵의 키나 값이 null 이면 `IllegalArgumentException` 이다. `JdbcSql` 의 생성자도 2,000 을 지킨다. 상한은 P2-07 이 사용자에게 400 을 주기 전에도 검사하지만, 변환이 그 한도를 넘는 문장을 만들지 못하게 domain 의 불변식으로 둔다.
-11. **SQL 이 출력에 없다.** 예외 메시지는 패키지 안에서 보이는 고정 상수이고 SQL, 이름, 값이 없다(`ReadOnlyQuery`, `QueryFailedException` 과 같은 규칙). `toString` 은 길이, 수, 위치, 종류만 보인다. 이름을 보이는 것은 `ParameterName` 하나다. P2-03 은 새 `ErrorCode` 를 더하지 않았다. 발견 사항이 있는 SQL 은 SQL 검사기가 거부하고, 조회 경로에서 그 코드는 P2-05 가 더한 `SQL_REJECTED` 다([ADR-036](ADR-036-sql-inspector-select-only-rules.md)). 파라미터 정의의 잘못은 `INVALID_PARAMETER` 와 필드 이름이고, 정의와 SQL 의 견줌은 어긋난 이름과 상한을 글이 아니라 자료로 준다(P2-06a (커밋 전), [ADR-038](ADR-038-sql-definition-domain-rules.md) 결정 9·10).
+11. **SQL 이 출력에 없다.** 예외 메시지는 패키지 안에서 보이는 고정 상수이고 SQL, 이름, 값이 없다(`ReadOnlyQuery`, `QueryFailedException` 과 같은 규칙). `toString` 은 길이, 수, 위치, 종류만 보인다. 이름을 보이는 것은 `ParameterName` 하나다. P2-03 은 새 `ErrorCode` 를 더하지 않았다. 발견 사항이 있는 SQL 은 SQL 검사기가 거부하고, 조회 경로에서 그 코드는 P2-05 가 더한 `SQL_REJECTED` 다([ADR-036](ADR-036-sql-inspector-select-only-rules.md)). 파라미터 정의의 잘못은 `INVALID_PARAMETER` 와 필드 이름이고, 정의와 SQL 의 견줌은 어긋난 이름과 상한을 글이 아니라 자료로 준다(P2-06a (361b21b (2026-12-25)), [ADR-038](ADR-038-sql-definition-domain-rules.md) 결정 9·10).
 
 ## 검토한 대안
 
@@ -43,7 +43,7 @@ P2-03 의 계획과 구현에서 정한 구현 세부(결정 3–11, 사람에�
 - Spring 의 `NamedParameterUtils`: domain 에서 Spring 을 쓸 수 없고(ArchUnit R3), `::` 와 일반 따옴표만 알며(DB 종류, IN 위치 판정이 없다) JDBC 라이브러리 안에 있다. 버렸다.
 - JSqlParser 의 `JdbcNamedParameter` 로 뽑는다: P2-04 의 의존성을 앞당기고(P2-03 은 새 의존성이 없다), q-따옴표와 달러 따옴표를 다루는지 확인하지 않았으며, R1 이 이미 렉서에 파라미터 감지를 맡겼다. 버렸다.
 - 렉서를 application 이나 `adapter-sql` 에 둔다: 저장 검증(P2-06b, application)과 바인딩(P2-07)이 둘 다 쓰는 순수 로직이다. domain 이 프레임워크 없이 다시 쓸 수 있다. 버렸다.
-- 렉서 오류를 예외로 던진다: 한 번에 하나만 알리고 메시지에 SQL 이 섞일 위험이 있다. 발견 사항 목록은 P2-06b 가 문제 전부를 알리게 하고 메시지를 고정한다. 버렸다.
+- 렉서 오류를 예외로 던진다: 한 번에 하나만 알리고 메시지에 SQL 이 섞일 위험이 있다. 발견 사항 목록이면 쓰는 쪽이 무엇을 거부할지 고르고 메시지를 고정할 수 있다. 버렸다.
 - 1,000·2,000 상한을 P2-07 의 값 검사에서만 지킨다: 호출자가 잊으면 변환이 Oracle 의 IN 한도와 SQL Server 의 파라미터 한도를 넘는 문장을 만든다. 상수를 domain 에 두고 변환이 지키게 했다(결정 10).
 - R2·R3 의 다른 길(Phase 2 계획의 초안에서 본 것): PostgreSQL 에서만 `??` 이스케이프를 받기(방언 예외가 는다), `#{}`·`${}` 같은 확장 문법(명세 밖이고 `${}` 는 문자열 치환이라 명세 7절 위반), DB 배열 바인딩(PostgreSQL 의 `= ANY(?)`, 네 DB 가 같지 않다), 빈 목록을 `IN (NULL)` 로 받기(조용히 0 행이 되고 `NOT IN` 이 함정이 된다), 더 큰 상한과 나눠 실행(복잡하다).
 

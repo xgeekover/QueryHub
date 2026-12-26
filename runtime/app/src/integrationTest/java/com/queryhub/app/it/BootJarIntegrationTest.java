@@ -150,9 +150,11 @@ class BootJarIntegrationTest {
     }
 
     assertThat(IntegrationSqlite.flywayHistory(db))
-        .as("JAR 안의 V1 과 V2 (P1-08b) 가 한 번씩 적용되어야 한다")
+        .as("JAR 안의 V1, V2 (P1-08b), V3 (P2-06b) 이 한 번씩 적용되어야 한다")
         .containsExactly(
-            Map.of("version", "1", "success", 1L), Map.of("version", "2", "success", 1L));
+            Map.of("version", "1", "success", 1L),
+            Map.of("version", "2", "success", 1L),
+            Map.of("version", "3", "success", 1L));
     String firstOutput = read(log);
     assertNoSecrets(firstOutput);
     assertThat(firstOutput)
@@ -185,7 +187,9 @@ class BootJarIntegrationTest {
     assertThat(IntegrationSqlite.flywayHistory(db))
         .as("다시 뜰 때 마이그레이션을 적용하지 않는다")
         .containsExactly(
-            Map.of("version", "1", "success", 1L), Map.of("version", "2", "success", 1L));
+            Map.of("version", "1", "success", 1L),
+            Map.of("version", "2", "success", 1L),
+            Map.of("version", "3", "success", 1L));
     try (Connection connection = IntegrationSqlite.open(db);
         Statement statement = connection.createStatement();
         var rs =

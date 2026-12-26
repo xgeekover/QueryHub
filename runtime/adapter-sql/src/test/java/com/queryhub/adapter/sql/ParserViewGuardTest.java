@@ -337,6 +337,26 @@ class ParserViewGuardTest {
     assertThat(ParserViewGuard.tokensMatch(spaced, view)).isFalse();
   }
 
+  /** 콜론 바로 뒤의 접두사는 렉서에게 매개변수의 이름이다 (review A2-R1). 글의 맨 앞의 접두사 앞에는 글자가 없다. */
+  @Test
+  void aPrefixDirectlyBehindAColonDoesNotMatch() {
+    assertThat(prefixFits(":N'x'", 1)).isFalse();
+    assertThat(prefixFits(": N'x'", 2)).isTrue();
+    assertThat(prefixFits("N'x'", 0)).isTrue();
+  }
+
+  /** {@code N'0'} 이 {@code start} 에 있고 그 앞은 콜론뿐인 줄이 글과 맞는가. */
+  private static boolean prefixFits(String sql, int start) {
+    SqlParserView view = view(ORA, sql);
+    Token literal = token(CCJSqlParserConstants.S_CHAR_LITERAL, "N'0'", start);
+    Token end = eof(view.text().length());
+    Token first =
+        start == 0
+            ? chain(literal, end)
+            : chain(token(CCJSqlParserConstants.DOUBLE_COLON, ":", 0), literal, end);
+    return ParserViewGuard.tokensMatch(first, view);
+  }
+
   @Test
   void aCodeTokenMustNotBeAStringOrHoldAQuote() {
     SqlParserView plain = view(PG, "SELECT a");

@@ -14,6 +14,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -90,17 +92,24 @@ class MetadataPoolConnectionCheckTest {
    * 보기도 거부한다. 다른 길로 풀 연결의 PRAGMA 가 약해져도 풀 연결 검사(MetadataPoolCheck 의 PRAGMA 검사)가 잡는다. 실제 기동으로는
    * MetadataStartupFailureTest 가 본다(리뷰 A-R2).
    */
-  @Test
-  void poolConnectionsWhosePragmasWereWeakenedAreRefused() throws Exception {
+  @ParameterizedTest
+  @CsvSource({
+    "synchronous=OFF, synchronous=0",
+    "secure_delete=OFF, secure_delete=0",
+    // FAST 는 비운 페이지를 덮지 않는다.
+    "secure_delete=FAST, secure_delete=2"
+  })
+  void poolConnectionsWhosePragmasWereWeakenedAreRefused(String setting, String reported)
+      throws Exception {
     Path checked = checkedDatabase();
 
     try (HikariDataSource pool = pool("jdbc:sqlite:" + checked + "?" + StoreLayout.URL_OPTIONS)) {
-      pool.setConnectionInitSql("PRAGMA synchronous=OFF");
+      pool.setConnectionInitSql("PRAGMA " + setting);
       assertThatThrownBy(
               () -> MetadataDatabaseStartupCheck.verifyPoolConnections(pool, checked, "Flyway 전"))
           .isInstanceOf(MetadataStoreException.class)
           .hasMessageContaining("풀 연결 1/2 (Flyway 전)")
-          .hasMessageContaining("synchronous=0");
+          .hasMessageContaining(reported + " (기대 ");
     }
   }
 

@@ -29,11 +29,12 @@
 런타임이 URL 을 만든다(`runtime/adapter-metadata/src/main/java/com/queryhub/adapter/metadata/store/StoreLayout.java` 의 `URL_OPTIONS` 와, P1-07 부터 그 밖에서 붙이는 `open_mode=2`). 운영자가 URL 을 주는 설정은 없다. `open_mode=2` 는 읽기·쓰기이고 만들기가 없다. 파일은 런타임이 늘 먼저 만들므로, 실행 중에 사라진 `queryhub.db` 를 다음 새 연결이 빈 DB 로 만들지 않고 실패한다(P1-06 리뷰 N5).
 
 ```
-jdbc:sqlite:<절대 경로>/queryhub.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&open_mode=2
+jdbc:sqlite:<절대 경로>/queryhub.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&secure_delete=true&busy_timeout=5000&transaction_mode=IMMEDIATE&open_mode=2
 ```
 
-- 기동할 때 부트스트랩 연결과, Flyway 전과 뒤에 최대 풀 크기만큼 동시에 빌린 풀 연결에서 `PRAGMA journal_mode` = `wal`, `foreign_keys` = 1, `synchronous` = 2(FULL), `busy_timeout` = 5000 을 확인한다. 하나라도 다르면 포트를 열기 전에 기동을 거부한다. P1-12e 부터 `spring.datasource.hikari.connection-init-sql` 은 기동 설정 검사가 이름으로 먼저 거부하고(Hikari 허용 목록, [ADR-034](ADR/ADR-034-startup-configuration-guard.md)), 다른 길로 바뀐 값은 이 확인이 잡는다.
-- `spring.datasource.hikari.data-source-properties` 에 `journal_mode`, `synchronous`, `foreign_keys`, `busy_timeout`, `transaction_mode`, `open_mode`(P1-07. sqlite-jdbc 는 연결 속성을 URL 보다 앞세운다)가 있으면(대소문자, `-`, `.` 무시) 이름만으로 거부한다. 메시지는 이 여섯 이름을 `StorePragmas.MANAGED_KEYS` 에서 만들어 든다.
+- 기동할 때 부트스트랩 연결과, Flyway 전과 뒤에 최대 풀 크기만큼 동시에 빌린 풀 연결에서 `PRAGMA journal_mode` = `wal`, `foreign_keys` = 1, `secure_delete` = 1, `synchronous` = 2(FULL), `busy_timeout` = 5000 을 확인한다. 하나라도 다르면 포트를 열기 전에 기동을 거부한다. P1-12e 부터 `spring.datasource.hikari.connection-init-sql` 은 기동 설정 검사가 이름으로 먼저 거부하고(Hikari 허용 목록, [ADR-034](ADR/ADR-034-startup-configuration-guard.md)), 다른 길로 바뀐 값은 이 확인이 잡는다.
+- `spring.datasource.hikari.data-source-properties` 에 `journal_mode`, `synchronous`, `foreign_keys`, `secure_delete`, `busy_timeout`, `transaction_mode`, `open_mode`(P1-07. sqlite-jdbc 는 연결 속성을 URL 보다 앞세운다)가 있으면(대소문자, `-`, `.` 무시) 이름만으로 거부한다. 메시지는 이 일곱 이름을 `StorePragmas.MANAGED_KEYS` 에서 만들어 든다.
+- `secure_delete=true`(P2-06b (커밋 전))는 지우거나 바꾼 값의 자리를 0 으로 덮게 한다. 남는 곳은 [SECURITY.md](SECURITY.md) 「SQL 정의의 저장」에 있다.
 - 데이터 디렉터리 경로에 `?` 가 있으면 거부한다(sqlite-jdbc 는 파일 이름의 `?` 뒤를 URL 옵션으로 읽는다).
 
 ### 기동 동작 (구현됨, P1-06)

@@ -25,13 +25,15 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * P2-06a cycle 2: 접두사가 있는 글 뒤에 오는 것(D-P206-8)과 파서가 읽지 못하는 글의 마지막 글자(D-P206-9).
+ * P2-06a cycle 2: 접두사가 있는 글 뒤에 오는 것(D-P206-8)과 파서가 읽지 못하는 글의 마지막 글자(D-P206-9). P2-06b: 접두사가 콜론 바로
+ * 뒤에 있는 글(review A2-R1).
  *
  * <ul>
  *   <li>JSqlParser 의 {@code X'...'} 토큰은 닫는 따옴표 뒤의 공백까지 담는다. 그래서 전에는 {@code X'0A' AND b = 1} 을 숫자에
  *       낱말이 붙은 것으로 보아 거부했다. 전의 말뭉치에는 {@code X'...'} 가 쉼표, 낱말, 글의 끝 바로 앞에만 있었다. 여기서는 접두사가 있는 모든 글을
  *       공백, 줄 바꿈, 탭, 주석, 쉼표, 괄호, 글의 끝 앞에 둔다.
- *   <li>이름 뒤에서 글이 파서가 읽지 못하는 글자 하나로 끝나면 파서는 그 글자를 말없이 버린다. DB 는 그 글자를 읽으므로 거부한다.
+ *   <li>이름이나 {@code *} 뒤에서 글이 파서가 읽지 못하는 글자 하나로 끝나면 파서는 그 글자를 말없이 버린다. DB 는 그 글자를 읽으므로 거부한다.
+ *   <li>{@code a:X'0A'} 를 렉서는 매개변수 {@code X} 와 문자열로, 파서는 16 진 글 하나로 읽는다. 두 읽기가 다르므로 거부한다.
  * </ul>
  */
 class LiteralEndCorpusTest {
@@ -133,13 +135,14 @@ class LiteralEndCorpusTest {
   private static final List<Integer> UNREADABLE =
       List.of(0x5C, 0x00, 0x2603, 0xFF1B, 0xA0, 0x0B, 0x0C, 0x3000, 0x7F);
 
-  /** {@code {c}} 가 이름 뒤이고 글의 맨 끝인 자리: 파서가 버린다. 네 DB 에서 LEXICAL_ERROR. */
+  /** {@code {c}} 가 이름이나 {@code *} 뒤이고 글의 맨 끝인 자리: 파서가 버린다. 네 DB 에서 LEXICAL_ERROR. */
   private static final List<String> DROPPED_CHARACTER =
       List.of(
           "SELECT a FROM t{c}",
           "SELECT a FROM t {c}",
           "SELECT a FROM t\n{c}",
           "SELECT a {c}",
+          "SELECT * {c}",
           "SELECT a FROM t WHERE b = c {c}",
           "SELECT a FROM t WHERE b = X'0A' AND c = d{c}",
           "SELECT a FROM t ORDER BY a {c}");
@@ -158,6 +161,69 @@ class LiteralEndCorpusTest {
           "SELECT a FROM t {c}\n",
           "SELECT a FROM t {c}{c}",
           "SELECT a FROM t {c}-- c");
+
+  /** 파서가 뒤의 따옴표와 함께 토큰 하나로 읽는 접두사. 콜론 바로 뒤에서는 렉서에게 매개변수의 이름이다. */
+  private static final List<String> JOINED_PREFIXES =
+      List.of(
+          "X", "x", "N", "n", "B", "b", "E", "e", "R", "r", "U", "u", "RB", "rb", "_utf8", "_UTF8");
+
+  /** {@code {f}} 는 콜론, 접두사, 문자열이다. 앞에 식이 있어 파서가 문장을 받는 자리: 네 DB 에서 LEXICAL_ERROR. */
+  private static final List<String> COLON_BEHIND_AN_EXPRESSION =
+      List.of(
+          "SELECT a{f} FROM t",
+          "SELECT a {f} AS b FROM t",
+          "SELECT a{f}, b FROM t",
+          "SELECT t.a{f} FROM t",
+          "SELECT 'a'{f} FROM t",
+          "SELECT f(a{f}) FROM t",
+          "SELECT json_object('a'{f}) FROM t",
+          "SELECT f(1).g(a{f}) OVER () FROM t",
+          "SELECT a FROM t WHERE b = c{f} AND d = 1",
+          "SELECT a FROM t ORDER BY a{f}");
+
+  /** 앞에 식이 없으면 파서가 읽지 못한다: 네 DB 에서 PARSE_FAILED. */
+  private static final List<String> COLON_WITHOUT_AN_EXPRESSION =
+      List.of(
+          "SELECT {f} FROM t", "SELECT a FROM t WHERE b = {f}", "SELECT a FROM t WHERE b IN ({f})");
+
+  /**
+   * 두 렉서가 토큰을 같은 자리에서 나누는 글과 그 매개변수의 이름. SQL Server 에서만 NOT_SELECT. {@code DATE} 와 {@code _utf8mb4}
+   * 는 파서에게 따로 선 낱말이다. 식 바로 뒤의 {@code :이름} 은 그 뒤에 글이 있든 없든 파서에게 JSON 의 경로다.
+   */
+  private static final List<List<String>> NOT_JOINED_BEHIND_A_COLON =
+      List.of(
+          List.of("SELECT a:X FROM t", "X"),
+          List.of("SELECT a:p FROM t", "p"),
+          List.of("SELECT a:p 'x' FROM t", "p"),
+          List.of("SELECT a:X '0A' FROM t", "X"),
+          List.of("SELECT a:X\n'0A' FROM t", "X"),
+          List.of("SELECT a:N/* c */'x' FROM t", "N"),
+          List.of("SELECT a:'x' FROM t"),
+          List.of("SELECT a: X'0A' FROM t"),
+          List.of("SELECT a: N'x' FROM t"),
+          List.of("SELECT a:DATE'2020-01-01' FROM t", "DATE"),
+          List.of("SELECT a:_utf8mb4'x' FROM t", "_utf8mb4"));
+
+  /** 보통의 매개변수와, 콜론 뒤를 띄운 JSON 의 값: 네 DB 가 받는다. */
+  private static final List<List<String>> PARAMETERS =
+      List.of(
+          List.of("SELECT :p 'x' FROM t", "p"),
+          List.of("SELECT :p'x' FROM t", "p"),
+          List.of("SELECT :X '0A' FROM t", "X"),
+          List.of("SELECT :N 'x' FROM t", "N"),
+          List.of("SELECT :X, N'x' FROM t", "X"),
+          List.of("SELECT a FROM t WHERE b = :N AND c = N'x'", "N"),
+          List.of("SELECT a FROM t WHERE b IN (:X)", "X"),
+          List.of("SELECT json_object('a': N'x') FROM t"));
+
+  /** PostgreSQL 의 형 변환. */
+  private static final List<List<String>> CASTS =
+      List.of(
+          List.of("SELECT a::text FROM t"),
+          List.of("SELECT a::text 'x' FROM t"),
+          List.of("SELECT N'x'::text FROM t"),
+          List.of("SELECT :p::text FROM t", "p"),
+          List.of("SELECT a::date, :X, N'x' FROM t", "X"));
 
   static List<Case> cases() {
     List<Case> cases = new ArrayList<>();
@@ -195,6 +261,25 @@ class LiteralEndCorpusTest {
       cases.add(rejected(type, "SELECT X'0A' INTO x FROM t", SELECT_INTO));
       cases.add(rejected(type, "SELECT a FROM t WHERE id = X'0A' FOR UPDATE", LOCKING_CLAUSE));
       cases.add(rejected(type, "SELECT X'0A' , NEXT VALUE FOR s", FORBIDDEN_FUNCTION));
+      for (String prefix : JOINED_PREFIXES) {
+        for (String sql : COLON_BEHIND_AN_EXPRESSION) {
+          cases.add(rejected(type, sql.replace("{f}", ":" + prefix + "'0A'"), LEXICAL_ERROR));
+        }
+        for (String sql : COLON_WITHOUT_AN_EXPRESSION) {
+          // PostgreSQL 의 E'..': 렉서가 매개변수 이름 뒤의 E 를 먼저 거부한다.
+          boolean escape = type == PG && prefix.equalsIgnoreCase("E");
+          cases.add(
+              rejected(
+                  type,
+                  sql.replace("{f}", ":" + prefix + "'0A'"),
+                  escape ? LEXICAL_ERROR : PARSE_FAILED));
+        }
+      }
+      NOT_JOINED_BEHIND_A_COLON.forEach(
+          row ->
+              cases.add(
+                  ms ? rejected(type, row.get(0), NOT_SELECT) : acceptedWithNames(type, row)));
+      PARAMETERS.forEach(row -> cases.add(acceptedWithNames(type, row)));
       // 알려진 잘못된 거부: 파서가 문자 집합 이름 뒤의 16 진 글을 읽지 못한다.
       cases.add(rejected(type, "SELECT _utf8mb4 X'0A' , b FROM t", PARSE_FAILED));
       for (int c : UNREADABLE) {
@@ -206,6 +291,7 @@ class LiteralEndCorpusTest {
         cases.add(accepted(type, "SELECT 'x" + (c == '\\' ? "" : text) + "' FROM t"));
       }
     }
+    CASTS.forEach(row -> cases.add(acceptedWithNames(PG, row)));
     String call = "SELECT a FROM t WHERE id = X'0A' OR ";
     cases.add(rejected(PG, call + "pg_sleep(1) IS NULL", FORBIDDEN_FUNCTION));
     cases.add(
@@ -224,6 +310,12 @@ class LiteralEndCorpusTest {
 
   private static Case accepted(DatabaseType type, String sql) {
     return accept(type, visible(sql), sql);
+  }
+
+  /** {@code row}: 글과, 그 글의 매개변수 이름들. */
+  private static Case acceptedWithNames(DatabaseType type, List<String> row) {
+    String sql = row.get(0);
+    return accept(type, visible(sql), sql, row.subList(1, row.size()).toArray(new String[0]));
   }
 
   private static Case rejected(DatabaseType type, String sql, SqlRejectionReason reason) {

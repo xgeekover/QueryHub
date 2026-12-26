@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -209,6 +210,50 @@ class ValidationRuleTest {
     assertThat(allowed(INTEGER, numbers.subList(0, 1)).check("1")).isEmpty();
     assertProblem(() -> allowed(INTEGER, numbers), ValidationRuleProblem.ALLOWED_VALUES_COUNT);
     assertProblem(() -> allowed(INTEGER, List.of()), ValidationRuleProblem.ALLOWED_VALUES_COUNT);
+  }
+
+  /** 너무 긴 목록은 베끼기 전에 거부한다 (review A2-R2). 베낀 뒤에 세면 앞의 것은 원소를 읽고 뒤의 것은 메모리가 모자란다. */
+  @Test
+  void tooManyAllowedValuesAreRefusedWithoutBeingCopied() {
+    List<String> unreadable =
+        new AbstractList<>() {
+          @Override
+          public String get(int index) {
+            throw new AssertionError("원소를 읽었다.");
+          }
+
+          @Override
+          public int size() {
+            return ValidationRule.MAX_ALLOWED_VALUES + 1;
+          }
+        };
+    assertProblem(() -> allowed(STRING, unreadable), ValidationRuleProblem.ALLOWED_VALUES_COUNT);
+    assertProblem(
+        () -> allowed(STRING, Collections.nCopies(Integer.MAX_VALUE, "a")),
+        ValidationRuleProblem.ALLOWED_VALUES_COUNT);
+  }
+
+  /** 처음 센 수보다 많은 원소를 내놓는 목록: 사본의 수도 본다. */
+  @Test
+  void theNumberOfTheCopiedValuesIsCheckedToo() {
+    List<String> growing =
+        new AbstractList<>() {
+          @Override
+          public String get(int index) {
+            return Integer.toString(index);
+          }
+
+          @Override
+          public int size() {
+            return 1;
+          }
+
+          @Override
+          public Object[] toArray() {
+            return IntStream.rangeClosed(1, 101).mapToObj(Integer::toString).toArray();
+          }
+        };
+    assertProblem(() -> allowed(INTEGER, growing), ValidationRuleProblem.ALLOWED_VALUES_COUNT);
   }
 
   @Test

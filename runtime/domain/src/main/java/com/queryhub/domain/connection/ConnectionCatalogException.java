@@ -17,9 +17,9 @@ import java.util.regex.Pattern;
  *
  * <p>{@link ErrorCode} 대응 (P1-09 F6, HTTP 상태는 웹 어댑터가 정한다): 없음은 {@link ErrorCode#NOT_FOUND}, 입력 값을
  * 고쳐야 하는 것(INVALID_SETTINGS, OPTION_REJECTED, UNSUPPORTED_DATABASE_TYPE, INVALID_PASSWORD)은 {@link
- * ErrorCode#INVALID_PARAMETER}, 나머지는 같은 이름의 코드다 (NAME_TAKEN, VERSION_CONFLICT, PASSWORD_REQUIRED,
- * STORE_BUSY, STORE_FAILED, STORED_CONNECTION_INVALID, PASSWORD_KEY_UNKNOWN, PASSWORD_DAMAGED). 저장된
- * 상태 때문에 생기는 실패(새 비밀번호로 다시 저장하거나 지워서 고친다)는 서버 오류가 아니다.
+ * ErrorCode#INVALID_PARAMETER}, 나머지는 같은 이름의 코드다 (NAME_TAKEN, VERSION_CONFLICT, CONNECTION_IN_USE,
+ * PASSWORD_REQUIRED, STORE_BUSY, STORE_FAILED, STORED_CONNECTION_INVALID, PASSWORD_KEY_UNKNOWN,
+ * PASSWORD_DAMAGED). 저장된 상태 때문에 생기는 실패(새 비밀번호로 다시 저장하거나 지워서 고친다)는 서버 오류가 아니다.
  */
 public final class ConnectionCatalogException extends QueryHubException {
 
@@ -36,6 +36,11 @@ public final class ConnectionCatalogException extends QueryHubException {
     /** 읽은 뒤에 다른 곳에서 먼저 고쳤다 (낙관적 잠금 버전이 다르다). */
     VERSION_CONFLICT(
         ErrorCode.VERSION_CONFLICT, "다른 곳에서 접속 정보를 먼저 고쳤습니다. 다시 읽은 뒤 고치세요.", Detail.NONE),
+    /** SQL 정의가 쓰는 접속 정보를 지우거나 DB 종류를 바꾸려 했다 (P2-06b). 아무것도 쓰지 않았다. 어느 정의인지는 말하지 않는다. */
+    CONNECTION_IN_USE(
+        ErrorCode.CONNECTION_IN_USE,
+        "SQL 정의가 이 접속 정보를 쓰고 있어서 삭제하거나 DB 종류를 바꿀 수 없습니다. 먼저 그 SQL 정의를 삭제하거나 다른 접속 정보를 쓰도록 고치세요.",
+        Detail.NONE),
     /** 저장소 잠금이 대기 시간 안에 풀리지 않았다. 아무것도 쓰지 않았다. */
     STORE_BUSY(ErrorCode.STORE_BUSY, "저장소가 사용 중입니다. 잠시 후 다시 시도하세요.", Detail.NONE),
     /** 잠금 대기 밖의 저장소 실패 (입출력 오류, 디스크 부족, 손상된 파일 같은 것). 실패한 쓰기는 아무것도 남기지 않았다. */

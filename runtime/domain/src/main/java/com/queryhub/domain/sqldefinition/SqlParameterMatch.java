@@ -82,8 +82,7 @@ public record SqlParameterMatch(
         || !unused.isEmpty()
         || !misplacedCollections.isEmpty()
         || tooManyBinds) {
-      throw new SqlDefinitionException(
-          SqlDefinitionException.Kind.PARAMETER_MISMATCH, "parameters", List.of(), this);
+      throw SqlDefinitionException.parameterMismatch(this);
     }
   }
 

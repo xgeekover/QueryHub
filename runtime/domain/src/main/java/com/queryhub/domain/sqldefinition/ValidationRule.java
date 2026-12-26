@@ -87,6 +87,10 @@ public record ValidationRule(
       throw new ValidationRuleException(ValidationRuleProblem.RANGE_REVERSED);
     }
     if (allowedValues != null) {
+      // 너무 긴 목록은 베끼지 않는다 (P2-06b, review A2-R2). 수는 사본에서 다시 센다: 목록이 그 사이에 바뀔 수 있다.
+      if (allowedValues.size() > MAX_ALLOWED_VALUES) {
+        throw new ValidationRuleException(ValidationRuleProblem.ALLOWED_VALUES_COUNT);
+      }
       // 먼저 베끼고 사본을 본다: 검사한 값과 규칙이 가지는 값이 언제나 같다. List.copyOf 는 null 원소에서 NullPointerException
       // 을 던지므로 검사한 뒤에 쓴다.
       List<String> copy = new ArrayList<>(allowedValues);

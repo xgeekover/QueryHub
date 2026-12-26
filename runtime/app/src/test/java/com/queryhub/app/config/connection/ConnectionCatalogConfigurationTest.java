@@ -31,6 +31,8 @@ import com.queryhub.application.query.RowConsumer;
 import com.queryhub.application.query.RunReadOnlyQueryUseCase;
 import com.queryhub.application.secret.SecretCipher;
 import com.queryhub.application.sql.SqlInspector;
+import com.queryhub.application.sqldefinition.SqlDefinitionCatalog;
+import com.queryhub.application.sqldefinition.SqlDefinitionRepository;
 import com.queryhub.domain.connection.ConnectionCatalogException;
 import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
 import com.queryhub.domain.connection.ConnectionFailureKind;
@@ -56,6 +58,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -193,6 +196,22 @@ class ConnectionCatalogConfigurationTest {
     assertThat(context.getBean(RunReadOnlyQueryUseCase.class))
         .extracting("catalog", "inspector", "executor")
         .containsExactly(context.getBean(ConnectionCatalog.class), inspector, executor);
+
+    // P2-06b: 정의 저장소도 같은 관리자, JdbcClient, 시계를 쓰고, 유스케이스는 위의 카탈로그와 검사기를 쓴다.
+    assertThat(context.getBeanNamesForType(SqlDefinitionRepository.class)).hasSize(1);
+    SqlDefinitionRepository definitions = context.getBean(SqlDefinitionRepository.class);
+    assertThat(definitions)
+        .extracting("transactions")
+        .isInstanceOfSatisfying(
+            TransactionTemplate.class,
+            template -> assertThat(template.getTransactionManager()).isSameAs(manager));
+    assertThat(definitions)
+        .extracting("jdbcClient", "clock")
+        .containsExactly(context.getBean(JdbcClient.class), context.getBean(Clock.class));
+    assertThat(context.getBeanNamesForType(SqlDefinitionCatalog.class)).hasSize(1);
+    assertThat(context.getBean(SqlDefinitionCatalog.class))
+        .extracting("repository", "connections", "inspector")
+        .containsExactly(definitions, context.getBean(ConnectionCatalog.class), inspector);
   }
 
   /**
@@ -609,6 +628,8 @@ class ConnectionCatalogConfigurationTest {
               assertThat(empty).doesNotHaveBean(TransactionManager.class);
               assertThat(empty).doesNotHaveBean(StoredPasswordKeyReport.class);
               assertThat(empty).doesNotHaveBean(RunReadOnlyQueryUseCase.class);
+              assertThat(empty).doesNotHaveBean(SqlDefinitionRepository.class);
+              assertThat(empty).doesNotHaveBean(SqlDefinitionCatalog.class);
             });
   }
 
@@ -845,7 +866,7 @@ class ConnectionCatalogConfigurationTest {
   // ---- AC3: 저장소 파일 권한 ----
 
   @Test
-  void storeFilesStayOwnerOnlyAfterTheSecondMigrationAndConnectionWrites() throws Exception {
+  void storeFilesStayOwnerOnlyAfterTheMigrationsAndConnectionWrites() throws Exception {
     StoredConnection stored = create("mode-" + UUID.randomUUID(), Map.of(), password());
     context
         .getBean(ConnectionCatalog.class)
@@ -857,7 +878,7 @@ class ConnectionCatalogConfigurationTest {
                 .sql("SELECT version FROM flyway_schema_history ORDER BY installed_rank")
                 .query(String.class)
                 .list())
-        .containsExactly("1", "2");
+        .containsExactly("1", "2", "3");
     assertThat(mode(dataDir)).isEqualTo("rwx------");
     for (String file : List.of("queryhub.db", "queryhub.db-wal", "queryhub.db-shm")) {
       assertThat(mode(dataDir.resolve(file))).as(file).isEqualTo("rw-------");

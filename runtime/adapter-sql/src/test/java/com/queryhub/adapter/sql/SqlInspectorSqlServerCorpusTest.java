@@ -528,6 +528,17 @@ class SqlInspectorSqlServerCorpusTest {
             "known false reject: RIGHT LOOP JOIN on a table without an alias",
             "SELECT t.a FROM t RIGHT LOOP JOIN u ON t.a = u.a",
             NOT_SELECT),
+        // P2-06b (review B2-R7): 파서는 이름과 붙여 쓴 문자열 별칭을 접두사가 있는 글로 읽는다.
+        reject(
+            MS,
+            "known false reject: a string alias glued to a column named x",
+            "SELECT x'a' FROM t",
+            NOT_SELECT),
+        reject(
+            MS,
+            "known false reject: a string alias behind a column named date",
+            "SELECT date 'a' FROM t",
+            NOT_SELECT),
         // P2-05 cycle 4 (review A3-R1): 숫자에 붙은 낱말은 서버에게 다음 문장일 수 있다.
         reject(MS, "A3-R1 1.EDELETE", "SELECT 1.EDELETE FROM t", LEXICAL_ERROR),
         reject(MS, "A3-R1 .5EDELETE", "SELECT .5EDELETE FROM t", LEXICAL_ERROR),
@@ -562,6 +573,10 @@ class SqlInspectorSqlServerCorpusTest {
             "SELECT a FROM t [final]",
             "SELECT a FROM [only] x",
             "SELECT a AS isnull FROM t",
+            "SELECT x AS 'a' FROM t",
+            "SELECT x 'a' FROM t",
+            "SELECT date AS 'a' FROM t",
+            "SELECT [date] 'a' FROM t",
             "SELECT [openquery], [key] FROM t",
             "SELECT t.a FROM t LEFT OUTER MERGE JOIN u ON t.a = u.a",
             "SELECT x.a FROM t x LEFT MERGE JOIN u ON x.a = u.a",

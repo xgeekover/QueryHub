@@ -5,7 +5,12 @@ dependencies {
     implementation libs.spring.boot.starter.jdbc
     // Flyway 의 SQLite 지원은 flyway-core 안에 있다 (별도 모듈이 없다).
     implementation libs.spring.boot.starter.flyway
+    // 검증 규칙의 JSON (P2-06b). 웹 모듈이 이미 싣는 Jackson 이고 버전은 Boot BOM 이 정한다.
+    implementation 'tools.jackson.core:jackson-databind'
     // 드라이버 클래스(org.sqlite.*)는 코드에서 참조하지 않는다(ArchUnit R6). 실행 시에만 필요하다.
     // OS·아키텍처별 네이티브 라이브러리가 이 JAR 안에 있어 실행 JAR(BOOT-INF/lib)로 함께 간다.
     runtimeOnly libs.sqlite.jdbc
+
+    // 포트의 계약 시험. 메모리 구현도 같은 시험을 돌린다 (P2-06b).
+    testImplementation testFixtures(project(':application'))
 }

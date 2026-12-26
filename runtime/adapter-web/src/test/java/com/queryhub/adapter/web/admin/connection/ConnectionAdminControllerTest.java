@@ -273,6 +273,7 @@ class ConnectionAdminControllerTest {
     expected.put(Kind.NOT_FOUND, HttpStatus.NOT_FOUND);
     expected.put(Kind.NAME_TAKEN, HttpStatus.CONFLICT);
     expected.put(Kind.VERSION_CONFLICT, HttpStatus.CONFLICT);
+    expected.put(Kind.CONNECTION_IN_USE, HttpStatus.CONFLICT);
     expected.put(Kind.STORE_BUSY, HttpStatus.SERVICE_UNAVAILABLE);
     expected.put(Kind.STORE_FAILED, HttpStatus.INTERNAL_SERVER_ERROR);
     expected.put(Kind.PASSWORD_REQUIRED, HttpStatus.BAD_REQUEST);

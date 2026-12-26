@@ -1,5 +1,6 @@
 package com.queryhub.adapter.metadata.connection;
 
+import com.queryhub.adapter.metadata.StoreFailures;
 import com.queryhub.adapter.metadata.StoreTimestamps;
 import com.queryhub.application.connection.ConnectionRepository;
 import com.queryhub.application.connection.ConnectionStoreException;
@@ -17,12 +18,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -44,8 +43,8 @@ import org.springframework.transaction.support.TransactionOperations;
  *       저장소는 transaction_mode=IMMEDIATE 라서 트랜잭션은 시작할 때 쓰기 잠금을 잡는다. WAL 이라 다른 연결이 쓰는 중에도 읽기는 기다리지
  *       않고, 커밋한 행만 본다.
  *   <li>쓰기(insert, update, replaceEncryptedPassword, delete)는 각각 주입받은 {@link TransactionOperations}
- *       의 트랜잭션 하나다. 그 안에서는 메타데이터 SQL 만 돈다. ID, 이름 키, 버전 검사도 그 트랜잭션 안에서 한다. 실패한 쓰기는 아무것도 남기지
- *       않는다(롤백).
+ *       의 트랜잭션 하나다. 그 안에서는 메타데이터 SQL 만 돈다. ID, 이름 키, 버전, SQL 정의가 쓰는지의 검사도 그 트랜잭션 안에서 한다. 실패한 쓰기는
+ *       아무것도 남기지 않는다(롤백).
  *   <li>값은 검사하지 않고 열 형식 그대로 저장하고 돌려준다(name_key, database_type 포함). 도메인 규칙 검사는 application 의 카탈로그가
  *       한다.
  *   <li>시각은 Clock 의 시각을 UTC 고정 폭 문자열로 저장한다({@link StoreTimestamps}). 돌려주는 시각은 저장한 문자열의 시각이다.
@@ -55,6 +54,10 @@ import org.springframework.transaction.support.TransactionOperations;
  * BUSY} 다. SQL 문에서 나든 트랜잭션 시작(BEGIN IMMEDIATE, Spring 의 {@code CannotCreateTransactionException})에서
  * 나든 같다. 다른 {@link DataAccessException}, {@link TransactionException}, 읽은 행을 만들 수 없는 경우는 {@code
  * FAILED} 다. Spring 예외와 원인은 밖으로 내보내지 않는다. null 인자는 저장소에 닿기 전에 NPE 다.
+ *
+ * <p>쓰이는 접속(P2-06b)은 쓰기 전에 직접 보고 {@code IN_USE} 로 거부한다. V3 의 외래 키와 트리거는 둘째 층이다. 트랜잭션이 시작할 때 쓰기 잠금을
+ * 잡아 검사와 쓰기 사이에 다른 저장이 끼어들지 못하므로 둘째 층까지 가지 않는다. 그래도 둘째 층이 막으면 {@code FAILED} 이고 아무것도 쓰지 않는다: 결과 코드는
+ * 모든 제약에서 같아서(SQLITE_CONSTRAINT) 무엇이 막았는지 가릴 수 없다.
  *
  * <p>알려진 한계 두 가지 (P1-08b 리뷰 RA1, RA2. ADR-028 「결과」, BACKLOG P108-8):
  *
@@ -79,9 +82,6 @@ import org.springframework.transaction.support.TransactionOperations;
  */
 public final class JdbcConnectionRepository implements ConnectionRepository {
 
-  /** SQLite 의 기본 결과 코드 SQLITE_BUSY. 확장 코드(SQLITE_BUSY_SNAPSHOT 같은 것)는 아래 8 비트가 이 값이다. */
-  static final int SQLITE_BUSY = 5;
-
   private static final String SELECT_ROWS =
       "SELECT c.connection_id, c.connection_name, c.name_key, c.database_type, c.host, c.port,"
           + " c.database_name, c.username, c.encrypted_password, c.connect_timeout_millis,"
@@ -102,8 +102,13 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
   private static final String NAME_KEY_TAKEN =
       "SELECT COUNT(*) FROM database_connection WHERE name_key = :nameKey AND connection_id <> :id";
 
-  private static final String CURRENT_VERSION =
-      "SELECT row_version, created_at FROM database_connection WHERE connection_id = :id";
+  // 지금 버전이 이 접속을 쓰는 SQL 정의의 수 (P2-06b). 지난 버전의 접속은 쓰이는 것이 아니다.
+  private static final String USED_BY =
+      "SELECT COUNT(*) FROM sql_definition WHERE connection_id = :id";
+
+  private static final String CURRENT_ROW =
+      "SELECT row_version, created_at, database_type FROM database_connection"
+          + " WHERE connection_id = :id";
 
   private static final String INSERT =
       "INSERT INTO database_connection (connection_id, connection_name, name_key, database_type,"
@@ -136,7 +141,7 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
   private static final String DELETE_OPTIONS =
       "DELETE FROM database_connection_option WHERE connection_id = :id";
 
-  // 옵션 행은 외래 키의 ON DELETE CASCADE 가 지운다 (foreign_keys=ON).
+  // 옵션 행은 외래 키의 ON DELETE CASCADE 가 지운다 (foreign_keys=ON). 드라이버의 행 수에는 함께 지운 행도 들어간다.
   private static final String DELETE = "DELETE FROM database_connection WHERE connection_id = :id";
 
   private static final System.Logger LOG =
@@ -170,6 +175,12 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
    *
    * <p>감싼 DataSource 는 {@link InfrastructureProxy} 라서 트랜잭션의 연결은 풀 자체를 키로 묶인다. 그래서 같은 풀로 만든 {@link
    * JdbcClient} 가 트랜잭션 안에서 그 연결을 쓴다.
+   *
+   * <p>이 관리자의 연결은 커밋이 실패하면 롤백하고 커밋의 예외를 그대로 던진다 (P2-06b). V3 의 미룬 외래 키(정의에서 지금 버전으로)는 커밋할 때 검사하고,
+   * 어긋나면 SQLite 는 커밋을 거부한 채 트랜잭션을 열어 둔다. 그대로 두면 그 연결이 열린 트랜잭션과 쓰기 잠금을 쥔 채 풀로 돌아가고 저장소의 모든 쓰기가 실패한다.
+   * 지금 그 커밋에 닿는 코드는 없다(저장은 언제나 공개로 끝난다). Spring 의 rollbackOnCommitFailure 는 쓰지 않는다: 커밋은 됐는데 드라이버가
+   * 바로 뒤에 여는 BEGIN 이 SQLITE_BUSY 인 드문 때에(BACKLOG P108-8) 되돌릴 트랜잭션이 없어 롤백도 실패하고, Spring 은 커밋의 예외 대신
+   * 그 예외를 던져 BUSY 가 FAILED 로 바뀐다.
    *
    * @param dataSource Metadata 저장소의 풀 (JdbcClient 가 쓰는 것과 같은 DataSource)
    */
@@ -227,19 +238,22 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
         () ->
             inTransaction(
                 () -> {
-                  Optional<VersionAndCreatedAt> current =
+                  Optional<CurrentRow> current =
                       jdbcClient
-                          .sql(CURRENT_VERSION)
+                          .sql(CURRENT_ROW)
                           .param("id", id.value())
                           .query(
                               (rs, rowNum) ->
-                                  new VersionAndCreatedAt(rs.getLong(1), rs.getString(2)))
+                                  new CurrentRow(rs.getLong(1), rs.getString(2), rs.getString(3)))
                           .optional();
                   if (current.isEmpty()) {
                     throw new ConnectionStoreException(Kind.NOT_FOUND);
                   }
                   if (current.get().version() != expectedVersion) {
                     throw new ConnectionStoreException(Kind.VERSION_CONFLICT);
+                  }
+                  if (!values.databaseType().equals(current.get().databaseType())) {
+                    requireUnused(id);
                   }
                   if (count(NAME_KEY_TAKEN, id, values.nameKey()) > 0) {
                     throw new ConnectionStoreException(Kind.NAME_TAKEN);
@@ -289,9 +303,11 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
         () ->
             inTransaction(
                 () -> {
-                  if (jdbcClient.sql(DELETE).param("id", id.value()).update() == 0) {
+                  if (count(ID_EXISTS, id, null) == 0) {
                     throw new ConnectionStoreException(Kind.NOT_FOUND);
                   }
+                  requireUnused(id);
+                  jdbcClient.sql(DELETE).param("id", id.value()).update();
                   return null;
                 }));
   }
@@ -299,6 +315,13 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
   /** 쓰기 하나를 트랜잭션 하나로 돌린다. 예외가 나면 롤백한다. */
   private <T> T inTransaction(Supplier<T> work) {
     return transactions.execute(status -> work.get());
+  }
+
+  /** SQL 정의가 쓰는 접속이면 IN_USE. 쓰기 트랜잭션 안에서 쓰기 전에 부른다. */
+  private void requireUnused(ConnectionId id) {
+    if (count(USED_BY, id, null) > 0) {
+      throw new ConnectionStoreException(Kind.IN_USE);
+    }
   }
 
   private long count(String sql, ConnectionId id, String nameKey) {
@@ -372,26 +395,14 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
     }
   }
 
-  /**
-   * 저장소 작업을 돌리고 Spring 예외를 {@link ConnectionStoreException} 으로 바꾼다. 원인은 붙이지 않는다. FAILED 는 예외 클래스
-   * 이름과 SQLite 결과 코드만 남긴다(메시지는 남기지 않는다).
-   */
+  /** 저장소 작업을 돌리고 Spring 예외를 {@link ConnectionStoreException} 으로 바꾼다. */
   private static <T> T guarded(Supplier<T> work) {
-    try {
-      return work.get();
-    } catch (ConnectionStoreException expected) {
-      throw expected;
-    } catch (DataAccessException | TransactionException failure) {
-      Kind kind = classify(failure);
-      if (kind == Kind.FAILED) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "Metadata 저장소의 접속 정보 작업이 실패했다: exceptions={0}, sqliteCode={1}",
-            exceptionClasses(failure),
-            sqliteCode(failure));
-      }
-      throw new ConnectionStoreException(kind);
-    }
+    return StoreFailures.translate(
+        work,
+        LOG,
+        "접속 정보",
+        () -> new ConnectionStoreException(Kind.BUSY),
+        () -> new ConnectionStoreException(Kind.FAILED));
   }
 
   /** 저장된 행으로 행 값을 만들 수 없을 때(CHECK 를 끄고 고친 행). 값과 메시지는 남기지 않는다. */
@@ -403,43 +414,7 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
     return new ConnectionStoreException(Kind.FAILED);
   }
 
-  /** 원인 사슬 어디에든 SQLITE_BUSY 가 있으면 BUSY, 아니면 FAILED. */
-  static Kind classify(Throwable failure) {
-    for (Throwable cause : causeChain(failure)) {
-      if (cause instanceof SQLException sql && (sql.getErrorCode() & 0xff) == SQLITE_BUSY) {
-        return Kind.BUSY;
-      }
-    }
-    return Kind.FAILED;
-  }
-
-  private static List<Throwable> causeChain(Throwable failure) {
-    List<Throwable> chain = new ArrayList<>();
-    Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-    for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
-      chain.add(cause);
-    }
-    return chain;
-  }
-
-  private static String exceptionClasses(Throwable failure) {
-    List<String> names = new ArrayList<>();
-    for (Throwable cause : causeChain(failure)) {
-      names.add(cause.getClass().getName());
-    }
-    return String.join(" <- ", names);
-  }
-
-  private static String sqliteCode(Throwable failure) {
-    for (Throwable cause : causeChain(failure)) {
-      if (cause instanceof SQLException sql) {
-        return String.valueOf(sql.getErrorCode());
-      }
-    }
-    return "-";
-  }
-
-  private record VersionAndCreatedAt(long version, String createdAt) {}
+  private record CurrentRow(long version, String createdAt, String databaseType) {}
 
   /** 트랜잭션 관리자의 DataSource: 연결을 {@link BeginGuard} 로 감싼다. 트랜잭션 자원의 키는 감싸기 전의 풀이다. */
   static final class BeginGuardDataSource extends DelegatingDataSource
@@ -467,7 +442,7 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
 
   /**
    * 풀 연결의 대리 객체. {@code setAutoCommit(false)}(= BEGIN IMMEDIATE)가 실패하면 {@code setAutoCommit(true)}
-   * 로 드라이버의 autocommit 표시를 되돌린다. 나머지 호출은 그대로 넘긴다.
+   * 로 드라이버의 autocommit 표시를 되돌린다. {@code commit()} 이 실패하면 롤백한다. 둘 다 원래 예외를 던진다. 나머지 호출은 그대로 넘긴다.
    */
   static final class BeginGuard implements InvocationHandler {
 
@@ -502,6 +477,9 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
             return null;
           }
           break;
+        case "commit":
+          commit();
+          return null;
         default:
           break;
       }
@@ -523,6 +501,20 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
           beginFailed.addSuppressed(expected);
         }
         throw beginFailed;
+      }
+    }
+
+    private void commit() throws SQLException {
+      try {
+        target.commit();
+      } catch (SQLException commitFailed) {
+        try {
+          // 외래 키가 거부한 커밋은 트랜잭션을 열어 둔다. 커밋은 됐고 뒤의 BEGIN 만 실패했으면 열린 트랜잭션이 없어 이 롤백도 실패한다.
+          target.rollback();
+        } catch (SQLException rollbackFailed) {
+          commitFailed.addSuppressed(rollbackFailed);
+        }
+        throw commitFailed;
       }
     }
   }

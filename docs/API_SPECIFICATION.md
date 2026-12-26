@@ -59,14 +59,14 @@
 
 ### 오류 코드
 
-`ErrorCode`(`runtime/domain/src/main/java/com/queryhub/domain/error/ErrorCode.java`)의 24개 값과 HTTP 상태(`runtime/adapter-web/src/main/java/com/queryhub/adapter/web/common/error/ErrorHttpStatus.java`)다. 메시지는 `ErrorCode` 의 한국어 기본 문구다.
+`ErrorCode`(`runtime/domain/src/main/java/com/queryhub/domain/error/ErrorCode.java`)의 25개 값과 HTTP 상태(`runtime/adapter-web/src/main/java/com/queryhub/adapter/web/common/error/ErrorHttpStatus.java`)다. 메시지는 `ErrorCode` 의 한국어 기본 문구다.
 
 | 코드 | HTTP | 쓰임 |
 |---|---|---|
 | `INVALID_REQUEST` | 400 | 깨진 요청 (구현됨). 연결 리소스에서는 깨진 JSON, 빈 본문, 알 수 없는 속성, 크기 상한(본문 64 KiB, 문자열 값 4096 자)을 넘은 본문(P1-09) |
 | `INVALID_PARAMETER` | 400 | 값의 누락·타입·규칙 오류. 연결 리소스에서 구현됨(P1-09, `field` 가 붙는다). 데이터 API 는 계획 |
 | `PASSWORD_REQUIRED` | 400 | 새 비밀번호 없는 연결 수정이 정책에 걸렸다 (구현됨, P1-09) |
-| `SQL_REJECTED` | 400 | SQL 이 조회 전용 검사를 통과하지 못했다: SELECT 문장 하나가 아니거나 금지 함수를 부른다 (P2-05 (57ab428 (2026-12-24))). 지금은 내부 조회 유스케이스의 실패 분류에만 대응하고, SQL 을 실행하는 엔드포인트가 아직 없어 이 코드를 내는 HTTP 요청도 없다 (관리 API 의 저장·시험 실행은 계획, P2-08·P2-09). 고정된 이유 코드 14개([ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 1)를 응답에 어떻게 보일지도 그때 정한다 |
+| `SQL_REJECTED` | 400 | SQL 이 조회 전용 검사를 통과하지 못했다: SELECT 문장 하나가 아니거나 금지 함수를 부른다 (P2-05 (57ab428 (2026-12-24))). 지금은 내부 조회 유스케이스와 저장 유스케이스(P2-06b (커밋 전))의 실패 분류에만 대응하고, SQL 을 저장하거나 실행하는 엔드포인트가 아직 없어 이 코드를 내는 HTTP 요청도 없다 (관리 API 의 저장·시험 실행은 계획, P2-08·P2-09). 고정된 이유 코드 14개([ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 1)를 응답에 어떻게 보일지도 그때 정한다 |
 | `UNAUTHORIZED` | 401 | 관리자 토큰이 없거나 틀리다 (구현됨, P1-03). 데이터 API 의 API Key 실패는 계획 |
 | `FORBIDDEN` | 403 | desktop 관리 요청의 루프백·Host 검사 실패 (구현됨, P1-03). API 별 권한은 계획 |
 | `NOT_FOUND` | 404 | 없는 경로, 없는 연결 (구현됨) |
@@ -75,7 +75,8 @@
 | `NAME_TAKEN` | 409 | 같은 이름이 이미 있다 (구현됨, P1-09: 연결 이름, 대소문자 무시) |
 | `VERSION_CONFLICT` | 409 | 다른 곳에서 먼저 고쳤다. 다시 읽고 고친다 (구현됨, P1-09) |
 | `STORED_CONNECTION_INVALID` | 409 | 저장된 접속 정보가 규칙에 맞지 않는다 (구현됨, P1-09, `field` 가 붙는다) |
-| `STORED_SQL_DEFINITION_INVALID` | 409 | 저장된 SQL 정의가 규칙에 맞지 않는다 (P2-06a (커밋 전)). 지금은 코드와 상태의 대응만 있다. SQL 정의의 저장소(P2-06b)와 관리 API(P2-08)가 아직 없어 이 코드를 내는 요청도 없다 |
+| `STORED_SQL_DEFINITION_INVALID` | 409 | 저장된 SQL 정의가 규칙에 맞지 않는다 (코드는 P2-06a (361b21b (2026-12-25))). P2-06b (커밋 전)부터 저장 유스케이스가 저장된 정의나 버전을 읽을 때, 그리고 만든 시각을 읽지 못하는 정의를 고칠 때 낸다. 관리 API(P2-08)가 아직 없어 이 코드를 받는 요청은 없다 |
+| `CONNECTION_IN_USE` | 409 | SQL 정의가 쓰는 연결을 지우거나 DB 종류를 바꾸려 했다 (구현됨, P2-06b (커밋 전), 아래 「연결 리소스」) |
 | `PASSWORD_KEY_UNKNOWN` | 409 | 저장된 비밀번호를 암호화한 마스터 키가 없다 (구현됨, P1-09) |
 | `PASSWORD_DAMAGED` | 409 | 저장된 비밀번호를 복호화하지 못했다 (구현됨, P1-09) |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | 지원하지 않는 Content-Type (구현됨) |
@@ -88,7 +89,7 @@
 | `STORE_BUSY` | 503 | 저장소가 사용 중이다. 잠시 뒤 다시 시도한다 (구현됨, P1-09) |
 | `QUERY_TIMEOUT` | 504 | 쿼리·API timeout (계획) |
 
-코드와 상태의 대응은 24개 모두 구현됐다(P2-06a 에서 `STORED_SQL_DEFINITION_INVALID` 를, P2-05 에서 `SQL_REJECTED` 를, P1-09 에서 관리 리소스 코드 여덟 개 `NAME_TAKEN`, `VERSION_CONFLICT`, `STORE_BUSY`, `STORE_FAILED`, `PASSWORD_REQUIRED`, `STORED_CONNECTION_INVALID`, `PASSWORD_KEY_UNKNOWN`, `PASSWORD_DAMAGED` 를 더했다, [ADR-029](ADR/ADR-029-connection-admin-api.md)). 「계획」은 그 코드를 내는 기능이 아직 없다는 뜻이다. 앞의 넷은 다른 리소스도 쓸 수 있는 일반 이름이고, 연결 리소스의 응답 메시지는 표의 기본 문구가 아니라 연결용 고정 문구다. 503 은 WARN 한 줄(스택 트레이스 없음), 그 밖의 5xx 는 ERROR 와 예외, 4xx 는 INFO 로 남는다(`GlobalExceptionHandler`). 컨테이너 오류의 HTTP 상태를 코드로 바꿀 때는 404, 405, 415 가 각자의 코드가 되고, 그 밖의 4xx 는 `INVALID_REQUEST`, 나머지는 `INTERNAL_ERROR` 가 된다(`ErrorHttpStatus`).
+코드와 상태의 대응은 25개 모두 구현됐다(P2-06b 에서 `CONNECTION_IN_USE` 를, P2-06a 에서 `STORED_SQL_DEFINITION_INVALID` 를, P2-05 에서 `SQL_REJECTED` 를, P1-09 에서 관리 리소스 코드 여덟 개 `NAME_TAKEN`, `VERSION_CONFLICT`, `STORE_BUSY`, `STORE_FAILED`, `PASSWORD_REQUIRED`, `STORED_CONNECTION_INVALID`, `PASSWORD_KEY_UNKNOWN`, `PASSWORD_DAMAGED` 를 더했다, [ADR-029](ADR/ADR-029-connection-admin-api.md)). 「계획」은 그 코드를 내는 기능이 아직 없다는 뜻이다. 앞의 넷은 다른 리소스도 쓸 수 있는 일반 이름이고, 연결 리소스의 응답 메시지는 표의 기본 문구가 아니라 연결용 고정 문구다. 503 은 WARN 한 줄(스택 트레이스 없음), 그 밖의 5xx 는 ERROR 와 예외, 4xx 는 INFO 로 남는다(`GlobalExceptionHandler`). 컨테이너 오류의 HTTP 상태를 코드로 바꿀 때는 404, 405, 415 가 각자의 코드가 되고, 그 밖의 4xx 는 `INVALID_REQUEST`, 나머지는 `INTERNAL_ERROR` 가 된다(`ErrorHttpStatus`).
 
 ### X-Request-Id
 
@@ -243,7 +244,13 @@
 - **새 비밀번호 없는 PUT (ADR-028 결정 4).** 종류·호스트·포트·사용자가 바뀌거나 TLS 모드가 약해지면 400 `PASSWORD_REQUIRED` 이고 아무것도 쓰지 않는다. 옵션을 지우면 드라이버 기본값(PostgreSQL `prefer`, MariaDB `disable`, Oracle `disable`, SQL Server `verify-full`)으로 옮긴 것으로 본다. 데이터베이스 이름, TLS 가 아닌 옵션, 같거나 강한 TLS 모드만 바꾸면 200 이다(비밀번호를 다시 암호화한다). 이름, 접속 제한 시간, 풀 크기, 사용 여부만 바꾸면 저장된 암호문이 그대로다.
 - **호스트는 문자열로 비교한다 (P108-3).** 대소문자(`DB-01` 과 `db-01`), IPv6 표기(`::1` 과 `0:0:0:0:0:0:0:1`), 같은 서버의 다른 이름이나 주소로만 바꿔도 「호스트가 바뀐 것」이라 비밀번호를 함께 보내야 한다. 실패 닫힘이고 설계대로다. 반대로 같은 이름이 DNS 에서 다른 주소로 풀리는 것은 이 비교로 막지 못한다.
 - **동시성.** PUT 의 `version` 이 저장된 버전과 다르면 409 `VERSION_CONFLICT` 이고 아무것도 쓰지 않는다. 다시 GET 한 뒤 고친다. DELETE 는 버전을 보지 않으므로 다른 사람이 방금 고친 연결도 지운다.
-- **드문 503.** 쓰기 중의 `NAME_TAKEN`, `VERSION_CONFLICT`, `NOT_FOUND` 가 드물게 503 `STORE_BUSY` 로 보일 수 있다. 롤백 순간에 다른 프로세스(예: 저장소 파일을 연 `sqlite3`)가 쓰기 잠금을 5 초보다 오래 쥐었을 때이고 아무것도 쓰이지 않았다(ADR-028 「결과」, P108-8). 커밋된 쓰기가 같은 창에서 503 으로 보고될 수도 있으므로 503 뒤에는 GET 으로 상태를 확인한다.
+- **SQL 정의가 쓰는 연결 (P2-06b (커밋 전), 사람의 결정 R8·Q2·Q6).** 지금 버전이 이 연결을 쓰는 SQL 정의가 하나라도 있으면 DELETE 와 `type` 을 바꾸는 PUT 은 409 `CONNECTION_IN_USE` 이고 아무것도 쓰지 않는다. 열린 접속 풀도 그대로다.
+  - 응답은 고정 문구뿐이다: 「SQL 정의가 이 접속 정보를 쓰고 있어서 삭제하거나 DB 종류를 바꿀 수 없습니다. 먼저 그 SQL 정의를 삭제하거나 다른 접속 정보를 쓰도록 고치세요.」 어느 정의가 쓰는지는 말하지 않는다. `field` 도 없다.
+  - `type` 이 그대로인 PUT 은 전과 같다. 쓰이지 않는 연결은 지울 수 있고 종류도 바꿀 수 있다.
+  - DELETE 의 답의 순서: 없는 id 404 → 409 `CONNECTION_IN_USE`.
+  - PUT 의 답의 순서: 없는 id 404 → 버전 409 `VERSION_CONFLICT` → 새 비밀번호가 없으면 400 `PASSWORD_REQUIRED` → 409 `CONNECTION_IN_USE` → 이름 409 `NAME_TAKEN`. 종류가 바뀌면 비밀번호가 필요하므로, 쓰이는 연결의 종류를 비밀번호 없이 바꾸는 PUT 은 400 이 먼저다. 409 는 비밀번호를 함께 보낸 다음에 나온다.
+  - 검사는 구현됐지만(P2-06b (커밋 전)) SQL 정의를 만드는 API(P2-08)가 아직 없다. 그 전에는 정의가 생기지 않으므로 이 답을 받는 요청이 없다.
+- **드문 503.** 쓰기 중의 `NAME_TAKEN`, `VERSION_CONFLICT`, `NOT_FOUND`, `CONNECTION_IN_USE` 가 드물게 503 `STORE_BUSY` 로 보일 수 있다. 롤백 순간에 다른 프로세스(예: 저장소 파일을 연 `sqlite3`)가 쓰기 잠금을 5 초보다 오래 쥐었을 때이고 아무것도 쓰이지 않았다(ADR-028 「결과」, P108-8). 커밋된 쓰기가 같은 창에서 503 으로 보고될 수도 있으므로 503 뒤에는 GET 으로 상태를 확인한다.
 
 오류 (모두 공통 오류 형식):
 
@@ -264,6 +271,7 @@
 | 매핑하지 않은 메서드 | 405 | `METHOD_NOT_ALLOWED` | 없음 |
 | 같은 이름(대소문자 무시) | 409 | `NAME_TAKEN` | 없음 |
 | 버전이 다름 | 409 | `VERSION_CONFLICT` | 없음 |
+| SQL 정의가 쓰는 연결의 DELETE, 그 연결의 `type` 을 바꾸는 PUT | 409 | `CONNECTION_IN_USE` | 없음 |
 | 저장된 행이 규칙을 어김 | 409 | `STORED_CONNECTION_INVALID` | 어긴 필드 |
 | 저장된 비밀번호의 키가 없음 | 409 | `PASSWORD_KEY_UNKNOWN` | 없음 |
 | 저장된 비밀번호를 복호화하지 못함 | 409 | `PASSWORD_DAMAGED` | 없음 |

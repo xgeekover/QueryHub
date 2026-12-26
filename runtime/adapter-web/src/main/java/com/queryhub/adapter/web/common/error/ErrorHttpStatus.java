@@ -75,6 +75,7 @@ public final class ErrorHttpStatus {
       case UNSUPPORTED_MEDIA_TYPE -> HttpStatus.UNSUPPORTED_MEDIA_TYPE;
       case NAME_TAKEN,
           VERSION_CONFLICT,
+          CONNECTION_IN_USE,
           STORED_CONNECTION_INVALID,
           PASSWORD_KEY_UNKNOWN,
           PASSWORD_DAMAGED,

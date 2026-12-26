@@ -8,7 +8,8 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Metadata 저장소의 시각 문자열 (V1 app_setting, V2 database_connection 의 created_at, updated_at).
+ * Metadata 저장소의 시각 문자열 (app_setting 과 database_connection 의 created_at·updated_at, sql_definition 의
+ * created_at, sql_definition_version 의 saved_at).
  *
  * <p>UTC 의 고정 폭 문자열 {@value #PATTERN} (마이크로초까지, 예: 2026-01-02T03:04:05.123456Z)이다. 사전순이 시간순이고
  * 마이그레이션의 GLOB 검사가 형식을 지킨다. 저장소 구현은 Clock 의 {@code Instant} 를 이 문자열로 바꿔 바인딩한다. 날짜 객체를 바인딩하지 않는다:

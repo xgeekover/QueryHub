@@ -23,6 +23,8 @@ public final class ConnectionStoreException extends RuntimeException {
     NAME_TAKEN("저장소에 같은 이름 키의 접속 정보가 이미 있다."),
     /** 행의 버전이 기대한 버전과 다르다: 그 사이에 다른 곳에서 고쳤다 (update). */
     VERSION_CONFLICT("저장소의 접속 정보 버전이 기대한 버전과 다르다."),
+    /** SQL 정의가 쓰는 행이라서 지우거나 DB 종류를 바꿀 수 없다 (update, delete). */
+    IN_USE("SQL 정의가 저장소의 그 접속 정보를 쓴다."),
     /** 잠금 대기 시간(busy_timeout) 안에 저장소 잠금을 얻지 못했다 (SQLITE_BUSY, 트랜잭션 시작 포함). */
     BUSY("저장소가 잠겨 있어 대기 시간 안에 작업하지 못했다."),
     /** 위의 어느 것도 아닌 저장소 실패 (입출력 오류, 디스크 부족, 손상된 파일, 이름 키 밖의 제약 위반 같은 것). */

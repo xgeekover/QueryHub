@@ -1,4 +1,12 @@
 // application: 유스케이스와 포트. domain 에만 의존하는 순수 Java 모듈이다.
+plugins {
+    // 포트의 계약 시험(src/testFixtures). 메모리 구현과 진짜 어댑터가 같은 시험을 돌린다 (P2-06b).
+    id 'java-test-fixtures'
+}
+
 dependencies {
     api project(':domain')
+
+    testFixturesImplementation libs.junit.jupiter
+    testFixturesImplementation libs.assertj.core
 }

@@ -217,9 +217,10 @@ class StoreBootstrapTest {
           DriverManager.getConnection(
               layout.plainJdbcUrl() + "?synchronous=OFF&busy_timeout=100")) {
         assertThat(StorePragmas.mismatches(weakened))
-            .as("URL 옵션이 없는 연결은 foreign_keys 도 기본값(0)이다")
+            .as("URL 옵션이 없는 연결은 foreign_keys 와 secure_delete 도 기본값(0)이다")
             .containsExactly(
                 "foreign_keys=0 (기대 1)",
+                "secure_delete=0 (기대 1)",
                 "synchronous=0 (기대 2, FULL)",
                 "busy_timeout=100 (기대 5000)");
         assertThatThrownBy(() -> StorePragmas.verify(weakened, "풀 연결 1/4"))

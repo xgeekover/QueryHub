@@ -31,6 +31,8 @@ import org.junit.jupiter.api.Test;
  *   <li>V1 은 app_setting 을 만들고 시드 행을 넣지 않는다.
  *   <li>V2 는 database_connection 과 database_connection_option 을 만들고(P1-08b F1) 시드 행을 넣지 않는다. 원시
  *       JDBC URL 열과 쿼리 제한 시간 열은 없다.
+ *   <li>V3 은 sql_definition, sql_definition_version, sql_parameter 와 그 인덱스, 트리거를 만들고(P2-06b AC10)
+ *       시드 행을 넣지 않는다. 테이블에는 rowid 가 없고 CHECK 에는 모두 이름이 있다.
  * </ul>
  *
  * <p>검사 함수는 고의로 틀린 입력에서도 실패하는지 같은 클래스에서 확인한다(규칙이 비어 있지 않다는 증거).
@@ -51,6 +53,17 @@ class MigrationScriptConventionTest {
       Pattern.compile(
           "(?i)\\bENGINE\\b|\\bCHARSET\\b|\\bCHARACTER\\s+SET\\b|\\bCOLLATE\\s*=?\\s*utf8mb4\\w*"
               + "|\\bAUTO_INCREMENT\\b|\\bON\\s+DUPLICATE\\s+KEY\\b");
+
+  /** 문장을 나누는 데 쓰는 토막: 주석, 문자열, 따옴표 이름, 낱말, 공백, 그 밖의 글자 하나. */
+  private static final Pattern TOKEN =
+      Pattern.compile(
+          "(?s)(?<comment>--[^\\n]*|/\\*.*?(?:\\*/|\\z))"
+              + "|'[^']*+(?:''[^']*+)*+'|\"[^\"]*+(?:\"\"[^\"]*+)*+\"|`[^`]*`|\\[[^\\]]*\\]"
+              + "|\\w+|\\s+|.");
+
+  /** CREATE 문이 만드는 것: (UNIQUE) 종류와 이름. */
+  private static final Pattern CREATED =
+      Pattern.compile("(?s)^\\s*CREATE\\s+((?:UNIQUE\\s+)?(?:TABLE|INDEX|TRIGGER)\\s+\\w+).*");
 
   private static Path migrationDirectory;
   private static List<Path> scripts;
@@ -80,7 +93,10 @@ class MigrationScriptConventionTest {
 
     assertThat(namingViolations(names)).isEmpty();
     assertThat(names)
-        .containsExactly("V1__create_app_setting.sql", "V2__create_database_connection.sql");
+        .containsExactly(
+            "V1__create_app_setting.sql",
+            "V2__create_database_connection.sql",
+            "V3__create_sql_definition.sql");
   }
 
   @Test
@@ -92,7 +108,7 @@ class MigrationScriptConventionTest {
       assertThat(serverOnlySyntax(sql)).as(script.getFileName().toString()).isEmpty();
       createTables += createTableStatements(sql).size();
     }
-    assertThat(createTables).as("검사한 CREATE TABLE 수 (V1 1 개, V2 2 개)").isEqualTo(3);
+    assertThat(createTables).as("검사한 CREATE TABLE 수 (V1 1 개, V2 2 개, V3 3 개)").isEqualTo(6);
   }
 
   @Test
@@ -153,6 +169,114 @@ class MigrationScriptConventionTest {
         .as("V2 의 시각 GLOB 은 V1 과 같다")
         .hasSize(2)
         .containsOnly(timestampGlobs(v1).get(0));
+  }
+
+  @Test
+  void thirdMigrationCreatesTheSqlDefinitionTablesIndexesAndTriggersWithoutSeedRows()
+      throws IOException {
+    String sql = script("V3__create_sql_definition.sql");
+    List<String> statements = statements(sql);
+
+    // 문장이 모두 CREATE 다: INSERT 도, 트리거 본문에서 잘려 나온 조각도 없다.
+    assertThat(statements.stream().map(MigrationScriptConventionTest::created).toList())
+        .containsExactly(
+            "TABLE sql_definition",
+            "UNIQUE INDEX uq_sql_definition_code",
+            "INDEX ix_sql_definition_connection",
+            "TABLE sql_definition_version",
+            "TABLE sql_parameter",
+            "TRIGGER tr_sql_definition_insert",
+            "TRIGGER tr_sql_definition_update",
+            "TRIGGER tr_sql_definition_version_insert",
+            "TRIGGER tr_sql_parameter_insert",
+            "TRIGGER tr_sql_definition_version_update",
+            "TRIGGER tr_sql_parameter_update",
+            "TRIGGER tr_sql_definition_version_delete",
+            "TRIGGER tr_sql_parameter_delete",
+            "TRIGGER tr_database_connection_type",
+            "TRIGGER tr_database_connection_id",
+            "TRIGGER tr_database_connection_delete",
+            "TRIGGER tr_database_connection_insert");
+    assertThat(createTableStatements(sql))
+        .allSatisfy(
+            table -> {
+              assertThat(table).containsPattern("\\)\\s*STRICT, WITHOUT ROWID\\s*$");
+              String prefix = "CONSTRAINT ck_" + created(table).substring("TABLE ".length()) + "_";
+              assertThat(count(table, "\\bCHECK\\s*\\("))
+                  .as("CHECK 에는 모두 이름이 있다 (뒤의 마이그레이션이 이름으로 뺀다)")
+                  .isPositive()
+                  .isEqualTo(count(table, prefix + "[a-z_]+\\s+CHECK\\s*\\("));
+            });
+    assertThat(statements.stream().filter(statement -> statement.contains("CREATE TRIGGER")))
+        .hasSize(12)
+        .allSatisfy(
+            trigger ->
+                assertThat(trigger)
+                    .containsPattern(
+                        "(?s)\\bBEFORE\\s+(?:INSERT|UPDATE|DELETE)\\b.*\\sON\\s+(\\w+)\\s.*"
+                            + "BEGIN\\s+SELECT RAISE\\(ABORT, '\\1: [a-z ]+ refused, [^';]+'\\);\\s+END$"));
+
+    String v2 = script("V2__create_database_connection.sql");
+    assertThat(checkOf(sql, "definition_id").replace("definition_id", "connection_id"))
+        .as("ID 의 CHECK 는 V2 와 같다")
+        .isEqualTo(checkOf(v2, "connection_id"));
+    assertThat(checkOf(sql, "database_type"))
+        .as("DB 종류의 목록은 V2 와 같다")
+        .isEqualTo(checkOf(v2, "database_type"));
+    for (String time : List.of("created_at", "saved_at")) {
+      assertThat(checkOf(sql, time).replace(time, "created_at"))
+          .as("시각의 CHECK 는 V2 와 같다: %s", time)
+          .isEqualTo(checkOf(v2, "created_at"));
+    }
+    for (String flag : List.of("enabled", "required", "multiple")) {
+      assertThat(checkOf(sql, flag).replace(flag, "enabled"))
+          .as("0/1 열의 CHECK 는 V2 와 같다: %s", flag)
+          .isEqualTo(checkOf(v2, "enabled"));
+    }
+  }
+
+  @Test
+  void statementSplitterKeepsTriggerBodiesStringsAndNamesWhole() {
+    String sql =
+        """
+        -- CREATE TRIGGER c BEGIN; it's a comment; END;
+        CREATE TABLE t (a TEXT DEFAULT 'x;y -- ''z''') STRICT; /* 'a; END;
+        */ CREATE TRIGGER r BEFORE DELETE ON t
+        WHEN CASE WHEN OLD.a = ';' THEN 1 ELSE 0 END
+        BEGIN
+          -- END;
+          SELECT CASE WHEN OLD.a = 'END;' THEN RAISE(ABORT, 'no; END; it''s /* kept */') END;
+          INSERT INTO t VALUES (";"); /* ; END; */
+        end;
+        CREATE TEMP TRIGGER s AFTER INSERT ON t BEGIN SELECT 1; END;
+        CREATE INDEX trigger_a ON t (a);
+        SELECT [;], `;` FROM t
+        """;
+
+    List<String> statements = statements(sql);
+
+    assertThat(statements).hasSize(5);
+    assertThat(statements.get(0).strip())
+        .isEqualTo("CREATE TABLE t (a TEXT DEFAULT 'x;y -- ''z''') STRICT");
+    assertThat(statements.get(1).strip())
+        .startsWith("CREATE TRIGGER r BEFORE DELETE")
+        .contains("RAISE(ABORT, 'no; END; it''s /* kept */') END;")
+        .contains("VALUES (\";\");")
+        .doesNotContain("-- END")
+        .endsWith("end");
+    assertThat(statements.get(2).strip())
+        .isEqualTo("CREATE TEMP TRIGGER s AFTER INSERT ON t BEGIN SELECT 1; END");
+    assertThat(statements.get(3).strip()).isEqualTo("CREATE INDEX trigger_a ON t (a)");
+    assertThat(statements.get(4).strip()).isEqualTo("SELECT [;], `;` FROM t");
+    // 트리거 뒤의 테이블도 규칙을 지나치지 못한다.
+    assertThat(
+            strictViolations(
+                "CREATE TRIGGER r AFTER INSERT ON t BEGIN SELECT ';END;'; END;"
+                    + " CREATE TABLE u (id INTEGER);"))
+        .hasSize(1);
+    // END 가 없는 트리거는 뒤의 문장을 삼킨다. 만드는 것의 목록이 달라지므로 드러난다.
+    assertThat(statements("CREATE TRIGGER r AFTER INSERT ON t BEGIN SELECT 1; SELECT 2; SELECT 3;"))
+        .hasSize(1);
   }
 
   @Test
@@ -265,15 +389,81 @@ class MigrationScriptConventionTest {
     return statements(sql).stream().filter(s -> CREATE_TABLE.matcher(s).matches()).toList();
   }
 
-  /** 주석(-- 줄 주석, 블록 주석)을 지우고 세미콜론으로 나눈 비어 있지 않은 문장들. */
+  private static String script(String name) throws IOException {
+    return Files.readString(migrationDirectory.resolve(name), StandardCharsets.UTF_8);
+  }
+
+  /** CREATE 문이 만드는 것 (예: "TABLE app_setting"). CREATE 문이 아니면 문장 그대로. */
+  private static String created(String statement) {
+    Matcher matcher = CREATED.matcher(statement);
+    return matcher.matches() ? matcher.group(1).replaceAll("\\s+", " ") : statement;
+  }
+
+  /** 열 이름으로 시작하거나 그 열의 길이로 시작하는 CHECK 의 식 (공백을 하나로 줄인 글). 스크립트에 하나만 있거나 모두 같아야 한다. */
+  private static String checkOf(String sql, String column) {
+    String text = String.join(";", statements(sql)).replaceAll("\\s+", " ");
+    Matcher start =
+        Pattern.compile("CHECK \\((?=(?:length\\(CAST\\()?" + column + " )").matcher(text);
+    Set<String> found = new TreeSet<>();
+    while (start.find()) {
+      int depth = 1;
+      int end = start.end();
+      while (depth > 0) {
+        char c = text.charAt(end++);
+        depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+      }
+      found.add(text.substring(start.end(), end - 1));
+    }
+    assertThat(found).as("%s 의 CHECK", column).hasSize(1);
+    return found.iterator().next();
+  }
+
+  private static int count(String text, String regex) {
+    return (int) Pattern.compile(regex).matcher(text).results().count();
+  }
+
+  /**
+   * 주석을 지우고 세미콜론으로 나눈 비어 있지 않은 문장들. 문자열과 따옴표 이름 안의 세미콜론에서는 나누지 않는다. CREATE TRIGGER 는 본문의 세미콜론을 지나,
+   * 세미콜론 바로 뒤에 온 END 의 세미콜론에서 끝난다 (CASE 의 END 앞에는 세미콜론이 올 수 없다).
+   */
   private static List<String> statements(String sql) {
-    String withoutComments = sql.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("--[^\\n]*", " ");
     List<String> statements = new ArrayList<>();
-    for (String statement : withoutComments.split(";")) {
-      if (!statement.isBlank()) {
-        statements.add(statement);
+    StringBuilder statement = new StringBuilder();
+    List<String> tokens = new ArrayList<>();
+    Matcher matcher = TOKEN.matcher(sql);
+    while (matcher.find()) {
+      String token = matcher.group();
+      if (matcher.group("comment") != null) {
+        statement.append(' ');
+      } else if (token.equals(";") && !isOpenTrigger(tokens)) {
+        addStatement(statements, statement);
+        tokens.clear();
+      } else {
+        statement.append(token);
+        if (!token.isBlank()) {
+          tokens.add(token.toUpperCase(Locale.ROOT));
+        }
       }
     }
+    addStatement(statements, statement);
     return statements;
+  }
+
+  /** 지금까지의 토막이 CREATE TRIGGER 이고 아직 "; END" 로 끝나지 않았으면 true. */
+  private static boolean isOpenTrigger(List<String> tokens) {
+    int size = tokens.size();
+    boolean trigger =
+        size > 2
+            && tokens.get(0).equals("CREATE")
+            && (tokens.get(1).equals("TRIGGER")
+                || (tokens.get(1).startsWith("TEMP") && tokens.get(2).equals("TRIGGER")));
+    return trigger && !(tokens.get(size - 1).equals("END") && tokens.get(size - 2).equals(";"));
+  }
+
+  private static void addStatement(List<String> statements, StringBuilder statement) {
+    if (!statement.toString().isBlank()) {
+      statements.add(statement.toString());
+    }
+    statement.setLength(0);
   }
 }

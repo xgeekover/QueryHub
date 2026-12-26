@@ -40,7 +40,8 @@ class StoreRulesTest {
     assertThat(layout.jdbcUrl())
         .isEqualTo(
             "jdbc:sqlite:/srv/queryhub/data/queryhub.db?journal_mode=WAL&synchronous=FULL"
-                + "&foreign_keys=true&busy_timeout=5000&transaction_mode=IMMEDIATE&open_mode=2");
+                + "&foreign_keys=true&secure_delete=true&busy_timeout=5000"
+                + "&transaction_mode=IMMEDIATE&open_mode=2");
     assertThat(layout.plainJdbcUrl()).isEqualTo("jdbc:sqlite:/srv/queryhub/data/queryhub.db");
     assertThat(layout.journalFile()).isEqualTo(DIR.resolve("queryhub.db-journal"));
   }
@@ -52,13 +53,14 @@ class StoreRulesTest {
   void openModeIsOnlyInTheRuntimeUrlAndIsAManagedKey() {
     assertThat(StoreLayout.URL_OPTIONS)
         .isEqualTo(
-            "journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000"
-                + "&transaction_mode=IMMEDIATE");
+            "journal_mode=WAL&synchronous=FULL&foreign_keys=true&secure_delete=true"
+                + "&busy_timeout=5000&transaction_mode=IMMEDIATE");
     assertThat(StorePragmas.MANAGED_KEYS)
         .containsExactly(
             "journal_mode",
             "synchronous",
             "foreign_keys",
+            "secure_delete",
             "busy_timeout",
             "transaction_mode",
             "open_mode");

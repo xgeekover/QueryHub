@@ -17,8 +17,8 @@ import org.springframework.http.HttpStatusCode;
 class ErrorHttpStatusTest {
 
   /**
-   * 계약표 (design-brief 5.2, 프로토콜 코드, 관리 API 리소스 코드 P1-09 F6, SQL 검사 코드 P2-05, SQL 정의 코드 P2-06a).
-   * 24개다. 코드를 더하면 여기에도 더해야 테스트가 통과한다.
+   * 계약표 (design-brief 5.2, 프로토콜 코드, 관리 API 리소스 코드 P1-09 F6, SQL 검사 코드 P2-05, SQL 정의 코드 P2-06a, 쓰이는
+   * 접속 정보 P2-06b). 25개다. 코드를 더하면 여기에도 더해야 테스트가 통과한다.
    */
   private static final Map<ErrorCode, Integer> CONTRACT =
       Map.ofEntries(
@@ -38,6 +38,7 @@ class ErrorHttpStatusTest {
           entry(ErrorCode.UNSUPPORTED_MEDIA_TYPE, 415),
           entry(ErrorCode.NAME_TAKEN, 409),
           entry(ErrorCode.VERSION_CONFLICT, 409),
+          entry(ErrorCode.CONNECTION_IN_USE, 409),
           entry(ErrorCode.PASSWORD_REQUIRED, 400),
           entry(ErrorCode.STORE_BUSY, 503),
           entry(ErrorCode.STORE_FAILED, 500),
@@ -58,6 +59,7 @@ class ErrorHttpStatusTest {
           entry(Kind.PASSWORD_REQUIRED, entry(ErrorCode.PASSWORD_REQUIRED, 400)),
           entry(Kind.NAME_TAKEN, entry(ErrorCode.NAME_TAKEN, 409)),
           entry(Kind.VERSION_CONFLICT, entry(ErrorCode.VERSION_CONFLICT, 409)),
+          entry(Kind.CONNECTION_IN_USE, entry(ErrorCode.CONNECTION_IN_USE, 409)),
           entry(Kind.STORE_BUSY, entry(ErrorCode.STORE_BUSY, 503)),
           entry(Kind.STORE_FAILED, entry(ErrorCode.STORE_FAILED, 500)),
           entry(Kind.STORED_CONNECTION_INVALID, entry(ErrorCode.STORED_CONNECTION_INVALID, 409)),
@@ -75,7 +77,7 @@ class ErrorHttpStatusTest {
 
   @Test
   void contractCoversExactlyTheDefinedCodes() {
-    assertThat(ErrorCode.values()).hasSize(24);
+    assertThat(ErrorCode.values()).hasSize(25);
     assertThat(CONTRACT.keySet()).containsExactlyInAnyOrder(ErrorCode.values());
   }
 
@@ -103,12 +105,21 @@ class ErrorHttpStatusTest {
         .isEqualTo(400);
   }
 
-  /** P2-06a: SQL 정의의 거부는 모두 사용자가 고칠 수 있는 400 이다. */
+  /** P2-06a, P2-06b: SQL 정의의 실패 분류마다 HTTP 상태. 사용자가 고칠 수 있는 값은 400, 저장된 상태 때문이면 409 다. */
   @ParameterizedTest
   @EnumSource(SqlDefinitionException.Kind.class)
-  void aRefusedSqlDefinitionIsABadRequest(SqlDefinitionException.Kind kind) {
-    assertThat(kind.errorCode()).isEqualTo(ErrorCode.INVALID_PARAMETER);
-    assertThat(ErrorHttpStatus.of(kind.errorCode()).value()).isEqualTo(400);
+  void everySqlDefinitionFailureKindHasItsStatus(SqlDefinitionException.Kind kind) {
+    int expected =
+        switch (kind) {
+          case INVALID_DEFINITION, INVALID_PARAMETER_DEFINITION, PARAMETER_MISMATCH, SQL_REJECTED ->
+              400;
+          case NOT_FOUND -> 404;
+          case CODE_TAKEN, VERSION_CONFLICT, STORED_DEFINITION_INVALID -> 409;
+          case STORE_FAILED -> 500;
+          case STORE_BUSY -> 503;
+        };
+
+    assertThat(ErrorHttpStatus.of(kind.errorCode()).value()).isEqualTo(expected);
   }
 
   @Test

@@ -10,9 +10,68 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 
 Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 「Phase 계획」에, 태스크 분할(P2-03–P2-11)은 같은 문서의 「Phase 2 태스크」에 있다. Phase 2 의 계획은 P2-02 다음에 사람에게 먼저 보였고, 사람이 2026-12-19 에 분할과 결정 R0–R15 를 모두 권장안대로 정했다(「권장안대로 진행해줘.」, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-16). 그 전에 Phase 1 보고 「다음 단계」 3 의 사람의 검토(제안 상태였던 ADR 15 건, 「사람이 고를 것」 다섯)도 2026-12-19 에 사람이 모두 권장안대로 정했다(AR-15). P2-01 과 P2-02 는 Phase 2 의 범위가 아니라 후속이다(P0-D 뒤의 P1-01 과 같다).
 
-#### P2-06a 저장하는 SQL 정의의 도메인 규칙, SQL 검사기의 줄 바꿈과 탭, P2-05 의 후속 (커밋 전)
+#### P2-06b SQL 정의의 저장 (커밋 전)
 
-태스크 T-20261224-221404-dd81. Phase 2 의 넷째 범위 태스크 P2-06(SQL 정의의 저장)을 둘로 나눈 앞쪽이다(R0 이 허용한다). P2-06a 는 저장하는 SQL 정의의 도메인 규칙과 P2-05 의 후속이고, P2-06b 는 Flyway V3, 저장소, 저장 유스케이스, 409 다. 「추가」의 도메인 규칙을 부르는 운영 코드는 아직 없다. 지금 있는 조회 경로의 동작은 「수정」의 넷만 바뀐다. 새 의존성은 없다.
+태스크 T-20261225-140442-dcc7. P2-06(SQL 정의의 저장)의 뒤쪽이고 P2-06a 의 도메인 규칙을 처음 쓰는 코드다. SQL 정의를 Metadata 저장소에 두고, 저장할 때마다 SQL 을 검사하고, 바뀌지 않는 버전을 하나씩 남긴다. 결정과 까닭은 새 [ADR-039](docs/ADR/ADR-039-sql-definition-storage.md)에 있다. SQL 정의의 HTTP 엔드포인트는 아직 없어서(P2-08) 떠 있는 앱에서 저장을 부르는 곳은 없다. 지금 앱에서 달라지는 것은 스키마 V3, 로거의 고정, SQL 검사기의 고침 하나(「수정」), 그리고 정의가 있을 때의 연결 관리 API 의 두 경우다. 새 라이브러리는 없다: adapter-metadata 가 웹 모듈이 이미 싣는 Jackson(`jackson-databind`)을 직접 선언했고, 버전은 Spring Boot 가 정한다.
+
+##### 추가
+
+- Flyway V3 `V3__create_sql_definition.sql`: SQL 정의 `sql_definition`, 저장할 때마다 하나씩 느는 버전 `sql_definition_version`, 버전의 파라미터 `sql_parameter`. 규칙은 데이터베이스가 지킨다. 트리거가 지키는 것은 외래 키의 설정과 관계없이, 런타임이 아닌 도구로 써도 맞다(트리거를 끄거나 지우지 않는 한): 공개한 버전과 그 파라미터는 고치거나 직접 지울 수 없고, 정의가 쓰는 연결은 DELETE 로 지우거나 DB 종류를 바꿀 수 없고, 연결의 ID 는 바뀌지 않는다. 외래 키가 지키는 것은 SQLite 가 그 검사를 할 때만 맞다(ADR-039 결정 3). 런타임은 늘 검사한다. 정의를 지우면 버전과 파라미터도 지워진다. 정의는 파라미터까지 모두 있고 적힌 DB 종류가 연결의 종류와 같은 다음 버전으로만 바뀐다. 대소문자만 다른 코드는 하나만 둔다. V1 과 V2 는 그대로다. 열과 규칙은 [docs/ERD.md](docs/ERD.md)에 있다.
+- 저장 유스케이스 `SqlDefinitionCatalog`(application): SQL 정의를 만들고, 읽고, 고치고, 지우고, 버전을 읽는다. 저장은 값의 규칙, (고칠 때) 정의와 버전, 연결과 그 DB 종류, SQL 검사기, 파라미터의 일치, 쓰기의 차례이고 하나라도 걸리면 아무것도 쓰지 않는다. 설명만 바뀌어도 검사하고 버전이 하나 는다. 검사하는 동안 연결의 DB 종류가 바뀌면 새 종류로 한 번 다시 검사하고, 또 바뀌면 503 `STORE_BUSY` 다. 그사이 지워진 연결은 400(필드 `connectionId`)이다.
+- SQL 정의의 저장소: 포트 `SqlDefinitionRepository`(application)와 구현 `JdbcSqlDefinitionRepository`(adapter-metadata). 분류할 실패는 모두 쓰기 트랜잭션 안에서 쓰기 전에 본다. 실패하면 아무것도 남지 않는다. 읽기는 트랜잭션 없는 문장 하나이고, 파라미터가 많아도 SQL 원문은 한 번만 읽는다. 정의와 버전의 목록은 SQL 과 파라미터를 읽지 않는다.
+- 저장 파일이 밖에서 망가졌을 때: 규칙을 어긴 정의나 버전을 읽으면 필드와 파라미터의 자리만 담은 409 `STORED_SQL_DEFINITION_INVALID` 다. 목록은 그대로 나오고, 보이는 값이 규칙을 어긴 정의만 ID 와 버전만 보인다. 그런 정의도 고치거나 지울 수 있다. 만든 시각을 읽지 못하는 정의만은 저장해도 그 시각이 고쳐지지 않으므로 고치기를 거부하고, 지우는 길만 있다.
+- 오류 코드 `CONNECTION_IN_USE`(409). SQL 정의가 쓰는 연결의 삭제와 DB 종류 변경을 거부한다(사람의 결정 R8·Q2, [ADR-029](docs/ADR/ADR-029-connection-admin-api.md) 결정 12). 오류 코드는 25개가 됐다.
+- `SqlDefinitionInput`(domain): 검사하지 않은 값에서 `SqlDefinitionContent` 를 만드는 길 하나. 저장하려고 받은 값과 저장소에서 읽은 행이 함께 쓴다. 없거나 맞지 않는 값은 무엇이든 필드가 있는 400 `INVALID_PARAMETER` 이고, 파라미터의 실패에는 자리(1 부터)와 규칙에 맞는 이름이 붙는다. 검증 규칙의 실패(`ValidationRuleException`)도 같다(BACKLOG P206A-3, [ADR-038](docs/ADR/ADR-038-sql-definition-domain-rules.md) 결정 11).
+- 정의 하나의 기본값, 패턴, 경계, 허용 값은 합쳐서 65,536 자까지다(코드 포인트). 규칙을 하나도 만들기 전에 본다(BACKLOG P206A-2, ADR-038 결정 12). 구현의 상한이고 나중에 넓힐 수 있다.
+- `SqlDefinitionException` 의 분류 일곱: `SQL_REJECTED`(검사기의 거부 이유와 함께), `NOT_FOUND`, `CODE_TAKEN`, `VERSION_CONFLICT`, `STORED_DEFINITION_INVALID`, `STORE_BUSY`, `STORE_FAILED`(ADR-038 결정 10). 이 분류들의 오류 코드는 모두 있던 것이다.
+- 검증 규칙의 저장 형식(`ValidationRuleJson`): 있는 키만 정해진 순서로 쓴 JSON 이고, 키가 없으면 NULL 이다. 읽을 때는 모르는 키, 겹친 키, 다른 형식의 값, 뒤에 남은 글, 400,000 자(UTF-16)를 넘는 글을 거부한다.
+- 저장소와 유스케이스의 빈(`ConnectionCatalogConfiguration`). 연결 저장소와 같은 트랜잭션 관리자, 같은 시계를 쓰고, SQL 은 조회와 같은 검사기로 본다. 앱은 기동할 때 정의를 읽지 않고, 기동 로그는 그대로다.
+- ArchUnit R14: 운영 코드에서 `SqlDefinitionRepository` 의 `create` 와 `update` 는 저장 유스케이스만 부른다(고의 위반 픽스처와 자기 검사 포함). 저장소는 SQL 을 검사하지 않고 부른 쪽을 믿기 때문이다. 저장소를 구현하는 `adapter.metadata` 안의 코드와 리플렉션은 보지 않는다.
+- 문서: [ADR-039](docs/ADR/ADR-039-sql-definition-storage.md), ERD 의 세 테이블, [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)의 「V3 으로 올리기」, 「지운 글 없애기」, 「SQL 정의를 sqlite3 로 고치기」, [docs/SECURITY.md](docs/SECURITY.md)의 「SQL 정의의 저장」.
+
+##### 수정
+
+- SQL 검사기가 콜론 바로 뒤에 접두사가 있는 글을 받던 것(P2-06a 의 코드 리뷰 A2-R1). `SELECT a:X'0A' FROM t` 와 `SELECT a:N'x' FROM t` 를 렉서는 파라미터 `X`·`N` 과 문자열로 읽고 JSqlParser 는 접두사가 있는 글 하나로 읽었다. 해로운 쓰임은 찾지 못했다. 이제 네 DB 모두 `LEXICAL_ERROR` 다([ADR-036](docs/ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 10). JSON 의 키와 값을 붙여 쓴 `json_object('a':N'x')` 도 거부하므로 콜론 뒤를 띄운다. 보통의 파라미터, `:p 'x'`, PostgreSQL 의 `a::text` 의 답은 그대로다.
+- Spring JDBC 가 TRACE 에서 묶는 값을 남기던 것(BACKLOG P108-2). `application.yml` 이 `org.springframework.jdbc.core.StatementCreatorUtils` 를 WARN 으로 고정한다. 아래 「보안」에 적었다.
+- `ValidationRule` 이 허용 값의 목록을 베낀 뒤에야 100 개를 넘는지 보던 것(A2-R2). 이제 베끼기 전에 거부한다. 베낀 것의 수도 그대로 본다. 답은 바뀌지 않는다.
+- 지운 값이 저장소 파일에 남던 것. SQLite 의 기본은 지운 행의 자리를 비우기만 해서, P1-08b 부터 지우거나 바꾼 비밀번호의 암호문이 `queryhub.db` 와 그 뒤의 백업에 남을 수 있었다. 이제 런타임은 저장소를 `secure_delete=ON` 으로 연다. 아래 「보안」에 적었다.
+- 저장소의 연결은 커밋이 실패하면 롤백한다. V3 의 미룬 외래 키가 커밋을 거부하면 SQLite 는 트랜잭션을 열어 두고, 그 풀 연결이 쓰기 잠금을 쥔 채 남아 저장소의 모든 쓰기가 실패하게 된다. 지금 코드에는 그런 커밋에 닿는 길이 없다. 커밋의 실패가 내는 답은 그대로다([ADR-028](docs/ADR/ADR-028-connection-storage.md) 결정 5).
+
+##### 변경
+
+- 연결 관리 API(Phase 1): SQL 정의가 쓰는 연결의 `DELETE` 와 `type` 을 바꾸는 `PUT` 은 이제 409 `CONNECTION_IN_USE` 이고 아무것도 쓰지 않는다. 연결의 다른 값은 그대로 바꿀 수 있고, 쓰이지 않는 연결은 전과 같다. 비밀번호 없이 종류를 바꾸는 `PUT` 은 전처럼 400 `PASSWORD_REQUIRED` 가 먼저다([docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md) 「연결 리소스」).
+- 업그레이드: 이 런타임은 처음 시작할 때 저장소를 V3 으로 올린다. 되돌리는 기능은 없고, 이전 런타임은 V3 저장소를 막지 않고 연다. 먼저 백업한다(DEPLOYMENT 「V3 으로 올리기」).
+- 사람의 결정 Q5 「허용하기 (권장)」(2026-12-25)을 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-19 와 ADR-038 결정 8 에 적었다: 필수인 파라미터도 기본값을 가질 수 있다. P2-06a 가 구현의 읽기로 두었던 것이고 코드는 그대로다. AR-16 의 R1–R5·R7·R8·R9 와 AR-19 의 Q1–Q6 의 상태도 이 태스크에 맞췄다.
+- P2-06a 의 코드 리뷰 후속(문서): ADR-038 에 나중에 넓힐 수 있는 읽기가 무엇인지 고치고 표시가 없던 더 작은 읽기 셋을 더했다(B2-R1, B2-R4, B2-R6). ADR-036 에 파서가 구문 트리에 남기지 않는 자리에서 SQL Server 의 규칙이 보지 않는 꼴(B2-R3, A2-R3), `*` 뒤에서도 버려지는 마지막 글자(B2-R5), 이름이 글의 접두사와 같은 열에 붙여 쓴 문자열 별칭(`SELECT x'a' FROM t`)의 알려진 잘못된 거부와 피하는 법(B2-R7)을 적었다. 뒤의 둘은 단위 시험도 더했다. 아래 P2-06a 의 글에서 고친 수를 다섯으로 바로잡고, 커밋된 적이 없는 중간 상태를 말하던 반 문장을 뺐다(B2-R2, B2-R8). SQL Server 의 `X'…'` 거부(D-P206-11)를 SECURITY, BACKLOG P205-1, README, ARCHITECTURE 에도 적었다.
+- 저장소의 실패를 가르는 코드(BUSY 와 FAILED)를 `StoreFailures` 하나로 옮겼다. 연결 저장소와 SQL 정의의 저장소가 함께 쓴다. 연결 저장소의 답과 로그는 그대로다.
+- `spring.datasource.hikari.data-source-properties` 로 줄 수 없는 이름에 `secure_delete` 가 더해졌다.
+- 사람의 결정 Q6 「지울 수 있게 (권장)」(2026-12-25)을 AR-19 에 적었다: 지난 버전만 쓰는 연결은 지울 수 있고, 이력에는 그 연결의 ID 만 남는다.
+- application 에 `src/testFixtures` 를 두었다(Gradle 의 `java-test-fixtures`). 메모리 저장소와 SQLite 저장소가 같은 계약 시험(`SqlDefinitionRepositoryContract`)을 돌린다. 실행 JAR 에는 들어가지 않는다.
+- P2-06a 의 커밋 표시: P2-06a 를 361b21b (2026-12-25)로 적었다. 공개 저장소의 커밋은 b1a7696(풀 리퀘스트 #3, fast-forward 병합)이다. CI 실행 51728935548(풀 리퀘스트)을 BACKLOG CI-1·P112F-4, TEST_PLAN 「CI」, README, ARCHITECTURE, [ADR-020](docs/ADR/ADR-020-ci-runs-gate-scripts.md), ADR 목록, 아래 P2-06a 의 「남은 것」에 적었다. 병합 뒤 main 의 실행 51730958338 은 3회차에 세 작업이 모두 성공했다(앞의 두 회차에서 macOS 작업이 러너를 받지 못했다). 그 결과는 BACKLOG CI-1, TEST_PLAN 「CI」, README, ADR-020, 아래 P2-06a 의 「남은 것」에 적었다.
+
+##### 보안
+
+- 런타임이 저장한 SQL 은 그 연결의 DB 종류로 SQL 검사기를 지난 것이다. 이것은 저장 유스케이스가 지킨다. 데이터베이스는 버전에 적힌 종류가 연결의 종류와 같은지만 지킨다. 저장된 SQL 을 믿지는 않는다: 실행하기 전의 검사는 그대로다.
+- 저장소, WAL, 모든 백업에 SQL 원문, 기본값, 검증 규칙, 설명이 평문으로 있다. 지키는 것은 파일 권한뿐이다. SQL 에 비밀 값을 적지 않는다.
+- 지운 SQL 정의의 글과, 지우거나 바꾼 연결의 비밀번호 암호문의 자리를 0 으로 덮는다(`secure_delete=ON`). 기동할 때 풀 연결마다 확인하고, 다른 값이면 기동을 거부한다. 전에 비운 자리, WAL, 전에 만든 백업, SQLite 가 행을 옮기고 남긴 드문 옛 자리는 덮지 않는다. DB 파일에 남은 것은 `VACUUM` 으로 없앤다([docs/SECURITY.md](docs/SECURITY.md) 「SQL 정의의 저장」).
+- SQL 정의에 쓴 글은 로그, 예외의 메시지, `toString` 에 없다. 루트나 `org.springframework` 를 TRACE 로 낮춰도 저장하는 비밀번호의 암호문과 SQL 정의의 글이 나오지 않는다(Queen 의 정함 D-P206-3). `StatementCreatorUtils` 의 이름을 적어 직접 낮추면 나온다: 하지 않는다. `ConnectionPasswordLeakTest` 는 암호문이 로그에 있다고 단언하던 것을 없다고 단언하고, 고정을 걷으면 나온다는 것도 본다.
+- 저장된 정의를 읽는 시간에 상한이 생겼다(위의 65,536 자). 저장된 규칙의 JSON 은 읽기 전에 길이를 본다.
+
+##### 시험
+
+- 새 단위 시험 클래스 여덟: `SqlDefinitionInputTest`(상한, 차례, 값마다의 거부), `SqliteSqlDefinitionSchemaTest`(Flyway 가 올린 실제 파일에서 SQL 만으로 거부와 되는 길. 외래 키의 검사를 켜고, 미루고, 버리고, 끈 네 설정에서), `SqliteSqlDefinitionRepositoryTest`(왕복, 버전, 두 저장의 경쟁, 저장과 연결의 삭제·종류 변경의 경쟁, 망가진 행), `ValidationRuleJsonTest`, `SqlDefinitionCatalogTest`(저장의 차례, 검사하는 동안의 변화), `SqlDefinitionCatalogStoreTest`(앱의 빈, 실제 검사기, 실제 파일, 네 DB 종류), `SqlDefinitionNoSqlTextTest`, `DeletedTextTest`(지운 글이 DB 파일과 백업 API 의 사본에 없음). 작은 것 둘이 더 있다: `StoreFailuresTest` 와 `InMemorySqlDefinitionRepositoryTest`(계약 시험).
+- 새 통합 시험 `MetadataV3UpgradeIntegrationTest`: V2 까지의 저장소를 올린다. 있던 행은 그대로이고, 다시 시작하면 아무것도 적용하지 않고, 올린 저장소에 정의를 저장하고 읽으며, 체크섬이 다른 V3 은 포트를 열기 전에 거부한다.
+- `LiteralEndCorpusTest` 가 콜론 뒤의 접두사를 고정한다. `MigrationScriptConventionTest` 는 세미콜론이 든 트리거 본문을 한 문장으로 읽는다. `SqliteTransactionBoundaryTest` 는 쓰기마다 트랜잭션 하나, 읽기마다 문장 하나임을 새 저장소에서도 보고, 커밋이 거부된 뒤에도 저장소에 쓸 수 있음을 본다. `ConnectionAdminApiTest` 는 쓰이는 연결의 409 와 그 순서를 본다.
+- 게이트(macOS arm64 로컬, 2026-12-25): `build.sh` exit 0. `test.sh` exit 0: runtime 단위 10606(JUnit 파일 166 개, 건너뜀 0. P2-06a 의 8525 + domain 91 + application 38 + adapter-metadata 928 + adapter-sql 952 + adapter-web 9 + app 63), vitest 44, cargo test 79(`lib=79`). `integration.sh` exit 0: 통합 250(JUnit 파일 16 개, 실패·오류·건너뜀 0), 445 초(제한 780 초), 원격 방식. `lint.sh` exit 0(spotlessCheck, `docs-check.sh` 포함).
+
+##### 남은 것
+
+- SQL 정의의 관리 API 와 그 설명(P2-08, BACKLOG P206B-1, P206B-4), 요청의 값의 검증과 바인딩(P2-07, P206A-1), 저장된 SQL 의 실행(P2-09). 저장된 SQL 을 실제 업무 DB 에서 실행한 시험은 없다.
+- 저장소는 저장할 때마다 커지고 버전을 지우는 길은 정의를 지우는 것뿐이다(P206B-3). 외래 키의 검사를 끄거나 버린 도구가 남긴 것(주인 없는 행, 연결을 잃은 정의, 공개하지 않은 정의)은 런타임이 치우지 않는다(P206B-2). 이전 런타임이 V3 저장소를 여는 것을 막지 않는다(P206B-5).
+
+#### P2-06a 저장하는 SQL 정의의 도메인 규칙, SQL 검사기의 줄 바꿈과 탭, P2-05 의 후속 — 361b21b (2026-12-25)
+
+태스크 T-20261224-221404-dd81. Phase 2 의 넷째 범위 태스크 P2-06(SQL 정의의 저장)을 둘로 나눈 앞쪽이다(R0 이 허용한다). P2-06a 는 저장하는 SQL 정의의 도메인 규칙과 P2-05 의 후속이고, P2-06b 는 Flyway V3, 저장소, 저장 유스케이스, 409 다. 「추가」의 도메인 규칙을 부르는 운영 코드는 아직 없다. 지금 있는 조회 경로의 동작은 「수정」의 다섯만 바뀐다. 새 의존성은 없다.
 
 ##### 추가
 
@@ -29,7 +88,7 @@ Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기
 
 - SQL 검사기가 빈 줄 둘이 이어지거나 `GO` 나 `/` 만 있는 줄이 든 보통의 SELECT 를 거부하던 것(Queen 의 정함 D-P206-4). JSqlParser 5.4 가 그런 줄 바꿈을 문장 구분자로 읽기 때문이었다. 파서용 글(`SqlParserView`)이 코드의 LF 와 CR 을 하나마다 공백 하나로 바꾸므로, 여러 줄로 쓴 SQL 의 답은 한 줄로 쓴 같은 SQL 의 답이다([ADR-036](docs/ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 10). 실행하는 SQL 은 원문이다. 줄을 나눈 `NEXT VALUE FOR` 와 `FOR UPDATE` 는 이제 정확한 이유(`FORBIDDEN_FUNCTION`, `LOCKING_CLAUSE`)로 거부하고, 글 끝에 남은 `/` 나 `GO` 는 이름으로 읽히지 않으면 `PARSE_FAILED` 다. 예외는 `WITH TIES` 를 CRLF, 빈 줄, 탭 둘로 나눈 것(`PARSE_FAILED`)이다.
 - SQL 검사기가 탭으로 나눈 시퀀스의 다음 값을 받던 것(Queen 의 정함 D-P206-5). `SELECT NEXT<탭>VALUE<탭>FOR json PATH` 를 JSqlParser 는 열과 `FOR JSON` 절로 읽지만 T-SQL 의 문법으로는 시퀀스의 다음 값이고, 그 값을 쓰는 것은 부수 효과다(서버로 확인하지 않았다). P2-05 의 검사기는 네 DB 모두에서 받았다. 파서용 글이 코드의 탭도 공백 하나로 바꾸므로 이제 공백으로 쓴 글처럼 `FORBIDDEN_FUNCTION` 이다. 탭 하나로 나눈 `WITH TIES` 는 이제 공백 하나로 쓴 것처럼 받는다.
-- SQL 검사기가 뒤에 공백이 오는 16 진 글을 거부하던 것(Queen 의 정함 D-P206-8, 첫 코드 리뷰 A1-R1). PostgreSQL, MariaDB, Oracle 에서 `SELECT a FROM t WHERE id = X'0A' AND b = 1` 과 `SELECT X'0A' AS x FROM t` 가 `LEXICAL_ERROR` 였다. JSqlParser 의 16 진 글 토큰이 닫는 따옴표 뒤의 공백까지 담기 때문이다. 한 줄에 쓴 글은 P2-05 가 검사기를 조회 경로에 연결한 뒤로 거부했고, `X'0A'` 바로 뒤에서 줄을 바꾸거나 탭을 넣은 글은 받다가 위의 고침으로 함께 거부하게 됐던 것이다. 이제 토큰의 끝을 따옴표로 센다. `X'0A',` 와 `(X'0A')` 는 전부터 받았다. 붙여 쓴 `X'0A'AND` 와 이어 쓴 `X'0A' '0B'` 는 그대로 거부하고, SQL Server 는 `X'…'` 를 받지 않는다(`NOT_SELECT`).
+- SQL 검사기가 뒤에 공백이 오는 16 진 글을 거부하던 것(Queen 의 정함 D-P206-8, 첫 코드 리뷰 A1-R1). PostgreSQL, MariaDB, Oracle 에서 `SELECT a FROM t WHERE id = X'0A' AND b = 1` 과 `SELECT X'0A' AS x FROM t` 가 `LEXICAL_ERROR` 였다. JSqlParser 의 16 진 글 토큰이 닫는 따옴표 뒤의 공백까지 담기 때문이다. P2-05 가 검사기를 조회 경로에 연결한 뒤로 한 줄에 쓴 글을 거부했다. 이제 토큰의 끝을 따옴표로 센다. `X'0A',` 와 `(X'0A')` 는 전부터 받았다. 붙여 쓴 `X'0A'AND` 와 이어 쓴 `X'0A' '0B'` 는 그대로 거부하고, SQL Server 는 `X'…'` 를 받지 않는다(`NOT_SELECT`).
 - SQL 검사기가 SQL Server 에서 JSqlParser 가 구문 트리에 남기지 않는 자리의 `X'…'` 를 받던 것(Queen 의 정함 D-P206-11). `SELECT f(1).g(X'0A') OVER () FROM t` 와 `SELECT a FROM t ORDER BY X'0A',b ORDER BY a` 를 P2-05 의 검사기는 받았다. T-SQL 의 문법으로는 구문 오류다(서버로 확인하지 않았다). T-SQL 의 16 진 글은 `0x…` 뿐이므로 이제 `X'…'` 토큰이 하나라도 있으면 `NOT_SELECT` 다. `0x0A` 와 다른 세 DB 의 답은 그대로다.
 - SQL 검사기가 글의 맨 끝에 있는, 파서가 읽지 못하는 글자 하나를 못 보던 것(Queen 의 정함 D-P206-9, 첫 코드 리뷰 A1-R2). `SELECT a FROM t \` 처럼 이름 뒤에 역슬래시, NUL, U+2603, 전각 세미콜론, NBSP 같은 글자 하나가 남은 글을 네 DB 모두에서 받았다. JSqlParser 가 그 글자를 말없이 버리는데 서버는 읽는다. 해로운 쓰임은 찾지 못했다. 이제 토큰의 앞, 사이, 뒤가 공백뿐이 아니면 `LEXICAL_ERROR` 다. 글의 끝에 남은 NBSP, 전각 공백, VT, FF 도 거부하므로 지워야 한다.
 - 새 단위 시험 `LiteralEndCorpusTest` 가 뒤의 세 고침을 고정한다: 접두사가 있는 글의 꼴마다 뒤가 공백, 줄 바꿈, 탭, 주석, 쉼표, 괄호, 글의 끝인 네 DB 의 답, 16 진 글 뒤에 문장이나 금지 함수를 숨긴 글, 파서가 구문 트리에 남기지 않는 자리의 `X'0A'` 와 `0x0A`, 파서가 읽지 못하는 모든 글자(U+3000 까지)로 끝나는 글. `JSqlParserContractTest` 는 끝난 뒤의 공백까지 담는 토큰이 `X'…'` 뿐임을 모든 토큰 종류에서 고정한다.
@@ -49,11 +108,11 @@ Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기
 
 - 정규식의 서비스 거부(ReDoS): 사용자가 준 패턴을 `java.util.regex` 로 돌리지 않는다. 자체 검사기는 되돌아가지 않고 정해진 걸음 안에 끝난다.
 - SQL, 기본값, 패턴, 허용 값, 설명은 SQL 정의의 예외 메시지와 `toString` 에 없다. 메시지는 고정 문장과 필드 이름뿐이고, 어긋난 파라미터의 이름은 자료로 따로 나른다.
-- 탭으로 나눈 시퀀스의 다음 값과, 파서가 말없이 버리는 마지막 글자를 받던 것을 닫았다(위 「수정」). SQL 을 받는 HTTP 엔드포인트는 아직 없다.
+- 탭으로 나눈 시퀀스의 다음 값, 파서가 말없이 버리는 마지막 글자, SQL Server 에서 파서가 구문 트리에 남기지 않는 자리의 `X'…'` 를 받던 것을 닫았다(위 「수정」). SQL 을 받는 HTTP 엔드포인트는 아직 없다.
 
 테스트(macOS arm64 로컬, 2026-12-25): `build.sh` exit 0. `test.sh` exit 0: runtime 단위 8525(JUnit 파일 156 개, 건너뜀 0. P2-05 의 5401 + domain 792 + adapter-sql 2329 + adapter-web 3), vitest 44, cargo test 79(`lib=79`). `integration.sh` exit 0: 통합 248(JUnit 파일 15 개, 실패·오류·건너뜀 0), 443 초(제한 780 초), 원격 방식. `lint.sh` exit 0(spotlessCheck, `docs-check.sh` 포함).
 
-- 남은 것: 저장소, 저장 유스케이스, 저장할 때의 검사, 409(P2-06b), 요청의 값의 검증과 바인딩(P2-07). 목록의 모든 값에 드는 검사의 상한(BACKLOG P206A-1, P2-07), 규칙의 JSON 과 정의 전체의 상한(P206A-2, P2-06b), 규칙의 예외에 파라미터의 이름(P206A-3, P2-06b). 도메인 규칙은 실제 DB 나 저장소로 시험하지 않았다.
+- 남은 것: 저장소, 저장 유스케이스, 저장할 때의 검사, 409(P2-06b), 요청의 값의 검증과 바인딩(P2-07). 목록의 모든 값에 드는 검사의 상한(BACKLOG P206A-1, P2-07), 규칙의 JSON 과 정의 전체의 상한(P206A-2, P2-06b), 규칙의 예외에 파라미터의 이름(P206A-3, P2-06b). 도메인 규칙은 실제 DB 나 저장소로 시험하지 않았다. 이 태스크는 361b21b (2026-12-25)로 커밋되어 공개 저장소에 풀 리퀘스트 #3 으로 들어갔다(공개 커밋 b1a7696, 2026-12-25, fast-forward 병합). 풀 리퀘스트의 CI 실행 51728935548 은 1회차에 세 작업이 모두 성공했다(gates: runtime 단위 8525(JUnit 파일 156), vitest 44, cargo test 79, 통합 248(15 파일, local, 241 초); macOS vitest 44, cargo test 79; Windows vitest 44, cargo test 41). 병합 뒤 main 의 실행 51730958338 은 3회차에 세 작업이 모두 성공했다. Linux 와 Windows 작업은 1회차에 성공했고, macOS 작업은 1회차와 2회차에 러너를 받지 못했다(돌린 단계 0개). 수는 풀 리퀘스트의 실행과 같고 통합은 281 초였다. 그 커밋 표시와 CI 실행은 다음 태스크 P2-06b 가 적었다.
 
 #### P2-05 SQL 검사기를 조회 경로에 연결, 세션 따옴표 모드의 고정, P2-04 의 커밋 표시와 CI 실행 — 57ab428 (2026-12-24)
 

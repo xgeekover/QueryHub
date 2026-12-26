@@ -101,7 +101,7 @@ class MetadataFlywayConnectionTest {
   private String storeUrl() {
     return "jdbc:sqlite:"
         + dataDir().resolve("queryhub.db")
-        + "?journal_mode=WAL&synchronous=FULL&foreign_keys=true"
+        + "?journal_mode=WAL&synchronous=FULL&foreign_keys=true&secure_delete=true"
         + "&busy_timeout=5000&transaction_mode=IMMEDIATE&open_mode=2";
   }
 

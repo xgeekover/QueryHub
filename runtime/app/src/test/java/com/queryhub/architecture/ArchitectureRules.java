@@ -8,6 +8,7 @@ import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.sli
 import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.application.connection.ConnectionCatalog;
 import com.queryhub.application.query.QueryExecutor;
+import com.queryhub.application.sqldefinition.SqlDefinitionRepository;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -20,8 +21,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 아키텍처 규칙 R1~R13 (P0-A FR-04, P0-B 가 R8 을, P1-03 이 R9 를, P1-04 가 R10 을, P1-07 이 R11 과 R8 의 Boot
- * JDBC·Flyway 패키지를, P2-04 가 R12 를, P2-05 가 R13 을 더했다).
+ * 아키텍처 규칙 R1~R14 (P0-A FR-04, P0-B 가 R8 을, P1-03 이 R9 를, P1-04 가 R10 을, P1-07 이 R11 과 R8 의 Boot
+ * JDBC·Flyway 패키지를, P2-04 가 R12 를, P2-05 가 R13 을, P2-06b 가 R14 를 더했다).
  *
  * <p>루트 패키지를 받는다. 운영 코드에는 {@code com.queryhub} 를, 자기 검사(ArchitectureRulesSelfTest)에는 고의 위반 클래스가 있는
  * {@code com.queryhub.archfixture} 를 넣어 같은 규칙을 적용한다. 그래서 규칙이 실제로 실패할 수 있음을 증명할 수 있다.
@@ -346,6 +347,36 @@ public final class ArchitectureRules {
         .should()
         .accessTargetWhere(uninspectedPath)
         .because("R13: SQL 검사를 거치지 않고 조회를 실행하는 길을 두지 않는다");
+  }
+
+  /**
+   * R14 SQL 정의를 저장하는 길은 저장 유스케이스 하나다 (P2-06b). 정의 저장소의 {@link SqlDefinitionRepository#create} 와
+   * {@link SqlDefinitionRepository#update} 는 root.application.sqldefinition.SqlDefinitionCatalog 만
+   * 부른다.
+   *
+   * <p>저장소는 SQL 을 검사하지 않고, 부른 쪽이 넘긴 DB 종류로 이미 검사했다고 믿는다. 다른 코드가 바로 부르면 검사기를 거치지 않은 SQL 이 공개한 버전이
+   * 된다. 읽기와 삭제는 보지 않는다.
+   *
+   * <p>보지 않는 것: 저장소를 구현하는 root.adapter.metadata 와 그 아래 패키지, 시험 코드, 리플렉션. 구현 클래스의 이름으로 부르는 것과 메서드
+   * 참조도 잡는다. R13 처럼 대상 형식은 클래스로 적었다.
+   */
+  public ArchRule r14OnlyTheDefinitionUseCaseSavesDefinitions() {
+    String definitionUseCase = root + ".application.sqldefinition.SqlDefinitionCatalog";
+    DescribedPredicate<JavaAccess<?>> uninspectedSave =
+        DescribedPredicate.describe(
+            "SqlDefinitionRepository.create or update outside " + definitionUseCase,
+            access ->
+                (access.getName().equals("create") || access.getName().equals("update"))
+                    && access.getTargetOwner().isAssignableTo(SqlDefinitionRepository.class)
+                    && !access.getOriginOwner().getName().equals(definitionUseCase));
+    return noClasses()
+        .that()
+        .resideInAPackage(root + "..")
+        .and()
+        .resideOutsideOfPackage(root + ".adapter.metadata..")
+        .should()
+        .accessTargetWhere(uninspectedSave)
+        .because("R14: SQL 검사를 거치지 않고 정의를 저장하는 길을 두지 않는다");
   }
 
   private boolean isDbprovider(String packageName) {

@@ -89,6 +89,7 @@ class ConnectionCatalogTest {
           ConnectionStoreException.Kind.NOT_FOUND, Kind.NOT_FOUND,
           ConnectionStoreException.Kind.NAME_TAKEN, Kind.NAME_TAKEN,
           ConnectionStoreException.Kind.VERSION_CONFLICT, Kind.VERSION_CONFLICT,
+          ConnectionStoreException.Kind.IN_USE, Kind.CONNECTION_IN_USE,
           ConnectionStoreException.Kind.BUSY, Kind.STORE_BUSY,
           ConnectionStoreException.Kind.FAILED, Kind.STORE_FAILED);
 
@@ -1518,6 +1519,48 @@ class ConnectionCatalogTest {
     assertThat(events).containsExactly("repository." + Method.DELETE, "pools.close");
     assertThat(pools.closed).containsExactly(id);
     assertThat(pools.writesAtClose).containsExactly(1L);
+  }
+
+  /** P2-06b AC17, AC18: SQL 정의가 쓰는 접속 정보의 거부는 아무것도 쓰지 않고 풀도 닫지 않는다. */
+  @Test
+  void aConnectionInUseKeepsItsRowAndItsPoolWhenDeletingItOrChangingItsTypeIsRefused() {
+    ConnectionId id = catalog.create(In.pg(null).build(), password(secret)).id();
+    StoredConnectionRow row = repository.row(id).orElseThrow();
+    repository.use(id);
+    clearRecorders();
+
+    expectFailure(() -> catalog.delete(id), Kind.CONNECTION_IN_USE);
+    expectFailure(
+        () -> catalog.update(id, 1, In.maria(null).build(), password(newSecret)),
+        Kind.CONNECTION_IN_USE);
+    // D8: 새 비밀번호 없이 종류를 바꾸면 쓰이는지 보기 전에 PASSWORD_REQUIRED 다. 낡은 버전은 그보다도 먼저다.
+    clearRecorders();
+    expectFailure(
+        () -> catalog.update(id, 1, In.maria(null).build(), null), Kind.PASSWORD_REQUIRED);
+    expectFailure(
+        () -> catalog.update(id, 2, In.maria(null).build(), password(newSecret)),
+        Kind.VERSION_CONFLICT);
+    assertThat(repository.writes()).as("저장소의 쓰기를 부르지 않는다").isZero();
+    assertThat(repository.row(id)).contains(row);
+    assertThat(pools.closed).isEmpty();
+
+    // 종류가 그대로면 쓰이는 접속 정보도 고칠 수 있다.
+    catalog.update(
+        id, 1, In.pg(null).name("moved").host("db-02.example.com").build(), password(newSecret));
+    assertThat(repository.row(id).orElseThrow().values().host()).isEqualTo("db-02.example.com");
+    assertThat(pools.closed).containsExactly(id);
+
+    // AC33: 없는 접속은 정의가 아직 그 ID 를 써도 NOT_FOUND 다.
+    ConnectionId lost = new ConnectionId("lost");
+    repository.use(lost);
+    expectFailure(() -> catalog.delete(lost), Kind.NOT_FOUND);
+
+    repository.release(id);
+    catalog.update(id, 2, In.maria(null).build(), password(newSecret));
+    assertThat(repository.row(id).orElseThrow().values().databaseType()).isEqualTo("MARIADB");
+    catalog.delete(id);
+    assertThat(repository.row(id)).isEmpty();
+    assertThat(pools.closed).containsExactly(id, id, id);
   }
 
   @Test

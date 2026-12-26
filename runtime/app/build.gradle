@@ -34,7 +34,7 @@ dependencies {
 
     testImplementation libs.spring.boot.starter.test
     testImplementation libs.spring.boot.starter.webmvc.test
-    // 아키텍처 규칙(R1-R13). app 의 테스트 클래스패스에는 모든 모듈이 있으므로 나중에 추가되는 모듈도 자동으로 검사된다.
+    // 아키텍처 규칙(R1-R14). app 의 테스트 클래스패스에는 모든 모듈이 있으므로 나중에 추가되는 모듈도 자동으로 검사된다.
     testImplementation libs.archunit
     // R6 자기 검사 픽스처(archfixture.adapter.metadata.DriverLeakFixture)가 드라이버 클래스를 참조한다. 운영 코드는 참조하지 않는다.
     testImplementation libs.sqlite.jdbc

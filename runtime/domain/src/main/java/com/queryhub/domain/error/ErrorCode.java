@@ -25,12 +25,13 @@ public enum ErrorCode {
   INVALID_REQUEST("요청 형식이 올바르지 않습니다."),
   UNSUPPORTED_MEDIA_TYPE("지원하지 않는 Content-Type 입니다."),
 
-  // 관리 API 리소스 코드 (P1-09). 앞의 넷은 다른 리소스도 쓸 수 있는 일반 이름이다.
+  // 관리 API 리소스 코드 (P1-09, CONNECTION_IN_USE 는 P2-06b). 앞의 넷은 다른 리소스도 쓸 수 있는 일반 이름이다.
   NAME_TAKEN("같은 이름이 이미 있습니다."),
   VERSION_CONFLICT("다른 곳에서 먼저 고쳤습니다. 다시 읽은 뒤 고치세요."),
   STORE_BUSY("저장소가 사용 중입니다. 잠시 후 다시 시도하세요."),
   STORE_FAILED("저장소 작업이 실패했습니다."),
   PASSWORD_REQUIRED("비밀번호를 다시 입력해야 합니다."),
+  CONNECTION_IN_USE("SQL 정의가 이 접속 정보를 쓰고 있습니다."),
   STORED_CONNECTION_INVALID("저장된 접속 정보가 규칙에 맞지 않습니다."),
   PASSWORD_KEY_UNKNOWN("저장된 비밀번호를 암호화한 마스터 키가 없습니다."),
   PASSWORD_DAMAGED("저장된 비밀번호를 복호화하지 못했습니다."),

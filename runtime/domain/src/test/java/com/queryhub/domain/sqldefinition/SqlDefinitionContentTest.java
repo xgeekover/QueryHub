@@ -214,6 +214,29 @@ class SqlDefinitionContentTest {
     assertDefinitionRefused(() -> withParameters(tooMany), "parameters");
   }
 
+  /** 세는 것과 차례는 SqlDefinitionInputTest 가 본다. 생성자도 보므로 다시 읽지 못할 정의는 만들 수 없다. */
+  @Test
+  void theRuleTextsHaveTogetherAtMost65536CodePoints() {
+    List<SqlParameterDefinition> most =
+        new ArrayList<>(
+            IntStream.range(0, 16)
+                .mapToObj(
+                    i ->
+                        new SqlParameterDefinition(
+                            new ParameterName("p" + i),
+                            STRING,
+                            true,
+                            false,
+                            FACE.repeat(4_096),
+                            null,
+                            noRule(STRING)))
+                .toList());
+    assertThat(withParameters(most).parameters()).hasSize(16);
+
+    most.add(withDefault(STRING, "a", noRule(STRING)));
+    assertDefinitionRefused(() -> withParameters(most), "parameters");
+  }
+
   @Test
   void repeatedParameterNamesAreRefusedAndAllNamed() {
     SqlDefinitionException refusal =

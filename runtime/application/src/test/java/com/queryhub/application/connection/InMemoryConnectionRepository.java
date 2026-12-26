@@ -6,22 +6,26 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
  * 메모리 안의 {@link ConnectionRepository} (테스트용). 포트의 Javadoc 이 정한 실패 분류를 그대로 따른다: 이름 키가 겹치면
- * NAME_TAKEN, 같은 ID 를 다시 넣으면 FAILED, 없는 행은 NOT_FOUND, 버전이 다르면 VERSION_CONFLICT, 비밀번호만 바꾸기는 버전이나 저장
- * 값이 다르면 false. 값은 검사하지 않으므로 {@link #putRaw} 로 저장소 밖에서 고친 행(도메인 규칙을 어긴 행)을 둘 수 있다.
+ * NAME_TAKEN, 같은 ID 를 다시 넣으면 FAILED, 없는 행은 NOT_FOUND, 버전이 다르면 VERSION_CONFLICT, SQL 정의가 쓰는 행
+ * ({@link #use})을 지우거나 DB 종류를 바꾸면 IN_USE, 비밀번호만 바꾸기는 버전이나 저장 값이 다르면 false. 값은 검사하지 않으므로 {@link
+ * #putRaw} 로 저장소 밖에서 고친 행(도메인 규칙을 어긴 행)을 둘 수 있다.
  *
  * <p>호출은 모두 {@link #calls()} 와 함께 쓰는 사건 기록({@code events})에 남는다. {@link #failNext} 로 다음 호출 하나를 정한
  * 분류로 실패시킨다. 실패한 쓰기는 아무것도 바꾸지 않는다.
  *
- * <p>조회 유스케이스 시험(application.query, P1-12b)도 쓰므로 그 시험이 부르는 것만 public 이다.
+ * <p>조회와 SQL 정의의 유스케이스 시험(application.query, application.sqldefinition)도 쓰므로 그 시험이 부르는 것만 public
+ * 이다.
  */
 public final class InMemoryConnectionRepository implements ConnectionRepository {
 
@@ -36,6 +40,7 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
   }
 
   private final Map<ConnectionId, StoredConnectionRow> rows = new LinkedHashMap<>();
+  private final Set<ConnectionId> used = new HashSet<>();
   private final List<Method> calls = new ArrayList<>();
   private final Map<Method, ConnectionStoreException.Kind> failures = new EnumMap<>(Method.class);
   private final Consumer<String> events;
@@ -91,6 +96,9 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
     if (current.version() != expectedVersion) {
       throw new ConnectionStoreException(ConnectionStoreException.Kind.VERSION_CONFLICT);
     }
+    if (used.contains(id) && !values.databaseType().equals(current.values().databaseType())) {
+      throw new ConnectionStoreException(ConnectionStoreException.Kind.IN_USE);
+    }
     requireNameKeyFree(id, values);
     StoredConnectionRow row =
         new StoredConnectionRow(id, values, current.version() + 1, current.createdAt(), tick());
@@ -139,9 +147,13 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
   public void delete(ConnectionId id) {
     Objects.requireNonNull(id, "id");
     enter(Method.DELETE);
-    if (rows.remove(id) == null) {
+    if (!rows.containsKey(id)) {
       throw new ConnectionStoreException(ConnectionStoreException.Kind.NOT_FOUND);
     }
+    if (used.contains(id)) {
+      throw new ConnectionStoreException(ConnectionStoreException.Kind.IN_USE);
+    }
+    rows.remove(id);
   }
 
   // ---- 테스트 도우미 ----
@@ -157,6 +169,16 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
     putRaw(
         new StoredConnectionRow(
             id, values, current.version(), current.createdAt(), current.updatedAt()));
+  }
+
+  /** SQL 정의가 이 접속을 쓰게 한다. 호출 기록에 남지 않는다. */
+  void use(ConnectionId id) {
+    used.add(id);
+  }
+
+  /** 이 접속을 쓰는 SQL 정의를 모두 지운 것과 같다. */
+  void release(ConnectionId id) {
+    used.remove(id);
   }
 
   /** 지금 저장된 행 (호출 기록에 남지 않는다). */
@@ -177,7 +199,7 @@ public final class InMemoryConnectionRepository implements ConnectionRepository 
   }
 
   /** 다음 그 메서드 호출 하나를 이 분류로 실패시킨다 (아무것도 바꾸지 않고). */
-  void failNext(Method method, ConnectionStoreException.Kind kind) {
+  public void failNext(Method method, ConnectionStoreException.Kind kind) {
     failures.put(method, kind);
   }
 

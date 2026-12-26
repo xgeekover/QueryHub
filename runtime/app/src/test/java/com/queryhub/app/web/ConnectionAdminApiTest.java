@@ -2,15 +2,19 @@ package com.queryhub.app.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.queryhub.adapter.dbprovider.HikariConnectionPools;
 import com.queryhub.app.QueryHubApplication;
 import com.queryhub.app.support.LocalHttp;
 import com.queryhub.app.support.TestAdminToken;
 import com.queryhub.app.support.TestComponentScanExclusion;
 import com.queryhub.app.support.TestMasterKey;
 import com.queryhub.app.support.TestSqlite;
+import com.queryhub.application.connection.ConnectionCatalog;
 import com.queryhub.domain.connection.ConnectionCatalogException;
 import com.queryhub.domain.connection.ConnectionCatalogException.Kind;
+import com.queryhub.domain.connection.ConnectionId;
 import com.queryhub.domain.connection.ConnectionName;
+import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.error.ErrorCode;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -44,6 +48,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -58,6 +63,7 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>AC5: 빠진 필드와 틀린 값은 400 INVALID_PARAMETER 와 API 필드 이름, 모르는 속성은 400 INVALID_REQUEST(field 없음),
  *       JSON 이 아닌 Content-Type 은 415. 어느 경우든 저장소의 행 수가 그대로다.
  *   <li>AC6 낡은 버전 409, AC7 비밀번호 재입력 규칙, AC8 대소문자만 다른 이름 409, AC10 규칙을 어긴 저장 행.
+ *   <li>P2-06b AC17, AC18: SQL 정의가 쓰는 연결의 삭제와 종류 변경은 409 CONNECTION_IN_USE.
  *   <li>HTTP 규약: PATCH 405 + Allow, 빈 본문과 깨진 JSON 400 INVALID_REQUEST, 형식이 틀린 ID 404.
  * </ul>
  *
@@ -900,6 +906,75 @@ class ConnectionAdminApiTest {
     assertThat(rowState(id).version()).isEqualTo(1);
   }
 
+  // ---- P2-06b AC17, AC18: SQL 정의가 쓰는 연결 ----
+
+  @Test
+  void deletingAUsedConnectionIs409AndIs204AfterItsDefinitionIsDeleted() {
+    String id = createdId("api-used-delete-" + UUID.randomUUID(), newPassword());
+    HikariConnectionPools pools = openPool(id);
+    String mark = publishDefinition(id);
+    Map<String, Object> row = fullRow(id);
+    Counts before = counts();
+
+    assertInUse(exchange(delete(id)), mark);
+
+    assertThat(fullRow(id)).isEqualTo(row);
+    assertThat(counts()).isEqualTo(before);
+    assertThat(pools.isOpen(new ConnectionId(id))).as("풀을 닫지 않는다").isTrue();
+    assertThat(exchange(http.adminGet(CONNECTIONS + "/" + id)).statusCode()).isEqualTo(200);
+    assertThat(successData(exchange(postTest(id))).path("failureKind").stringValue())
+        .as("저장된 비밀번호를 여전히 쓸 수 있다: 닫힌 포트까지 간다")
+        .isEqualTo("UNREACHABLE");
+
+    deleteDefinition(mark);
+    assertThat(exchange(delete(id)).statusCode()).isEqualTo(204);
+    assertThat(rowsWithId(id)).isZero();
+    assertThat(pools.isOpen(new ConnectionId(id))).isFalse();
+  }
+
+  @Test
+  void changingTheTypeOfAUsedConnectionIs409OnceThePasswordIsGiven() {
+    String name = "api-used-type-" + UUID.randomUUID();
+    String id = createdId(name, newPassword());
+    HikariConnectionPools pools = openPool(id);
+    String mark = publishDefinition(id);
+    Map<String, Object> row = fullRow(id);
+    Counts before = counts();
+
+    // D8: 비밀번호가 없으면 전과 같이 400 이 먼저다. 낡은 버전도 쓰이는지보다 먼저다.
+    LocalHttp.assertErrorEnvelope(
+        exchange(put(id, mariadb(name, null, 1))), 400, ErrorCode.PASSWORD_REQUIRED);
+    LocalHttp.assertErrorEnvelope(
+        exchange(put(id, mariadb(name, newPassword(), 2))), 409, ErrorCode.VERSION_CONFLICT);
+    assertInUse(exchange(put(id, mariadb(name, newPassword(), 1))), mark);
+    assertThat(fullRow(id)).isEqualTo(row);
+    assertThat(counts()).isEqualTo(before);
+    assertThat(pools.isOpen(new ConnectionId(id))).as("풀을 닫지 않는다").isTrue();
+
+    // 종류가 그대로면 호스트와 비밀번호까지 바꿀 수 있다.
+    Map<String, Object> sameType = body(name, newPassword());
+    sameType.put("host", "127.0.0.2");
+    sameType.put("version", 1);
+    HttpResponse<String> kept = exchange(put(id, sameType));
+    assertThat(kept.statusCode()).as("body=%s", kept.body()).isEqualTo(200);
+    assertThat(column(id, "host")).isEqualTo("127.0.0.2");
+    assertThat(pools.isOpen(new ConnectionId(id))).isFalse();
+
+    // 정의를 지우면 쓰이지 않는 연결이고 종류를 바꿀 수 있다.
+    deleteDefinition(mark);
+    HttpResponse<String> changed = exchange(put(id, mariadb(name, newPassword(), 2)));
+    assertThat(changed.statusCode()).as("body=%s", changed.body()).isEqualTo(200);
+    assertThat(successData(changed).path("type").stringValue()).isEqualTo("MARIADB");
+  }
+
+  /** 409 의 본문은 고정 문구뿐이다: 정의의 ID, 코드, 이름, 설명, SQL 이 모두 mark 를 담는다. */
+  private static void assertInUse(HttpResponse<String> response, String mark) {
+    JsonNode error = LocalHttp.assertErrorEnvelope(response, 409, ErrorCode.CONNECTION_IN_USE);
+    assertThat(error.path("message").stringValue()).isEqualTo(Kind.CONNECTION_IN_USE.message());
+    assertThat(response.body()).doesNotContain(mark);
+    assertThat(response.headers().map().toString()).doesNotContain(mark);
+  }
+
   // ---- AC10: 규칙을 어긴 저장 행 ----
 
   @Test
@@ -1117,6 +1192,15 @@ class ConnectionAdminApiTest {
     return body;
   }
 
+  /** PostgreSQL 연결을 MariaDB 로 바꾸는 PUT 본문. */
+  private static Map<String, Object> mariadb(String name, @Nullable String password, long version) {
+    Map<String, Object> body = body(name, password);
+    body.put("type", "MARIADB");
+    body.put("options", Map.of());
+    body.put("version", version);
+    return body;
+  }
+
   private static String json(Map<String, Object> body) {
     return JSON.writeValueAsString(body);
   }
@@ -1186,6 +1270,67 @@ class ConnectionAdminApiTest {
         .param("id", id)
         .query(String.class)
         .single();
+  }
+
+  private static Map<String, Object> fullRow(String id) {
+    return jdbc()
+        .sql("SELECT * FROM database_connection WHERE connection_id = :id")
+        .param("id", id)
+        .query()
+        .singleRow();
+  }
+
+  /** 조회 경로처럼 풀을 연다. 여는 순간에는 접속하지 않는다. */
+  private static HikariConnectionPools openPool(String id) {
+    HikariConnectionPools pools = context.getBean(HikariConnectionPools.class);
+    context
+        .getBean(ConnectionCatalog.class)
+        .openPoolForQuery(new ConnectionId(id), Set.of(DatabaseType.POSTGRESQL), type -> {});
+    assertThat(pools.isOpen(new ConnectionId(id))).isTrue();
+    return pools;
+  }
+
+  /**
+   * PostgreSQL 연결을 쓰는 SQL 정의 하나를 SQL 로 공개한다 (정의 0, 버전 1, 공개의 순서).
+   *
+   * @return 정의의 ID, 코드, 이름, 설명, SQL 이 모두 담은 글
+   */
+  private static String publishDefinition(String connectionId) {
+    String mark = UUID.randomUUID().toString().replace("-", "");
+    context
+        .getBean(TransactionTemplate.class)
+        .executeWithoutResult(
+            status -> {
+              for (String sql :
+                  List.of(
+                      "INSERT INTO sql_definition (definition_id, sql_code, connection_id,"
+                          + " current_version, created_at) VALUES ('def-' || :mark, 'Code' || :mark,"
+                          + " :connection, 0, '2026-12-25T00:00:00.000000Z')",
+                      "INSERT INTO sql_definition_version (definition_id, version, sql_code,"
+                          + " sql_name, description, connection_id, database_type, enabled,"
+                          + " parameter_count, saved_at, sql_content) VALUES ('def-' || :mark, 1,"
+                          + " 'Code' || :mark, '이름 ' || :mark, '설명 ' || :mark, :connection,"
+                          + " 'POSTGRESQL', 1, 0, '2026-12-25T00:00:00.000000Z',"
+                          + " 'SELECT x FROM t_' || :mark)",
+                      "UPDATE sql_definition SET current_version = 1, connection_id = :connection"
+                          + " WHERE definition_id = 'def-' || :mark")) {
+                assertThat(
+                        jdbc()
+                            .sql(sql)
+                            .param("mark", mark)
+                            .param("connection", connectionId)
+                            .update())
+                    .isEqualTo(1);
+              }
+            });
+    return mark;
+  }
+
+  private static void deleteDefinition(String mark) {
+    jdbc()
+        .sql("DELETE FROM sql_definition WHERE definition_id = 'def-' || :mark")
+        .param("mark", mark)
+        .update();
   }
 
   /**

@@ -47,7 +47,7 @@ public record StoreLayout(Path dataDir, Path nativeDir, boolean nativeDirFromSet
    * 드라이버 설정이다(트랜잭션을 BEGIN IMMEDIATE 로 연다). 값은 {@link StorePragmas} 가 실제 연결에서 다시 확인한다.
    */
   public static final String URL_OPTIONS =
-      "journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout="
+      "journal_mode=WAL&synchronous=FULL&foreign_keys=true&secure_delete=true&busy_timeout="
           + StorePragmas.BUSY_TIMEOUT_MILLIS
           + "&transaction_mode=IMMEDIATE";
 

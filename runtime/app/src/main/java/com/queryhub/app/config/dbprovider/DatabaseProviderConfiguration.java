@@ -31,7 +31,8 @@ import org.springframework.context.annotation.Configuration;
  *       RunReadOnlyQueryUseCase})는 접속 정보 카탈로그가 필요해서 카탈로그와 함께 {@code ConnectionCatalogConfiguration}
  *       이 만든다 (Metadata 저장소가 없으면 둘 다 없다).
  *   <li>SQL 검사기({@link JSqlParserSqlInspector}, P2-05)는 조회 유스케이스가 복호화와 풀보다 먼저 쓰는 SELECT 전용 검사다
- *       (ADR-036). 상태가 없고, 만들 때 스레드를 만들지 않는다 (검사마다 파서 스레드 하나를 만들고 끝낸다).
+ *       (ADR-036). P2-06b 부터 SQL 정의를 저장하기 전의 검사도 이것이다. 상태가 없고, 만들 때 스레드를 만들지 않는다 (검사마다 파서 스레드 하나를
+ *       만들고 끝낸다).
  * </ul>
  */
 @Configuration(proxyBeanMethods = false)

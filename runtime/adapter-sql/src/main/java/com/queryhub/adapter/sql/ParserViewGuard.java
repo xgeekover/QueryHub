@@ -49,9 +49,9 @@ import net.sf.jsqlparser.parser.Token;
  *   <li>{@code $tag$...$tag$} 는 {@code withDollarQuotedStringTags} 를 켰을 때만 문자열이다. 검사기는 켜지 않는다.
  *   <li>{@code ST_SEMICOLON} (문장 구분자): {@code ;}, 이어진 LF 셋, 앞뒤가 LF 인 {@code GO}(대소문자 무시)와 {@code
  *       /}. 파서용 글의 코드에는 LF 와 CR 이 없으므로 {@code ;} 만 남고, 그것은 렉서가 먼저 거부한다 (P2-06a, D-P206-4).
- *   <li>읽지 못하는 글자: 렉서는 예외를 던진다. 그러나 이름 다음의 토큰을 미리 볼 때는 파서가 그 예외를 삼키고, 그 글자가 글의 맨 끝이면 다음 토큰을 EOF 로
- *       읽어 문장을 받는다 ({@code SELECT a FROM t \}). 버린 글자는 토큰 뒤에 남으므로 {@link #tokensMatch} 가 거부한다
- *       (P2-06a, D-P206-9).
+ *   <li>읽지 못하는 글자: 렉서는 예외를 던진다. 그러나 이름이나 {@code *} 다음의 토큰을 미리 볼 때는 파서가 그 예외를 삼키고, 그 글자가 글의 맨 끝이면 다음
+ *       토큰을 EOF 로 읽어 문장을 받는다 ({@code SELECT a FROM t \}). 버린 글자는 토큰 뒤에 남으므로 {@link #tokensMatch} 가
+ *       거부한다 (P2-06a, D-P206-9).
  * </ul>
  */
 final class ParserViewGuard {
@@ -97,8 +97,9 @@ final class ParserViewGuard {
    * <p>맞는다는 것: 어떤 토큰에도 주석(special token)이 붙어 있지 않다. 토큰의 글은 그 위치({@code absoluteBegin}, 1 부터)의 글과 같고
    * 앞 토큰과 겹치지 않는다. 첫 토큰의 앞, 토큰과 토큰의 사이, 마지막 토큰의 뒤에는 공백만 있다: 파서가 토큰으로 내지 않은 글자는 DB 만 읽는 글자이므로 거부한다.
    * 보호 구간에 닿지 않는 토큰은 문자열·인용 종류가 아니고 따옴표를 담지 않는다. 보호 구간에 닿는 토큰은 그 구간 하나에서 정확히 끝난다({@link #endOf}):
-   * 문자열 자리표는 {@code S_CHAR_LITERAL} 이나 {@code S_HEX} 이고 앞에 붙은 것이 ASCII 글자·숫자·{@code _} 의 접두사뿐이며,
-   * 따옴표 식별자는 {@code S_QUOTED_IDENTIFIER} 이고 구간과 같다. 모든 보호 구간이 이렇게 한 번씩 덮인다.
+   * 문자열 자리표는 {@code S_CHAR_LITERAL} 이나 {@code S_HEX} 이고 앞에 붙은 것이 ASCII 글자·숫자·{@code _} 의 접두사뿐이며 그
+   * 접두사가 {@code :} 바로 뒤에 있지 않고({@code a:X'0A'} 의 {@code X} 는 렉서에게 매개변수의 이름이다), 따옴표 식별자는 {@code
+   * S_QUOTED_IDENTIFIER} 이고 구간과 같다. 모든 보호 구간이 이렇게 한 번씩 덮인다.
    */
   static boolean tokensMatch(Token first, SqlParserView view) {
     if (first == null) {
@@ -489,6 +490,10 @@ final class ParserViewGuard {
     }
     if (token.kind != CCJSqlParserConstants.S_CHAR_LITERAL
         && token.kind != CCJSqlParserConstants.S_HEX) {
+      return false;
+    }
+    if (start < span.start() && start > 0 && text.charAt(start - 1) == ':') {
+      // a:X'0A', a:N'x': 렉서는 매개변수 X 와 문자열로, 파서는 접두사가 있는 문자열 하나로 읽는다 (P2-06b, review A2-R1).
       return false;
     }
     for (int i = start; i < span.start(); i++) {

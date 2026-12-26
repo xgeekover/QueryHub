@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -45,7 +47,7 @@ import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * P1-08b AC4, AC7(어댑터), F1: 실제 SQLite 저장소(임시 데이터 디렉터리, V1·V2 마이그레이션, 연결 4 개 Hikari 풀)에서
+ * P1-08b AC4, AC7(어댑터), F1: 실제 SQLite 저장소(임시 데이터 디렉터리, V1–V3 마이그레이션, 연결 4 개 Hikari 풀)에서
  * JdbcConnectionRepository 의 의미와 V2 의 CHECK·외래 키.
  *
  * <p>JVM 기본 시간대와 시계의 시간대는 Asia/Seoul 이다. 저장 값이 UTC 가 아니면 9 시간 차이로 드러난다. 트랜잭션은 Boot 가 기본으로 만드는 것과 같은
@@ -544,6 +546,121 @@ class SqliteConnectionRepositoryTest {
         .hasMessageContaining("FOREIGN KEY constraint failed");
   }
 
+  // --- P2-06b AC17, AC18(어댑터): SQL 정의가 쓰는 접속 ---
+
+  @Test
+  void aConnectionThatADefinitionUsesIsNotDeletedAndKeepsItsType() {
+    ConnectionId used = new ConnectionId("used");
+    ConnectionId free = new ConnectionId("free");
+    repository.insert(used, values("u", "u", Map.of("o", "1", "p", "2")));
+    repository.insert(free, values("f", "f", Map.of()));
+    saveDefinition("d1", 1, used);
+    saveDefinition("d2", 1, used);
+    List<List<Map<String, Object>>> before = everything();
+
+    assertStoreFailure(() -> repository.delete(used)).isEqualTo(Kind.IN_USE);
+    assertStoreFailure(() -> repository.update(used, 1, ofType("MARIADB", "u")))
+        .isEqualTo(Kind.IN_USE);
+    assertStoreFailure(() -> repository.update(used, 2, ofType("MARIADB", "u")))
+        .as("버전이 먼저다")
+        .isEqualTo(Kind.VERSION_CONFLICT);
+    assertStoreFailure(() -> repository.update(used, 1, ofType("MARIADB", "f")))
+        .as("이름보다 먼저다")
+        .isEqualTo(Kind.IN_USE);
+    assertThat(everything()).as("아무것도 쓰지 않았다").isEqualTo(before);
+
+    // 종류가 그대로면 쓰이는 접속도 고칠 수 있고, 비밀번호만 바꿀 수도 있다.
+    assertThat(repository.update(used, 1, values("new", "new", Map.of("q", "3"))).version())
+        .isEqualTo(2);
+    assertThat(repository.replaceEncryptedPassword(used, 2, CIPHERTEXT, REENCRYPTED)).isTrue();
+    // 쓰이지 않는 접속은 종류를 바꾸고 지울 수 있다.
+    repository.update(free, 1, ofType("MARIADB", "f"));
+    repository.delete(free);
+
+    jdbcClient.sql("DELETE FROM sql_definition WHERE definition_id = 'd1'").update();
+    assertStoreFailure(() -> repository.delete(used)).as("하나 남았다").isEqualTo(Kind.IN_USE);
+    jdbcClient.sql("DELETE FROM sql_definition").update();
+    repository.update(used, 3, ofType("MARIADB", "new"));
+    repository.delete(used);
+    assertThat(repository.findAll()).isEmpty();
+  }
+
+  @Test
+  void aConnectionThatOnlyAnOldVersionUsedIsFree() {
+    ConnectionId old = new ConnectionId("old");
+    ConnectionId now = new ConnectionId("now");
+    repository.insert(old, values("o", "o", Map.of()));
+    repository.insert(now, values("n", "n", Map.of()));
+    saveDefinition("d1", 1, old);
+    saveDefinition("d1", 2, now);
+
+    repository.update(old, 1, ofType("MARIADB", "o"));
+    repository.delete(old);
+    assertStoreFailure(() -> repository.delete(now)).isEqualTo(Kind.IN_USE);
+  }
+
+  /**
+   * 둘째 층(V3 의 트리거)만 막은 쓰기는 FAILED 이고 아무것도 남기지 않는다. 검사와 쓰기 사이에 정의가 생기는 일은 없으므로, 쓰는 순간에 정의를 공개하는 시험
+   * 전용 트리거로 흉내 낸다.
+   */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {"DELETE", "UPDATE OF database_type"})
+  void whenOnlyATriggerOfV3RefusesTheWriteItIsAStoreFailure(String write) {
+    ConnectionId id = new ConnectionId("late");
+    repository.insert(id, values("l", "l", Map.of("o", "1")));
+    jdbcClient
+        .sql(
+            "CREATE TRIGGER late_use BEFORE "
+                + write
+                + " ON database_connection BEGIN "
+                + String.join("; ", definitionSql("d1", 1, "late"))
+                + "; END")
+        .update();
+    List<List<Map<String, Object>>> before = everything();
+
+    assertStoreFailure(
+            () -> {
+              if (write.equals("DELETE")) {
+                repository.delete(id);
+              } else {
+                repository.update(id, 1, ofType("MARIADB", "l"));
+              }
+            })
+        .isEqualTo(Kind.FAILED);
+    assertThat(everything()).isEqualTo(before);
+  }
+
+  /** 도구가 잃게 한 쓰이는 접속의 ID 로는 옛 종류만 넣을 수 있다 (D-P206b-7). 다른 종류는 트리거만 막으므로 FAILED 다. */
+  @Test
+  void anIdThatADefinitionStillUsesTakesOnlyItsOldType() throws Exception {
+    ConnectionId lost = new ConnectionId("lost");
+    ConnectionId other = new ConnectionId("other");
+    repository.insert(lost, values("l", "l", Map.of()));
+    repository.insert(other, values("o", "o", Map.of()));
+    saveDefinition("d1", 1, lost);
+    try (Connection tool = DriverManager.getConnection(store.layout().plainJdbcUrl());
+        Statement statement = tool.createStatement()) {
+      statement.execute(
+          "UPDATE OR REPLACE database_connection SET name_key = 'l' WHERE connection_id = 'other'");
+    }
+    assertThat(repository.find(lost)).isEmpty();
+    List<List<Map<String, Object>>> before = everything();
+
+    // AC33: 없는 접속은 정의가 아직 그 ID 를 써도 IN_USE 가 아니라 NOT_FOUND 다. 고칠 때도 같다.
+    assertStoreFailure(() -> repository.delete(lost)).isEqualTo(Kind.NOT_FOUND);
+    assertStoreFailure(() -> repository.update(lost, 1, ofType("MARIADB", "l")))
+        .isEqualTo(Kind.NOT_FOUND);
+    assertStoreFailure(() -> repository.insert(lost, ofType("MARIADB", "again")))
+        .isEqualTo(Kind.FAILED);
+    assertThat(everything()).isEqualTo(before);
+
+    repository.insert(lost, ofType("POSTGRESQL", "again"));
+    assertThat(jdbcClient.sql("PRAGMA foreign_key_check").query().listOfRows()).isEmpty();
+    assertStoreFailure(() -> repository.delete(lost)).isEqualTo(Kind.IN_USE);
+  }
+
   // --- AC7(어댑터): CHECK 를 통과하지만 도메인 규칙을 어기는 행 ---
 
   @ParameterizedTest(name = "[{index}] {0}")
@@ -647,18 +764,11 @@ class SqliteConnectionRepositoryTest {
   void theChecksRefuseValuesOutsideTheStorageFormat(String column, String sqlValue) {
     insertRawRow(jdbcClient, "target", "target");
 
-    assertThatThrownBy(
-            () ->
-                jdbcClient
-                    .sql(
-                        "UPDATE database_connection SET "
-                            + column
-                            + " = "
-                            + sqlValue
-                            + " WHERE connection_id = 'target'")
-                    .update())
+    assertThatThrownBy(() -> jdbcClient.sql(writeOf(column, sqlValue)).update())
         .isInstanceOf(DataAccessException.class)
-        .hasMessageContaining("SQLITE_CONSTRAINT");
+        .hasMessageContaining("SQLITE_CONSTRAINT")
+        .as("형식이 막는다. V3 의 트리거가 먼저 막으면 CHECK 를 보지 못한다")
+        .hasMessageNotContaining("SQLITE_CONSTRAINT_TRIGGER");
     assertThat(rawRow(jdbcClient, new ConnectionId("target")))
         .containsEntry("row_version", 1)
         .containsEntry("created_at", T0_TEXT);
@@ -688,17 +798,31 @@ class SqliteConnectionRepositoryTest {
   void theChecksAcceptTheBoundariesOfTheStorageFormat(String column, String sqlValue) {
     insertRawRow(jdbcClient, "target", "target");
 
-    assertThat(
-            jdbcClient
-                .sql(
-                    "UPDATE database_connection SET "
-                        + column
-                        + " = "
-                        + sqlValue
-                        + " WHERE connection_id = 'target'")
-                .update())
-        .isEqualTo(1);
+    assertThat(jdbcClient.sql(writeOf(column, sqlValue)).update()).isEqualTo(1);
+    if (column.equals("connection_id")) {
+      jdbcClient.sql("DELETE FROM database_connection WHERE connection_id = 'target'").update();
+    }
     assertThat(repository.findAll()).hasSize(1);
+  }
+
+  /** target 의 열 하나를 고치는 문장. ID 는 V3 부터 고칠 수 없으므로 그 ID 로 베껴 넣는다. */
+  private static String writeOf(String column, String sqlValue) {
+    return column.equals("connection_id")
+        ? copyAs(sqlValue)
+        : "UPDATE database_connection SET "
+            + column
+            + " = "
+            + sqlValue
+            + " WHERE connection_id = 'target'";
+  }
+
+  /** 하나뿐인 접속 행을 다른 ID 로 베껴 넣는 문장. */
+  private static String copyAs(String sqlId) {
+    return "INSERT INTO database_connection SELECT "
+        + sqlId
+        + ", 'copy', 'copy', database_type, host, port, database_name, username,"
+        + " encrypted_password, connect_timeout_millis, max_pool_size, enabled, row_version,"
+        + " created_at, updated_at FROM database_connection";
   }
 
   @Test
@@ -732,7 +856,7 @@ class SqliteConnectionRepositoryTest {
         "unparseable created_at | UPDATE database_connection SET created_at = 'garbage'",
         "hour 24:30             | UPDATE database_connection SET updated_at = '2026-01-01T24:30:00.000000Z'",
         "version 0              | UPDATE database_connection SET row_version = 0",
-        "id outside the rule    | UPDATE database_connection SET connection_id = '-bad'",
+        "id outside the rule    | ID '-bad'",
       })
   void aRowThatCannotBeBuiltIsAStoreFailureNotAnotherException(String description, String edit)
       throws Exception {
@@ -740,7 +864,16 @@ class SqliteConnectionRepositoryTest {
     try (Connection raw = DriverManager.getConnection(store.layout().plainJdbcUrl());
         Statement statement = raw.createStatement()) {
       statement.execute("PRAGMA ignore_check_constraints = ON");
-      assertThat(statement.executeUpdate(edit)).as(description).isEqualTo(1);
+      if (edit.startsWith("ID ")) {
+        // ID 는 고칠 수 없으므로(V3) 그 ID 로 베껴 넣고 처음 행을 지운다.
+        assertThat(statement.executeUpdate(copyAs(edit.substring(3)))).isEqualTo(1);
+        assertThat(
+                statement.executeUpdate(
+                    "DELETE FROM database_connection WHERE connection_id = 'broken'"))
+            .isEqualTo(1);
+      } else {
+        assertThat(statement.executeUpdate(edit)).as(description).isEqualTo(1);
+      }
     }
 
     assertStoreFailure(() -> repository.findAll()).isEqualTo(Kind.FAILED);
@@ -783,7 +916,67 @@ class SqliteConnectionRepositoryTest {
     assertThat(count(jdbcClient, "database_connection")).isZero();
   }
 
+  private void saveDefinition(String id, int version, ConnectionId connection) {
+    transactions(dataSource)
+        .executeWithoutResult(
+            status ->
+                definitionSql(id, version, connection.value())
+                    .forEach(sql -> assertThat(jdbcClient.sql(sql).update()).isEqualTo(1)));
+  }
+
+  /** 접속과 정의의 모든 테이블의 모든 행. */
+  private List<List<Map<String, Object>>> everything() {
+    return Stream.of(
+            "database_connection",
+            "database_connection_option",
+            "sql_definition",
+            "sql_definition_version")
+        .map(
+            table ->
+                jdbcClient.sql("SELECT * FROM " + table + " ORDER BY 1, 2").query().listOfRows())
+        .toList();
+  }
+
   // --- 도우미 (SqliteTransactionBoundaryTest 도 쓴다) ---
+
+  /** PostgreSQL 접속을 쓰는 SQL 정의의 한 버전을 공개하는 문장들. 순서대로 한 트랜잭션에서 돌린다. */
+  static List<String> definitionSql(String id, int version, String connectionId) {
+    List<String> sql = new ArrayList<>();
+    if (version == 1) {
+      sql.add(
+          "INSERT INTO sql_definition (definition_id, sql_code, connection_id, current_version,"
+              + " created_at) VALUES ('%s', 'code_%s', '%s', 0, '%s')"
+                  .formatted(id, id, connectionId, T0_TEXT));
+    }
+    sql.add(
+        "INSERT INTO sql_definition_version (definition_id, version, sql_code, sql_name,"
+            + " connection_id, database_type, enabled, parameter_count, saved_at, sql_content)"
+            + " VALUES ('%s', %d, 'code_%s', 'name', '%s', 'POSTGRESQL', 1, 0, '%s', 'SELECT 1')"
+                .formatted(id, version, id, connectionId, T0_TEXT));
+    sql.add(
+        "UPDATE sql_definition SET current_version = %d, connection_id = '%s'"
+                .formatted(version, connectionId)
+            + " WHERE definition_id = '%s'".formatted(id));
+    return sql;
+  }
+
+  /** 종류만 다른 접속 값. 이름 키는 이름과 같다. */
+  static Values ofType(String databaseType, String name) {
+    Values v = values(name, name, Map.of());
+    return new Values(
+        v.name(),
+        v.nameKey(),
+        databaseType,
+        v.host(),
+        v.port(),
+        v.databaseName(),
+        v.username(),
+        v.connectTimeoutMillis(),
+        v.maxPoolSize(),
+        v.enabled(),
+        v.options(),
+        v.encryptedPassword());
+  }
 
   static HikariDataSource pool(OpenedMetadataStore store, String name, int size) {
     HikariDataSource pool = new HikariDataSource();

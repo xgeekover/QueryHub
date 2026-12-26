@@ -48,9 +48,12 @@ import tools.jackson.databind.JsonNode;
 @QueryHubIntegrationTest
 class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
 
-  /** flyway_schema_history 의 (version, success): P1-06 의 V1 과 P1-08b 의 V2. */
-  private static final List<Map<String, Object>> V1_AND_V2 =
-      List.of(Map.of("version", "1", "success", 1L), Map.of("version", "2", "success", 1L));
+  /** flyway_schema_history 의 (version, success): P1-06 의 V1, P1-08b 의 V2, P2-06b 의 V3. */
+  private static final List<Map<String, Object>> V1_TO_V3 =
+      List.of(
+          Map.of("version", "1", "success", 1L),
+          Map.of("version", "2", "success", 1L),
+          Map.of("version", "3", "success", 1L));
 
   @LocalServerPort private int port;
 
@@ -80,10 +83,10 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
     assertThat(((HealthIndicator) db).health(false).getStatus()).isEqualTo(Status.UP);
   }
 
-  /** P1-08b AC1: 새 저장소에는 V1 과 V2 가 적용된다. */
+  /** P1-08b AC1, P2-06b AC12: 새 저장소에는 V1, V2, V3 이 적용된다. */
   @Test
-  void flywayAppliedExactlyV1AndV2() {
-    assertThat(flywayHistory(jdbcClient)).containsExactlyElementsOf(V1_AND_V2);
+  void flywayAppliedExactlyV1ToV3() {
+    assertThat(flywayHistory(jdbcClient)).containsExactlyElementsOf(V1_TO_V3);
   }
 
   /** AC6: 런타임이 만든 데이터 디렉터리와 네이티브 디렉터리는 0700, DB 와 WAL·공유 메모리 파일은 0600 이다. */
@@ -140,7 +143,7 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
 
   /**
    * AC7 (같은 JVM): 첫 컨텍스트(desktop)가 값을 쓰고 닫힌 뒤, server 프로파일 컨텍스트가 같은 데이터 디렉터리로 뜬다. 같은 파일(inode)을 쓰고,
-   * 마이그레이션(V1, V2, P1-08b AC1)을 다시 적용하지 않으며, 첫 실행이 쓴 값을 읽는다. 바인딩은 루프백으로 고정한다.
+   * 마이그레이션(V1–V3, P1-08b AC1)을 다시 적용하지 않으며, 첫 실행이 쓴 값을 읽는다. 바인딩은 루프백으로 고정한다.
    */
   @Test
   void serverProfileRestartsOnTheSameStoreWithoutReapplyingMigrations() throws Exception {
@@ -151,7 +154,7 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
       desktop.getBean(AppSettingRepository.class).putValue("it.restart", "written by run 1");
       firstFile = fileKey(db);
     }
-    assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_AND_V2);
+    assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_TO_V3);
 
     try (ConfigurableApplicationContext server = start("server", dataDir)) {
       int serverPort = ((WebServerApplicationContext) server).getWebServer().getPort();
@@ -168,7 +171,7 @@ class MetadataStartupIntegrationTest extends MetadataDatabaseIntegrationTest {
       assertThat(fileKey(db)).as("같은 DB 파일").isEqualTo(firstFile);
     }
 
-    assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_AND_V2);
+    assertThat(IntegrationSqlite.flywayHistory(db)).containsExactlyElementsOf(V1_TO_V3);
   }
 
   /**

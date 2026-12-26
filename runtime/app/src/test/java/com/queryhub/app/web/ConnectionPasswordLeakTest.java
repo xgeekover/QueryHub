@@ -53,8 +53,9 @@ import tools.jackson.databind.json.JsonMapper;
  *       org.apache.coyote.http11.Http11InputBuffer} 가 TRACE 에서 읽은 원시 요청 버퍼를 남기고(tomcat-embed-core
  *       11.0.27 에서는 DEBUG 가 아니라 TRACE), 앱 코드는 그것을 막을 수 없다. 그 동작은 {@code residualRiskTomcatCoyote*}
  *       두 테스트가 따로 기록한다. 실제 비밀번호를 보내는 곳에서 이 로거를 TRACE 로 켜지 말 것.
- *   <li>P108-2: Spring JDBC TRACE({@code StatementCreatorUtils} 의 바인드 값 로그)가 저장하는 암호문({@code
- *       qh1.})을 출력에 남기는지 관찰한 그대로 단언한다. 평문은 어느 경우에도 없다.
+ *   <li>P108-2 (P2-06b 에서 닫음): 저장하는 암호문({@code qh1.})도 출력 어디에도 없다. 암호문을 남기던 로거({@link
+ *       #BIND_VALUE_LOGGER})의 수준을 application.yml 이 고정한다. 그 고정을 걷으면 암호문이 나온다는 것은 {@link
+ *       #theCiphertextIsLoggedOnlyWhenTheBindValueLoggerItselfIsSetToTrace} 가 본다. 평문은 어느 경우에도 없다.
  * </ul>
  *
  * <p>업무 DB 에 접속하지 않는다. 키와 토큰은 테스트 전용 고정 값이고 비밀번호 표지는 실행마다 새로 만든다.
@@ -78,7 +79,13 @@ class ConnectionPasswordLeakTest {
           "org.springframework.web",
           "org.springframework.http",
           "org.springframework.jdbc",
+          "org.springframework.jdbc.core",
           "org.apache.catalina");
+
+  /** 묶는 값을 TRACE 로 남기는 Spring JDBC 로거. application.yml 이 WARN 으로 고정한다 (P108-2). */
+  static final String BIND_VALUE_LOGGER = "org.springframework.jdbc.core.StatementCreatorUtils";
+
+  private static final String BIND_VALUE_RECORD = "Setting SQL statement parameter value";
 
   /** 단언 집합 밖: Tomcat 의 소켓·프로토콜 계층. 이 시험에서는 기본 수준 그대로 둔다. */
   static final List<String> RAW_SOCKET_LOGGERS = List.of("org.apache.coyote", "org.apache.tomcat");
@@ -209,9 +216,7 @@ class ConnectionPasswordLeakTest {
     String all = output.getAll();
     assertThat(all).as("TRACE 가 켜져 있었다").contains(" TRACE ");
     assertThat(all).as("Spring JDBC 의 SQL 로그가 잡혔다").contains("Executing prepared SQL");
-    assertThat(all)
-        .as("Spring JDBC 의 바인드 값 TRACE 가 잡혔다")
-        .contains("Setting SQL statement parameter value");
+    assertThat(all).as("Spring JDBC 의 바인드 값 TRACE 는 고정되어 있다").doesNotContain(BIND_VALUE_RECORD);
     // 줄인 이름 o.a.c 는 org.apache.coyote 와도 겹치므로 Catalina 의 특정 클래스 기록을 본다 (RB7).
     assertThat(recordsContaining(all, CATALINA_AUTHENTICATOR))
         .as("Catalina(org.apache.catalina.authenticator.AuthenticatorBase)의 TRACE·DEBUG 가 잡혔다")
@@ -235,26 +240,59 @@ class ConnectionPasswordLeakTest {
     assertThat(store).as("저장소 파일 바이트를 실제로 읽었다(마지막 암호문)").contains(updateCiphertext);
     assertThat(store).as("저장소 파일 바이트").doesNotContain(MARK).doesNotContain(COYOTE_MARK);
 
-    // P108-2: 관찰한 그대로. Spring JDBC TRACE 는 INSERT·UPDATE 의 바인드 값으로 암호문을 남긴다.
+    // P108-2: 저장한 암호문도 출력에 없다.
     assertThat(createCiphertext).startsWith("qh1.");
     assertThat(updateCiphertext).startsWith("qh1.").isNotEqualTo(createCiphertext);
-    assertThat(recordsContaining(all, createCiphertext))
-        .as("P108-2 만들기의 암호문")
-        .isNotEmpty()
+    assertThat(all).as("출력").doesNotContain("qh1.");
+  }
+
+  /**
+   * P108-2 의 대조: 그 로거의 이름을 적어 TRACE 로 낮추면 만들기와 고치기의 암호문이 출력에 나온다. 그래서 위의 시험은 고정이 없어지면 실패한다. 다른 로거는
+   * 이때도 암호문을 남기지 않고, 평문은 없다.
+   */
+  @Test
+  void theCiphertextIsLoggedOnlyWhenTheBindValueLoggerItselfIsSetToTrace(CapturedOutput output) {
+    LoggingSystem logging = context.getBean(LoggingSystem.class);
+    assertThat(effectiveLevel(logging, BIND_VALUE_LOGGER))
+        .as("application.yml 의 고정")
+        .isEqualTo(LogLevel.WARN);
+    List<String> loggers = new ArrayList<>(TRACE_LOGGERS);
+    loggers.add(BIND_VALUE_LOGGER);
+    List<String> plaintexts = new ArrayList<>();
+    Map<String, HttpResponse<String>> responses = new LinkedHashMap<>();
+    String name = "bind-" + UUID.randomUUID();
+    String createCiphertext;
+    String updateCiphertext;
+    Map<String, @Nullable LogLevel> previous = setLevels(logging, loggers, LogLevel.TRACE);
+    try {
+      HttpResponse<String> created =
+          send(responses, "create", "POST", CONNECTIONS, body(name, marker(plaintexts, "Bind")));
+      assertThat(created.statusCode()).as("만들기, body=%s", created.body()).isEqualTo(201);
+      String id = LocalHttp.json(created).path("data").path("id").stringValue();
+      createCiphertext = ciphertext(id);
+      Map<String, Object> update = body(name, marker(plaintexts, "Rebind"));
+      update.put("version", 1);
+      assertThat(send(responses, "update", "PUT", CONNECTIONS + "/" + id, update).statusCode())
+          .isEqualTo(200);
+      updateCiphertext = ciphertext(id);
+    } finally {
+      previous.forEach(logging::setLogLevel);
+    }
+
+    String all = output.getAll();
+    for (String ciphertext : List.of(createCiphertext, updateCiphertext)) {
+      assertThat(recordsContaining(all, ciphertext)).as("저장한 암호문").isNotEmpty();
+    }
+    assertThat(recordsContaining(all, "qh1."))
+        .as("암호문을 남기는 로거는 하나뿐이다")
         .allSatisfy(
             record ->
                 assertThat(record)
-                    .contains("TRACE")
-                    .contains("o.s.jdbc.core.StatementCreatorUtils")
-                    .contains("Setting SQL statement parameter value"));
-    assertThat(recordsContaining(all, "qh1."))
-        .as("P108-2 암호문을 남기는 로거는 StatementCreatorUtils 의 바인드 값 TRACE 뿐이다")
-        .isNotEmpty()
-        .allSatisfy(record -> assertThat(record).contains("o.s.jdbc.core.StatementCreatorUtils"));
-    assertThat(recordsContaining(all, updateCiphertext))
-        .as("P108-2 고치기의 암호문")
-        .isNotEmpty()
-        .allSatisfy(record -> assertThat(record).contains("o.s.jdbc.core.StatementCreatorUtils"));
+                    .contains(" TRACE ", "o.s.jdbc.core.StatementCreatorUtils", BIND_VALUE_RECORD));
+    assertThat(plaintexts)
+        .hasSize(2)
+        .allSatisfy(plaintext -> assertThat(all).as("출력").doesNotContain(plaintext));
+    assertThat(effectiveLevel(logging, BIND_VALUE_LOGGER)).as("되돌린 수준").isEqualTo(LogLevel.WARN);
   }
 
   /**

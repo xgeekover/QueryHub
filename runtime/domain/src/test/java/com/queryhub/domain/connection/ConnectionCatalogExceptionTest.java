@@ -28,6 +28,7 @@ class ConnectionCatalogExceptionTest {
             "NOT_FOUND",
             "NAME_TAKEN",
             "VERSION_CONFLICT",
+            "CONNECTION_IN_USE",
             "STORE_BUSY",
             "STORE_FAILED",
             "INVALID_SETTINGS",
@@ -50,6 +51,10 @@ class ConnectionCatalogExceptionTest {
     assertThat(Kind.PASSWORD_KEY_UNKNOWN.message()).contains("비밀번호를 다시 입력");
     assertThat(Kind.PASSWORD_DAMAGED.message()).contains("비밀번호를 다시 입력");
     assertThat(Kind.NAME_TAKEN.message()).isEqualTo("같은 이름의 접속 정보가 이미 있습니다 (대소문자는 가리지 않습니다).");
+    assertThat(Kind.CONNECTION_IN_USE.message())
+        .isEqualTo(
+            "SQL 정의가 이 접속 정보를 쓰고 있어서 삭제하거나 DB 종류를 바꿀 수 없습니다."
+                + " 먼저 그 SQL 정의를 삭제하거나 다른 접속 정보를 쓰도록 고치세요.");
     assertThat(Kind.STORE_BUSY.message()).isEqualTo("저장소가 사용 중입니다. 잠시 후 다시 시도하세요.");
     assertThat(Kind.STORE_FAILED.message()).isEqualTo("저장소 작업이 실패했습니다. 다시 시도하고, 계속되면 관리자에게 알리세요.");
   }
@@ -81,6 +86,7 @@ class ConnectionCatalogExceptionTest {
           Map.entry(Kind.NOT_FOUND, ErrorCode.NOT_FOUND),
           Map.entry(Kind.NAME_TAKEN, ErrorCode.NAME_TAKEN),
           Map.entry(Kind.VERSION_CONFLICT, ErrorCode.VERSION_CONFLICT),
+          Map.entry(Kind.CONNECTION_IN_USE, ErrorCode.CONNECTION_IN_USE),
           Map.entry(Kind.STORE_BUSY, ErrorCode.STORE_BUSY),
           Map.entry(Kind.STORE_FAILED, ErrorCode.STORE_FAILED),
           Map.entry(Kind.INVALID_SETTINGS, ErrorCode.INVALID_PARAMETER),

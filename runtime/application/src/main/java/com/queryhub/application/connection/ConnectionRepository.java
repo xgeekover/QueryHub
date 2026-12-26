@@ -18,8 +18,8 @@ import java.util.Optional;
  *   <li>읽기({@link #find}, {@link #findAll})는 자동 커밋의 문장 하나다. 명시적 트랜잭션이나 읽기 전용 트랜잭션을 쓰지 않으므로 쓰기 잠금을
  *       기다리지 않고, 커밋되지 않은 쓰기를 보지 않는다.
  *   <li>쓰기({@link #insert}, {@link #update}, {@link #replaceEncryptedPassword}, {@link #delete})는
- *       저마다 짧은 명시적 트랜잭션 하나다. 이름 키와 버전 검사는 그 안에서 한다. 저장소 SQL 만 돌리고 암호화, 업무 DB 입출력, 풀 닫기는 하지 않는다 (호출한
- *       쪽이 트랜잭션 밖에서 한다). 실패하면 아무것도 남지 않는다.
+ *       저마다 짧은 명시적 트랜잭션 하나다. 이름 키와 버전, SQL 정의가 쓰는지의 검사는 그 안에서 한다. 저장소 SQL 만 돌리고 암호화, 업무 DB 입출력, 풀
+ *       닫기는 하지 않는다 (호출한 쪽이 트랜잭션 밖에서 한다). 실패하면 아무것도 남지 않는다.
  *   <li>잠금 대기 시간(busy_timeout) 안에 잠금을 얻지 못하면 {@link ConnectionStoreException.Kind#BUSY} 다. 트랜잭션을
  *       시작하다 실패한 경우도 같다.
  * </ul>
@@ -57,9 +57,9 @@ public interface ConnectionRepository {
    *
    * @param expectedVersion 호출한 쪽이 읽은 row_version
    * @return 바뀐 행
-   * @throws ConnectionStoreException {@code NOT_FOUND}: 행이 없다. {@code VERSION_CONFLICT}:
-   *     row_version 이 expectedVersion 과 다르다. {@code NAME_TAKEN}: 다른 행이 같은 이름 키를 가진다. {@code
-   *     FAILED}, {@code BUSY}
+   * @throws ConnectionStoreException 이 순서로 본다. {@code NOT_FOUND}: 행이 없다. {@code VERSION_CONFLICT}:
+   *     row_version 이 expectedVersion 과 다르다. {@code IN_USE}: SQL 정의가 쓰는 행의 database_type 을 바꾼다.
+   *     {@code NAME_TAKEN}: 다른 행이 같은 이름 키를 가진다. 그리고 {@code FAILED}, {@code BUSY}
    */
   StoredConnectionRow update(
       ConnectionId id, long expectedVersion, StoredConnectionRow.Values values);
@@ -81,7 +81,8 @@ public interface ConnectionRepository {
   /**
    * 행과 그 옵션 행을 지운다. 값이 규칙을 어긴 행도 지운다.
    *
-   * @throws ConnectionStoreException {@code NOT_FOUND}: 행이 없다. {@code FAILED}, {@code BUSY}
+   * @throws ConnectionStoreException 이 순서로 본다. {@code NOT_FOUND}: 행이 없다. 그 ID 를 쓰는 SQL 정의가 남아 있어도
+   *     그렇다. {@code IN_USE}: SQL 정의가 쓰는 행이다. 그리고 {@code FAILED}, {@code BUSY}
    */
   void delete(ConnectionId id);
 }

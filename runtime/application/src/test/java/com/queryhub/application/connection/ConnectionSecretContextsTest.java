@@ -393,7 +393,8 @@ class ConnectionSecretContextsTest {
     @Test
     void storeExceptionsHaveFixedMessagesAndNoCause() {
       assertThat(Arrays.stream(ConnectionStoreException.Kind.values()).map(Enum::name))
-          .containsExactly("NOT_FOUND", "NAME_TAKEN", "VERSION_CONFLICT", "BUSY", "FAILED");
+          .containsExactly(
+              "NOT_FOUND", "NAME_TAKEN", "VERSION_CONFLICT", "IN_USE", "BUSY", "FAILED");
       Set<String> messages = new HashSet<>();
       for (ConnectionStoreException.Kind kind : ConnectionStoreException.Kind.values()) {
         ConnectionStoreException failure = new ConnectionStoreException(kind);
