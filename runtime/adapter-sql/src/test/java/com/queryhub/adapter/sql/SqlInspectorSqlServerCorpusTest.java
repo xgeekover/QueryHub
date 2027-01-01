@@ -461,16 +461,19 @@ class SqlInspectorSqlServerCorpusTest {
             "known false reject: a user function with a non-ASCII name",
             "SELECT dbo.größe(a) FROM t",
             FORBIDDEN_FUNCTION),
-        // 파서용 글은 문자열을 자리표 '0' 으로 바꾸므로 JSqlParser 는 ODBC 날짜·시간 이스케이프를 읽지 못한다.
+        // P2-07a: 코드의 { 는 드라이버가 고쳐 쓰는 이스케이프라 렉서가 먼저 거부한다 (전에는 파서가 읽지 못해 PARSE_FAILED).
         reject(
             MS,
             "known false reject: ODBC {ts '…'} escape",
             "SELECT {ts '2020-01-01 00:00:00'}",
-            PARSE_FAILED),
+            LEXICAL_ERROR),
         reject(
-            MS, "known false reject: ODBC {d '…'} escape", "SELECT {d '2020-01-01'}", PARSE_FAILED),
+            MS,
+            "known false reject: ODBC {d '…'} escape",
+            "SELECT {d '2020-01-01'}",
+            LEXICAL_ERROR),
         reject(
-            MS, "known false reject: ODBC {t '…'} escape", "SELECT {t '10:00:00'}", PARSE_FAILED),
+            MS, "known false reject: ODBC {t '…'} escape", "SELECT {t '10:00:00'}", LEXICAL_ERROR),
         // P2-05 cycle 3: JSqlParser 가 이름을 다른 DB 의 연산자나 절로 읽으면 T-SQL 에서 맞는 SELECT 도 거부한다.
         reject(
             MS,
@@ -592,7 +595,9 @@ class SqlInspectorSqlServerCorpusTest {
             "SELECT x.a FROM t x RIGHT LOOP JOIN u ON x.a = u.a",
             "SELECT f((SELECT 1))",
             "SELECT DATEPART(year, d), CAST(a AS int) FROM t")) {
-      assertThat(INSPECTOR.inspect(MS, sql)).as(sql).isEqualTo(SqlInspection.accept(List.of()));
+      assertThat(INSPECTOR.inspect(MS, sql))
+          .as(sql)
+          .isEqualTo(SqlInspection.accept(List.of(), sql));
     }
   }
 
@@ -621,7 +626,7 @@ class SqlInspectorSqlServerCorpusTest {
       softly
           .assertThat(INSPECTOR.inspect(MS, "SELECT 1 [" + word + "]"))
           .as("bracketed %s", word)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), "SELECT 1 [" + word + "]"));
     }
     softly.assertAll();
   }
@@ -645,7 +650,7 @@ class SqlInspectorSqlServerCorpusTest {
         List.of(DatabaseType.POSTGRESQL, DatabaseType.MARIADB, DatabaseType.ORACLE)) {
       assertThat(INSPECTOR.inspect(type, "SELECT 1 shutdown FROM t"))
           .as("%s", type)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), "SELECT 1 shutdown FROM t"));
     }
   }
 }

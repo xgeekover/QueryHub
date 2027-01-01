@@ -9,14 +9,15 @@ import com.queryhub.domain.sql.SqlParserView.Problem;
 import com.queryhub.domain.sql.SqlParserView.Span;
 import com.queryhub.domain.sql.SqlParserView.SpanKind;
 import java.util.List;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * P2-04 cycle 2 (사람의 결정 Q3): 파서용 글은 렉서가 본 경계로 만든다. DB 가 주석으로 보는 자리는 공백 하나, 문자열은 자리표 {@code '0'},
- * 코드의 LF, CR, 탭은 공백 하나씩, 나머지는 그대로다. 리뷰 A 의 R1–R5 입력에서 DB 가 실행하는 코드가 파서용 글에 코드로 남는다.
+ * P2-04 cycle 2 (사람의 결정 Q3): 파서용 글은 렉서가 본 경계로 만든다. DB 가 주석으로 보는 자리는 같은 길이의 공백, 문자열은 자리표 {@code
+ * '0'}, 코드의 LF, CR, 탭은 공백 하나씩, 나머지는 그대로다. 리뷰 A 의 R1–R5 입력에서 DB 가 실행하는 코드가 파서용 글에 코드로 남는다.
  */
 class SqlParserViewTest {
 
@@ -39,22 +40,29 @@ class SqlParserViewTest {
     return view(type, sql).problem().orElseThrow();
   }
 
+  /** 주석을 뺀 자리: 같은 길이의 공백 (P2-07a, Q11). */
+  private static String gone(String comment) {
+    return " ".repeat(comment.length());
+  }
+
   // ---- 리뷰 A 의 R1–R5: DB 가 실행하는 코드가 코드로 남는다 ----
 
   @Test
   void r1NestedBlockCommentsCloseAtTheFirstCloserOnMariaDbAndOracle() {
     assertThat(text(MARIA, "SELECT a FROM t /* /* */ INTO OUTFILE '/tmp/x' -- */"))
-        .isEqualTo("SELECT a FROM t   INTO OUTFILE '0'  ");
+        .isEqualTo("SELECT a FROM t " + gone("/* /* */") + " INTO OUTFILE '0' " + gone("-- */"));
     assertThat(text(ORA, "SELECT a FROM t /* /* */ FOR UPDATE -- */"))
-        .isEqualTo("SELECT a FROM t   FOR UPDATE  ");
+        .isEqualTo("SELECT a FROM t " + gone("/* /* */") + " FOR UPDATE " + gone("-- */"));
     assertThat(text(MARIA, "SELECT 1 /* /* */ , sleep(1) -- */"))
-        .isEqualTo("SELECT 1   , sleep(1)  ");
+        .isEqualTo("SELECT 1 " + gone("/* /* */") + " , sleep(1) " + gone("-- */"));
   }
 
   @Test
   void blockCommentsNestOnPostgreSqlAndSqlServer() {
-    assertThat(text(PG, "SELECT 1 /* /* */ , pg_sleep(1) */ , 2")).isEqualTo("SELECT 1   , 2");
-    assertThat(text(MS, "SELECT 1 /* /* */ , NEXT VALUE FOR s */ , 2")).isEqualTo("SELECT 1   , 2");
+    assertThat(text(PG, "SELECT 1 /* /* */ , pg_sleep(1) */ , 2"))
+        .isEqualTo("SELECT 1 " + gone("/* /* */ , pg_sleep(1) */") + " , 2");
+    assertThat(text(MS, "SELECT 1 /* /* */ , NEXT VALUE FOR s */ , 2"))
+        .isEqualTo("SELECT 1 " + gone("/* /* */ , NEXT VALUE FOR s */") + " , 2");
   }
 
   @Test
@@ -65,27 +73,28 @@ class SqlParserViewTest {
     // U+00A0 은 MariaDB 에게 공백이 아니다: 주석이 아니라 코드다.
     assertThat(text(MARIA, "SELECT 1 --\u00A0sleep(5)")).isEqualTo("SELECT 1 --\u00A0sleep(5)");
     // 공백, 제어 문자, 입력 끝이 오면 주석이다.
-    assertThat(text(MARIA, "SELECT 1 -- sleep(5)")).isEqualTo("SELECT 1  ");
-    assertThat(text(MARIA, "SELECT 1 --\u0001sleep(5)")).isEqualTo("SELECT 1  ");
-    assertThat(text(MARIA, "SELECT 1 --")).isEqualTo("SELECT 1  ");
+    assertThat(text(MARIA, "SELECT 1 -- sleep(5)")).isEqualTo("SELECT 1 " + gone("-- sleep(5)"));
+    assertThat(text(MARIA, "SELECT 1 --\u0001sleep(5)"))
+        .isEqualTo("SELECT 1 " + gone("-- sleep(5)"));
+    assertThat(text(MARIA, "SELECT 1 --")).isEqualTo("SELECT 1   ");
     // 다른 방언에서 -- 는 언제나 주석이다.
-    assertThat(text(PG, "SELECT 1 --sleep(5)")).isEqualTo("SELECT 1  ");
+    assertThat(text(PG, "SELECT 1 --sleep(5)")).isEqualTo("SELECT 1 " + gone("--sleep(5)"));
   }
 
   @Test
   void r3PostgreSqlEscapeStringsEndWhereTheServerEndsThem() {
     assertThat(text(PG, "SELECT E'\\'' INTO newtab FROM t --'"))
-        .isEqualTo("SELECT '0' INTO newtab FROM t  ");
+        .isEqualTo("SELECT '0' INTO newtab FROM t " + gone("--'"));
     assertThat(text(PG, "SELECT E'\\'' FROM t FOR UPDATE --'"))
-        .isEqualTo("SELECT '0' FROM t FOR UPDATE  ");
+        .isEqualTo("SELECT '0' FROM t FOR UPDATE " + gone("--'"));
     assertThat(text(PG, "SELECT e'a\\'' , pg_sleep(5) --'"))
-        .isEqualTo("SELECT '0' , pg_sleep(5)  ");
+        .isEqualTo("SELECT '0' , pg_sleep(5) " + gone("--'"));
   }
 
   @Test
   void r4OracleQQuotesCloseAtTheFirstCloser() {
     assertThat(text(ORA, "SELECT q'[a]' FROM t FOR UPDATE --]'"))
-        .isEqualTo("SELECT '0' FROM t FOR UPDATE  ");
+        .isEqualTo("SELECT '0' FROM t FOR UPDATE " + gone("--]'"));
     assertThat(text(ORA, "SELECT q'{'}' || dbms_lock.sleep(5) || q'{'}' FROM dual"))
         .isEqualTo("SELECT '0' || dbms_lock.sleep(5) || '0' FROM dual");
     assertThat(text(ORA, "SELECT nq'[']' || dbms_lock.sleep(5) || NQ'(')' FROM dual"))
@@ -123,14 +132,16 @@ class SqlParserViewTest {
       assertThat(view(type, "SELECT U&\"x\" FROM t").problem()).as("%s", type).isEmpty();
     }
     assertThat(text(PG, "SELECT U & \"x\" FROM t")).isEqualTo("SELECT U & \"x\" FROM t");
-    assertThat(text(PG, "SELECT 'uescape' /* UESCAPE */ AS s")).isEqualTo("SELECT '0'   AS s");
+    assertThat(text(PG, "SELECT 'uescape' /* UESCAPE */ AS s"))
+        .isEqualTo("SELECT '0' " + gone("/* UESCAPE */") + " AS s");
   }
 
   // ---- 주석 ----
 
   @Test
   void aHashCommentIsACommentOnlyOnMariaDb() {
-    assertThat(text(MARIA, "SELECT 1 # sleep(5)\nFROM t")).isEqualTo("SELECT 1   FROM t");
+    assertThat(text(MARIA, "SELECT 1 # sleep(5)\nFROM t"))
+        .isEqualTo("SELECT 1 " + gone("# sleep(5)") + " FROM t");
     assertThat(text(PG, "SELECT j #> '{a}' FROM t")).isEqualTo("SELECT j #> '0' FROM t");
     assertThat(text(MS, "SELECT a FROM #tmp")).isEqualTo("SELECT a FROM #tmp");
   }
@@ -138,8 +149,10 @@ class SqlParserViewTest {
   @ParameterizedTest
   @EnumSource(DatabaseType.class)
   void aLineCommentEndsAtALineFeedOrACrLf(DatabaseType type) {
-    assertThat(text(type, "SELECT 1 -- x\n, f(1)")).isEqualTo("SELECT 1   , f(1)");
-    assertThat(text(type, "SELECT 1 -- x\r\n, f(1)")).isEqualTo("SELECT 1    , f(1)");
+    assertThat(text(type, "SELECT 1 -- x\n, f(1)"))
+        .isEqualTo("SELECT 1 " + gone("-- x") + " , f(1)");
+    assertThat(text(type, "SELECT 1 -- x\r\n, f(1)"))
+        .isEqualTo("SELECT 1 " + gone("-- x") + "  , f(1)");
   }
 
   /**
@@ -148,7 +161,7 @@ class SqlParserViewTest {
    */
   @Test
   void aLoneCarriageReturnEndsALineCommentOnlyOnPostgreSql() {
-    assertThat(text(PG, "SELECT 1 -- x\r, f(1)")).isEqualTo("SELECT 1   , f(1)");
+    assertThat(text(PG, "SELECT 1 -- x\r, f(1)")).isEqualTo("SELECT 1 " + gone("-- x") + " , f(1)");
     for (DatabaseType type : List.of(ORA, MS, MARIA)) {
       assertThatThrownBy(() -> view(type, "SELECT 1 -- x\r, f(1)"))
           .as("%s", type)
@@ -158,14 +171,17 @@ class SqlParserViewTest {
 
   @ParameterizedTest
   @EnumSource(DatabaseType.class)
-  void eachCommentIsOneSpaceSoNeighboursDoNotJoin(DatabaseType type) {
-    assertThat(text(type, "SELECT 2/**/*3, 4/* x */-5")).isEqualTo("SELECT 2 *3, 4 -5");
-    assertThat(text(type, "SELECT 1/* a */")).isEqualTo("SELECT 1 ");
+  void eachCommentIsBlankSoNeighboursDoNotJoin(DatabaseType type) {
+    assertThat(text(type, "SELECT 2/**/*3, 4/* x */-5")).isEqualTo("SELECT 2    *3, 4       -5");
+    assertThat(text(type, "SELECT 1/* a */")).isEqualTo("SELECT 1       ");
   }
 
   @Test
-  void oracleHintsAreCommentsToo() {
-    assertThat(text(ORA, "SELECT /*+ INDEX(t i) */ a FROM t")).isEqualTo("SELECT   a FROM t");
+  void aKeptHintIsOneSpaceBecauseTheParserReadsHints() {
+    for (DatabaseType type : List.of(ORA, PG, MARIA)) {
+      assertThat(text(type, "SELECT /*+ INDEX(t i) */ a FROM t")).isEqualTo("SELECT   a FROM t");
+    }
+    assertThat(text(MS, "SELECT /*+ x */ a FROM t")).isEqualTo("SELECT          a FROM t");
   }
 
   // ---- 코드의 줄 바꿈과 탭 (P2-06a, D-P206-4, D-P206-5) ----
@@ -284,15 +300,17 @@ class SqlParserViewTest {
   // ---- 매개변수와 원문 ----
 
   @Test
-  void parametersStayAsTheyAreAndTheExecutedSqlIsTheOriginal() {
+  void parametersStayAsTheyAreAndTheViewIsMadeFromTheSentText() {
     String sql = "SELECT a /* :x */ FROM t WHERE b = :b AND c IN (:ids) AND d = 'e:f'";
     NamedParameterSql parsed = NamedParameterSql.parse(PG, sql);
 
     assertThat(parsed.parserView().text())
-        .isEqualTo("SELECT a   FROM t WHERE b = :b AND c IN (:ids) AND d = '0'");
+        .isEqualTo("SELECT a          FROM t WHERE b = :b AND c IN (:ids) AND d = '0'");
     assertThat(parsed.sql()).isEqualTo(sql);
+    assertThat(parsed.sqlWithoutComments())
+        .isEqualTo("SELECT a          FROM t WHERE b = :b AND c IN (:ids) AND d = 'e:f'");
     assertThat(parsed.toJdbc().sql())
-        .isEqualTo("SELECT a /* :x */ FROM t WHERE b = ? AND c IN (?) AND d = 'e:f'");
+        .isEqualTo("SELECT a          FROM t WHERE b = ? AND c IN (?) AND d = 'e:f'");
   }
 
   @Test
@@ -309,12 +327,15 @@ class SqlParserViewTest {
   @EnumSource(DatabaseType.class)
   void lexicalErrorsHaveNoParserViewAndTheMessageIsFixed(DatabaseType type) {
     for (String sql : List.of("SELECT 'qh_marker", "SELECT /* qh_marker", "SELECT '\uD800'")) {
-      Throwable thrown = catchThrowable(() -> NamedParameterSql.parse(type, sql).parserView());
-      assertThat(thrown)
-          .as(sql)
-          .isInstanceOf(IllegalStateException.class)
-          .hasMessage(NamedParameterSql.NO_PARSER_VIEW)
-          .hasNoCause();
+      NamedParameterSql parsed = NamedParameterSql.parse(type, sql);
+      for (ThrowingCallable text :
+          List.<ThrowingCallable>of(parsed::parserView, parsed::sqlWithoutComments)) {
+        assertThat(catchThrowable(text))
+            .as(sql)
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage(NamedParameterSql.NOT_READABLE)
+            .hasNoCause();
+      }
     }
   }
 
@@ -322,7 +343,11 @@ class SqlParserViewTest {
   void mariaDbExecutableCommentsHaveNoParserView() {
     assertThatThrownBy(() -> view(MARIA, "SELECT 1 /*!50000 , sleep(1) */"))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage(NamedParameterSql.NO_PARSER_VIEW);
+        .hasMessage(NamedParameterSql.NOT_READABLE);
+    NamedParameterSql parsed = NamedParameterSql.parse(MARIA, "SELECT 1 /*!50000 , sleep(1) */");
+    assertThatThrownBy(parsed::sqlWithoutComments)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(NamedParameterSql.NOT_READABLE);
   }
 
   @Test
@@ -362,5 +387,25 @@ class SqlParserViewTest {
             1, SqlParserView.LITERAL_PLACEHOLDER.length() - 1);
     assertThat(SqlParserView.LITERAL_PLACEHOLDER).startsWith("'").endsWith("'");
     assertThat(inside).isEqualTo("0").doesNotContain("'", "\"", "`", "\\", "-", "/", "*", "#", "$");
+  }
+
+  /** P2-07a: 렉서가 찾은 매개변수의 자리를 이 글의 위치로 옮긴다 (주석과 문자열이 앞의 글자 수를 바꾼다). */
+  @Test
+  void theParametersKeepTheirPlacesInTheViewText() {
+    String sql = "SELECT /* :x */ :a, 'long literal' || :bb -- c\n, \"q\" FROM t WHERE c IN (:ids)";
+    for (DatabaseType type : DatabaseType.values()) {
+      SqlParserView view = NamedParameterSql.parse(type, sql).parserView();
+
+      assertThat(view.parameters())
+          .as("%s", type)
+          .extracting(p -> view.text().substring(p.start(), p.end()))
+          .containsExactly(":a", ":bb", ":ids");
+      assertThat(view.parameters())
+          .extracting(ParameterOccurrence::soleInListItem)
+          .containsExactly(false, false, true);
+    }
+    SqlParserView none = NamedParameterSql.parse(PG, "SELECT U&\"x\", :a").parserView();
+    assertThat(none.problem()).isPresent();
+    assertThat(none.parameters()).isEmpty();
   }
 }

@@ -236,6 +236,47 @@ class SqliteSqlDefinitionSchemaTest {
     save(connection, "d1", 3, "Code", "c1", "a");
   }
 
+  static Stream<Refusal> refusedAtCommit() {
+    return allRefusals().filter(Refusal::atCommit);
+  }
+
+  /**
+   * 알려진 한계 (P2-06b 리뷰 B3-R1): V3 이 스스로 미루는 키(정의에서 지금 버전으로)의 검사는 defer_foreign_keys 를 켠 적이 없어도, 쓴 뒤
+   * 커밋 전에 OFF 를 한 번 실행하면 버려진다. V3 의 머리 주석은 켰다가 끄는 것만 적었고 고칠 수 없다. ADR-039 결정 3 과 DEPLOYMENT 가 이 규칙을
+   * 적는다. 쓰기 전의 OFF 는 아무것도 버리지 않는다. 런타임은 이 PRAGMA 를 쓰지 않는다.
+   */
+  @ParameterizedTest
+  @MethodSource("refusedAtCommit")
+  void offAloneAfterTheWriteDiscardsTheCheckThatV3Defers(Refusal refusal) throws SQLException {
+    begin(ForeignKeys.ON);
+    execute("PRAGMA defer_foreign_keys = OFF");
+    for (String sql : refusal.sql()) {
+      execute(sql);
+    }
+    assertThatThrownBy(() -> connection.commit())
+        .as("쓰기 전의 OFF")
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining(FOREIGN_KEY);
+    connection.rollback();
+    connection.setAutoCommit(true);
+    assertConsistent();
+
+    begin(ForeignKeys.ON);
+    for (String sql : refusal.sql()) {
+      execute(sql);
+    }
+    assertThat(number("PRAGMA defer_foreign_keys")).as("켠 적이 없다").isZero();
+    execute("PRAGMA defer_foreign_keys = OFF");
+    connection.commit();
+    connection.setAutoCommit(true);
+
+    assertThat(number("PRAGMA foreign_keys")).isEqualTo(1);
+    assertThat(rows("PRAGMA foreign_key_check")).as("도구가 볼 수 있다").isNotEmpty();
+    assertThat(rows("SELECT definition_id FROM sql_definition WHERE current_version = 0"))
+        .as("공개하지 않은 정의가 남았다")
+        .isNotEmpty();
+  }
+
   private static List<Refusal> versionRefusals() {
     String ofD1V1 = " WHERE definition_id = 'd1' AND version = 1";
     String ofD1V2 = " WHERE definition_id = 'd1' AND version = 2";

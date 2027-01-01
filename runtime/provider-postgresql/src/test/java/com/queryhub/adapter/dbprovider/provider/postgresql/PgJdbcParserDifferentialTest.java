@@ -3,6 +3,7 @@ package com.queryhub.adapter.dbprovider.provider.postgresql;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.JdbcSql;
 import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.ParameterOccurrence;
 import com.queryhub.domain.sql.SqlLexFinding;
@@ -11,8 +12,11 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.postgresql.core.NativeQuery;
 import org.postgresql.core.Parser;
@@ -33,10 +37,15 @@ import org.postgresql.core.Parser;
  *   <li>서버 바이트 (P2-04 C3-R1): 드라이버는 SQL 을 {@code String.getBytes(UTF_8)} 로 보낸다. UTF-8 로 바꿨다 되돌린
  *       글(서버가 받는 글)은 원문과 같고, 렉서가 그 글에서 세는 문장 수도 원문과 같다. 짝이 맞지 않는 서로게이트는 {@code ?} 로 바뀌므로 렉서 오류여야
  *       한다.
- *   <li>{@code toJdbc} (P2-04 C3-R5, 발견 사항이 없고 매개변수 자리끼리 붙어 있지 않은 입력에서만): 드라이버가 {@link
- *       NamedParameterSql#toJdbc()} 의 글(원문과 JDBC 이스케이프 처리 뒤)에서 바꾼 바인딩 자리표의 수는 매개변수 자리의 수({@code
- *       occurrences().size()})와 같고, 비지 않은 조각의 수는 {@code statementCount} 이하다. 붙은 자리({@code :a:b} 가
- *       {@code ??} 가 되어 PgJDBC 가 글자 {@code ?} 하나로 읽는다, C3-R4)는 P2-07 이 다루므로 뺀다.
+ *   <li>{@code toJdbc} (P2-04 C3-R5, 발견 사항이 없는 입력에서만): 드라이버가 {@link NamedParameterSql#toJdbc()} 의
+ *       글에서 바꾼 바인딩 자리표의 수는 묶을 자리의 수({@code bindSlots().size()}, 모음은 원소 1–3 개)와 같고, JDBC 이스케이프 처리는 그
+ *       글을 바꾸지 않으며, 비지 않은 조각의 수는 {@code statementCount} 이하다. 붙은 자리({@code :a:b}) 도 P2-07a 부터 {@code
+ *       ? ?} 가 되어 여기에 든다 ({@code ??} 를 PgJDBC 는 글자 {@code ?} 하나로 읽는다, C3-R4).
+ *   <li>보낼 글 (P2-07a, Q11, 발견 사항이 없는 입력에서만): 1 과 2 를 주석을 뺀 글({@link
+ *       NamedParameterSql#sqlWithoutComments()})로도 본다.
+ *   <li>글 (P2-07a AC07, AC08, {@code ;} 가 없는 글): 드라이버는 그 글에서 자리표에 번호를 붙이고 빈 문장을 버리는 것 말고는 아무것도 바꾸지
+ *       않는다: {@link PostgreSqlJdbcProvider#driverKeepsText} 가 {@code nativeSQL} 의 답({@link
+ *       #nativeSql})을 받는다.
  * </ol>
  *
  * <p>렉서가 문장을 더 세거나 {@code ?} 를 더 보는 것은 거부로 끝나므로 괜찮다. 반대는 렉서를 믿는 단일 문장 검사(P2-04)를 지나 둘째 문장이 서버에 닿는다는
@@ -47,6 +56,7 @@ class PgJdbcParserDifferentialTest {
   private static final long SEED = 20_261_219L;
   private static final int GENERATED_CASES = 100_000;
   private static final int MAX_FRAGMENTS = 14;
+  private static final PostgreSqlJdbcProvider PROVIDER = new PostgreSqlJdbcProvider();
 
   /** 홀로 남은 서로게이트 조각을 섞어 만드는 입력의 수와 시드 (P2-04 C3-R1). */
   private static final long SURROGATE_SEED = 20_261_220L;
@@ -129,6 +139,52 @@ class PgJdbcParserDifferentialTest {
     "😀"
   };
 
+  /** 주석이 빽빽한 글의 조각 (P2-07a). */
+  private static final String[] COMMENT_FRAGMENTS = {
+    "/*c*/",
+    "/*c*/",
+    "/*",
+    "*/",
+    "/**/",
+    "/*/",
+    "/",
+    "*",
+    "//",
+    "--",
+    "-- ",
+    "-- '\n",
+    "\n",
+    "\n",
+    " ",
+    "'",
+    "''",
+    "\"",
+    "{",
+    "}",
+    "{fn ",
+    "{fn *}/",
+    "{d '",
+    "{limit 5}",
+    "'{x}'",
+    ":a",
+    ":b",
+    "IN(:l)",
+    "x",
+    "(",
+    ",",
+    "SELECT ",
+    "SELECT/*+ h */",
+    "/*+ ? '?' */",
+    "/* /*c*/ */",
+    "/*c*/\n'b'",
+    "E'",
+    "E'a'",
+    "$$",
+    "$",
+    "\r",
+    "::"
+  };
+
   /** 리뷰 입력, cycle 1·2 의 입력, 보통의 쿼리. */
   private static final List<String> CORPUS =
       List.of(
@@ -193,6 +249,15 @@ class PgJdbcParserDifferentialTest {
     assertThat(tally.toJdbcChecked).isGreaterThan(GENERATED_CASES / 50);
   }
 
+  /** P2-07a: 주석을 여닫는 글자가 빽빽한 글. 주석은 빠지고 (Q11) 드라이버가 볼 주석은 힌트뿐이다. */
+  @Test
+  void generatedInputsFullOfCommentsKeepTheInvariant() throws SQLException {
+    Tally tally = generate(SEED, GENERATED_CASES, COMMENT_FRAGMENTS);
+
+    assertThat(tally.counterexamples).as("counterexamples").isEmpty();
+    assertThat(tally.toJdbcChecked).isGreaterThan(GENERATED_CASES / 10);
+  }
+
   /**
    * P2-04 C3-R1: 홀로 남은 상위·하위 서로게이트 조각을 섞은 입력. UTF-8 로 바꿨다 되돌리면 글이 바뀌는 입력은 모두 렉서 오류여야 한다 (아니면 서버 바이트
    * 다리의 반례가 된다). 두 조각이 이어져 짝이 된 입력과 나머지 입력은 같은 불변식을 지킨다.
@@ -232,6 +297,43 @@ class PgJdbcParserDifferentialTest {
         .containsExactly(SqlLexFindingKind.UNPAIRED_SURROGATE);
   }
 
+  /**
+   * {@code PgConnection.nativeSQL} 의 답: 이스케이프를 처리하지 않고 나눈 문장을 {@code ;} 로 잇는다 ({@code
+   * CompositeQuery}).
+   */
+  private static String nativeSql(String sql) throws SQLException {
+    return Parser.parseJdbcSql(sql, true, true, true, false, true).stream()
+        .map(piece -> piece.nativeSql)
+        .collect(Collectors.joining(";"));
+  }
+
+  /** P2-07a AC08: 훅은 자리표의 번호와 버린 빈 문장만 되돌린다. 여러 문장은 실행기의 다른 겹이 본다. */
+  @Test
+  void theGuardForgivesOnlyTheNumbersAndTheDroppedEmptyStatements() throws SQLException {
+    for (String sql :
+        List.of(
+            "SELECT 1;",
+            "SELECT 1 ; \n",
+            ";SELECT 1;; SELECT 2",
+            "SELECT 1; -- note",
+            "SELECT 1; COMMIT; BEGIN READ WRITE; INSERT INTO t VALUES (1); COMMIT",
+            "SELECT ?, '?;', \"?\" /* ; ? */ FROM t WHERE a = ? ;",
+            "SELECT '{fn now()}'")) {
+      assertThat(PROVIDER.driverKeepsText(sql, nativeSql(sql))).as(sql).isTrue();
+    }
+    // nativeSQL 은 이스케이프를 그대로 돌려주지만 prepareStatement 는 고쳐 쓴다. 읽지 못한 이스케이프도 거부다.
+    for (String sql :
+        List.of("SELECT {fn now()}", "SELECT {fn nosuch(1)}", "SELECT {d '2020-01-01'}")) {
+      assertThat(nativeSql(sql)).isEqualTo(sql);
+      assertThat(PROVIDER.driverKeepsText(sql, sql)).as(sql).isFalse();
+    }
+    assertThat(PROVIDER.driverKeepsText("SELECT ??", nativeSql("SELECT ??"))).isFalse();
+    assertThat(PROVIDER.driverKeepsText("SELECT ?", "SELECT $2")).isFalse();
+    assertThat(PROVIDER.driverKeepsText("SELECT 1; x", "SELECT 1")).isFalse();
+    assertThat(PROVIDER.driverKeepsText("SELECT 1", "SELECT 1 ")).isFalse();
+    assertThat(PROVIDER.driverKeepsText("SELECT 12", "SELECT 1")).isFalse();
+  }
+
   /** 리뷰 입력은 드라이버가 실제로 두 조각으로 나누고 렉서는 렉서 오류로 거부한다. */
   @Test
   void theReviewerInputsSplitInPgJdbcAndAreLexicalErrors() throws SQLException {
@@ -253,7 +355,7 @@ class PgJdbcParserDifferentialTest {
     /** 렉서 오류가 없어 드라이버와 견준 입력. */
     int checked;
 
-    /** 발견 사항과 붙은 매개변수 자리가 없어 toJdbc 다리까지 본 입력. */
+    /** 발견 사항이 없어 toJdbc 다리까지 본 입력. */
     int toJdbcChecked;
 
     /** UTF-8 로 바꿨다 되돌리면 글이 바뀌는 입력 (모두 렉서 오류여야 한다). */
@@ -302,14 +404,48 @@ class PgJdbcParserDifferentialTest {
     if (escaped != null) {
       compare(sql, escaped, lexed, tally.counterexamples);
     }
-    if (!lexed.hasFindings() && !hasAdjacentOccurrences(lexed)) {
+    if (!lexed.hasFindings()) {
       tally.toJdbcChecked++;
-      String jdbc = lexed.toJdbc().sql();
-      compareJdbc(sql, jdbc, lexed, tally.counterexamples);
-      String escapedJdbc = replaceProcessing(jdbc);
-      if (escapedJdbc != null) {
-        compareJdbc(sql, escapedJdbc, lexed, tally.counterexamples);
+      compare(sql, lexed.sqlWithoutComments(), lexed, tally.counterexamples);
+      for (Map<String, Integer> sizes : sizes(lexed)) {
+        checkJdbc(sql, lexed, lexed.toJdbc(sizes), tally.counterexamples);
       }
+    }
+  }
+
+  /** 모음 매개변수가 되지 않는 것과, 되는 것이 있으면 원소가 1, 2, 3 개인 것. */
+  private static List<Map<String, Integer>> sizes(NamedParameterSql lexed) {
+    List<Map<String, Integer>> sizes = new ArrayList<>(List.of(Map.of()));
+    Map<String, Boolean> onlyInLists = new HashMap<>();
+    for (ParameterOccurrence occurrence : lexed.occurrences()) {
+      onlyInLists.merge(
+          occurrence.name().value(), occurrence.soleInListItem(), Boolean::logicalAnd);
+    }
+    onlyInLists.values().removeIf(only -> !only);
+    for (int size = 1; size <= 3 && !onlyInLists.isEmpty(); size++) {
+      Map<String, Integer> lists = new HashMap<>();
+      for (String name : onlyInLists.keySet()) {
+        lists.put(name, size);
+      }
+      sizes.add(lists);
+    }
+    return sizes;
+  }
+
+  private static void checkJdbc(
+      String sql, NamedParameterSql lexed, JdbcSql jdbcSql, List<String> counterexamples)
+      throws SQLException {
+    String jdbc = jdbcSql.sql();
+    int binds = jdbcSql.bindSlots().size();
+    // 빈 문장은 앞뒤의 공백까지 버린다. ; 가 있거나 내용이 없는 글은 검사기가 먼저 거부한다.
+    boolean oneStatement = lexed.separatorCount() == 0 && !lexed.sqlWithoutComments().isBlank();
+    if (oneStatement && !PROVIDER.driverKeepsText(jdbc, nativeSql(jdbc))) {
+      counterexamples.add("text sql=" + escape(sql) + " native=" + escape(nativeSql(jdbc)));
+    }
+    compareJdbc(sql, jdbc, lexed, binds, counterexamples);
+    String escapedJdbc = replaceProcessing(jdbc);
+    if (!jdbc.equals(escapedJdbc)) {
+      counterexamples.add("escape sql=" + escape(sql));
     }
   }
 
@@ -322,32 +458,25 @@ class PgJdbcParserDifferentialTest {
     }
   }
 
-  /** 붙은 매개변수 자리가 있는지 ({@code :a:b}, C3-R4 는 P2-07). */
-  private static boolean hasAdjacentOccurrences(NamedParameterSql lexed) {
-    List<ParameterOccurrence> occurrences = lexed.occurrences();
-    for (int i = 1; i < occurrences.size(); i++) {
-      if (occurrences.get(i - 1).end() == occurrences.get(i).start()) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /** toJdbc 다리: 드라이버의 바인딩 자리표 수가 매개변수 자리 수와 같고, 비지 않은 조각 수가 문장 수 이하다. */
   private static void compareJdbc(
-      String sql, String driverSql, NamedParameterSql lexed, List<String> counterexamples)
+      String sql,
+      String driverSql,
+      NamedParameterSql lexed,
+      int slots,
+      List<String> counterexamples)
       throws SQLException {
     List<NativeQuery> pieces = Parser.parseJdbcSql(driverSql, true, true, true, false, true);
     int binds = bindCount(pieces);
     int statements = nonBlankPieces(pieces);
-    if (binds != lexed.occurrences().size() || statements > lexed.statementCount()) {
+    if (binds != slots || statements > lexed.statementCount()) {
       counterexamples.add(
           "toJdbc sql="
               + escape(sql)
               + " driverSql="
               + escape(driverSql)
-              + " occurrences="
-              + lexed.occurrences().size()
+              + " slots="
+              + slots
               + " driverBinds="
               + binds
               + " lexerStatements="

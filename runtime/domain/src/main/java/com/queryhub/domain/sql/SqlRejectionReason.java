@@ -27,7 +27,7 @@ public enum SqlRejectionReason {
   /** MariaDB 의 실행되는 주석 ({@code /*!}, {@code /*M!}). 렉서는 그 안을 보지 않으므로 문장 수를 믿을 수 없다. */
   EXECUTABLE_COMMENT,
 
-  /** 문장이 둘 이상이거나 문장 구분자 {@code ;} 가 있다 (끝의 {@code ;} 하나도. 실행하는 SQL 은 원문이다). */
+  /** 문장이 둘 이상이거나 문장 구분자 {@code ;} 가 있다 (끝의 {@code ;} 하나도. 실행할 글에서 빼는 것은 주석뿐이다). */
   MULTIPLE_STATEMENTS,
 
   /** 이름 없는 매개변수 모양: {@code ?}, {@code :1}, PostgreSQL 의 {@code $1}. 매개변수는 {@code :name} 만 받는다. */

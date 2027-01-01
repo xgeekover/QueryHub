@@ -14,6 +14,7 @@ import com.queryhub.domain.query.QueryResultSummary;
 import com.queryhub.domain.query.QueryValue;
 import com.queryhub.domain.query.ReadOnlyQuery;
 import com.queryhub.domain.query.ValueKind;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
@@ -25,6 +26,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * P1-12b AC4 (F4, BACKLOG P110-1), AC5 (F5, F8): 가짜 JDBC 로 실행기의 호출 순서, 언제나 되돌리고 닫기, 커밋 없음, 읽기 전용
@@ -132,6 +135,7 @@ class JdbcQueryExecutorTest {
             "Connection.createStatement()",
             "Statement.execute(SET TRANSACTION READ ONLY)",
             "Statement.close()",
+            "Connection.nativeSQL(" + SQL + ")",
             "Connection.prepareStatement(" + SQL + ",1003,1007)",
             "PreparedStatement.setQueryTimeout(30)",
             "PreparedStatement.setMaxRows(1001)",
@@ -560,6 +564,7 @@ class JdbcQueryExecutorTest {
             "Connection.createStatement()",
             "Statement.execute(SET TRANSACTION READ ONLY)",
             "Statement.close()",
+            "Connection.nativeSQL(" + SQL + ")",
             "Connection.prepareStatement(" + SQL + ",1003,1007)",
             "PreparedStatement.setQueryTimeout(30)",
             "PreparedStatement.setMaxRows(1001)",
@@ -768,6 +773,7 @@ class JdbcQueryExecutorTest {
             "Statement.execute(SET SESSION TRANSACTION READ ONLY)",
             "Statement.execute(SET TRANSACTION READ ONLY)",
             "Statement.close()",
+            "Connection.nativeSQL(" + SQL + ")",
             "Connection.prepareStatement(" + SQL + ",1003,1007)",
             "PreparedStatement.setQueryTimeout(30)",
             "PreparedStatement.setMaxRows(1001)",
@@ -809,6 +815,122 @@ class JdbcQueryExecutorTest {
     assertThat(failure.vendorCode()).isEqualTo(1568);
     assertThat(jdbc.calls).noneMatch(call -> call.startsWith("Connection.prepareStatement"));
     assertEndsWithRollbackThenEvict(jdbc.calls);
+  }
+
+  // ---- P2-07a: 드라이버가 글을 고쳐 쓰면 보내지 않는다 ----
+
+  private JdbcQueryExecutor executorFor(FakeProviderSpi provider) {
+    return new JdbcQueryExecutor((id, type) -> jdbc.lease(), List.of(provider), now::get);
+  }
+
+  private void assertRejectedBeforePreparing(FakeProviderSpi provider) {
+    jdbc.calls.clear();
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                executorFor(provider)
+                    .execute(ID, provider.type(), ReadOnlyQuery.of(SQL), new Recorder()));
+
+    assertThat(thrown).as("%s", provider.type()).isInstanceOf(QueryFailedException.class);
+    QueryFailedException failure = (QueryFailedException) thrown;
+    assertThat(failure.kind()).isEqualTo(QueryFailureKind.SQL_REJECTED);
+    assertThat(failure.rejectionReason()).contains(SqlRejectionReason.LEXICAL_ERROR);
+    assertThat(failure).hasNoCause();
+    assertThat(failure.toString()).doesNotContain(SENTINEL).doesNotContain("TOP 5");
+    assertThat(jdbc.calls).contains("Connection.nativeSQL(" + SQL + ")");
+    assertThat(jdbc.calls).noneMatch(call -> call.startsWith("Connection.prepareStatement"));
+    assertEndsWithRollbackThenEvict(jdbc.calls);
+  }
+
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void aTextTheDriverWouldChangeIsRejectedBeforeItIsPrepared(DatabaseType type) {
+    FakeProviderSpi provider = new FakeProviderSpi(new FakeDriver(), type, java.util.Map.of());
+
+    jdbc.nativeSql = sql -> "SELECT TOP 5 n FROM numbers";
+    assertRejectedBeforePreparing(provider);
+
+    jdbc.nativeSql = sql -> sql + " ";
+    assertRejectedBeforePreparing(provider);
+
+    jdbc.nativeSql = sql -> null;
+    assertRejectedBeforePreparing(provider);
+
+    // nativeSQL 의 답이 같아도 Provider 가 아니라고 하면 거부다 (SQL Server 의 nativeSQL 은 받은 글을 그대로 돌려준다).
+    jdbc.nativeSql = sql -> sql;
+    provider.keepsText = (sql, nativeSql) -> false;
+    assertRejectedBeforePreparing(provider);
+  }
+
+  /** 드라이버가 읽지 못한 글도 거부다: 드라이버의 예외는 조회 실패로 새지 않는다. */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void anExceptionOfNativeSqlIsARejection(DatabaseType type) {
+    FakeProviderSpi provider = new FakeProviderSpi(new FakeDriver(), type, java.util.Map.of());
+    for (Throwable thrown :
+        List.of(
+            new SQLException("driver said " + SENTINEL, "99999", 17090),
+            new IllegalStateException(SENTINEL))) {
+      jdbc.failure = call -> call.equals("Connection.nativeSQL") ? thrown : null;
+      assertRejectedBeforePreparing(provider);
+    }
+  }
+
+  /** 연결이 끊겼거나 닫혔으면 글의 잘못이 아니다: 거부가 아니라 연결의 실패다. */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void anExceptionOfNativeSqlOnALostConnectionIsAConnectionFailure(DatabaseType type) {
+    FakeProviderSpi provider = new FakeProviderSpi(new FakeDriver(), type, java.util.Map.of());
+
+    assertConnectionFailedAtNativeSql(
+        provider, new SQLException("driver said " + SENTINEL, "08006", 17002));
+
+    jdbc.closed = true;
+    assertConnectionFailedAtNativeSql(provider, new SQLException(SENTINEL, "99999", 17090));
+    assertConnectionFailedAtNativeSql(provider, new SQLException(SENTINEL));
+    assertConnectionFailedAtNativeSql(provider, new IllegalStateException(SENTINEL));
+
+    // 닫힌 연결이어도 드라이버가 글을 읽었으면 그 답을 본다.
+    jdbc.failure = call -> null;
+    jdbc.nativeSql = sql -> sql + " ";
+    assertRejectedBeforePreparing(provider);
+  }
+
+  private void assertConnectionFailedAtNativeSql(FakeProviderSpi provider, Throwable thrown) {
+    jdbc.calls.clear();
+    jdbc.failure = call -> call.equals("Connection.nativeSQL") ? thrown : null;
+
+    Throwable failure =
+        catchThrowable(
+            () ->
+                executorFor(provider)
+                    .execute(ID, provider.type(), ReadOnlyQuery.of(SQL), new Recorder()));
+
+    assertThat(failure).as("%s", provider.type()).isInstanceOf(QueryFailedException.class);
+    assertThat(((QueryFailedException) failure).kind())
+        .isEqualTo(QueryFailureKind.CONNECTION_FAILED);
+    assertThat(failure).hasNoCause();
+    assertThat(failure.toString()).doesNotContain(SENTINEL);
+    assertThat(jdbc.calls).noneMatch(call -> call.startsWith("Connection.prepareStatement"));
+    assertEndsWithRollbackThenEvict(jdbc.calls);
+  }
+
+  /** 자리표에 번호만 붙이는 드라이버는 Provider 의 훅이 받으므로 조회한다. 드라이버에는 실행기가 받은 글이 간다. */
+  @Test
+  void aDriverThatOnlyNumbersItsMarkersIsNotRejected() {
+    String sql = "SELECT n FROM numbers WHERE n = ?";
+    jdbc.nativeSql = text -> text.replace("?", "$1");
+    spi.keepsText = (text, nativeSql) -> nativeSql.replace("$1", "?").equals(text);
+    jdbc.results = FakeJdbc.numbers(1);
+
+    assertThat(run(ReadOnlyQuery.of(sql), new Recorder()).rowCount()).isEqualTo(1);
+
+    List<String> calls = List.copyOf(jdbc.calls);
+    int check = calls.indexOf("Connection.nativeSQL(" + sql + ")");
+    assertThat(calls.get(check + 1))
+        .isEqualTo("Connection.prepareStatement(" + sql + ",1003,1007)");
+    // 세션의 따옴표 모드를 되돌린 뒤에 본다: 드라이버는 그 모드로 글을 읽는다.
+    assertThat(check).isGreaterThan(calls.indexOf("Statement.close()"));
   }
 
   /** 잘못 만든 Provider(세션 되돌리기 문장에 null)는 빌리기 전에 드러난다. */
@@ -1161,6 +1283,7 @@ class JdbcQueryExecutorTest {
             "Connection.createStatement()",
             "Statement.execute(SET NOCOUNT OFF)",
             "Statement.close()",
+            "Connection.nativeSQL(" + SQL + ")",
             "Connection.prepareStatement(" + SQL + ",1003,1007)",
             "PreparedStatement.setQueryTimeout(30)",
             "PreparedStatement.setMaxRows(1001)",
@@ -1187,10 +1310,11 @@ class JdbcQueryExecutorTest {
 
     runSqlServer(ReadOnlyQuery.of(SQL), new Recorder());
 
-    assertThat(List.copyOf(jdbc.calls).subList(0, 3))
+    assertThat(List.copyOf(jdbc.calls).subList(0, 4))
         .containsExactly(
             "Connection.setAutoCommit(false)",
             "Connection.rollback()",
+            "Connection.nativeSQL(" + SQL + ")",
             "Connection.prepareStatement(" + SQL + ",1003,1007)");
     assertThat(jdbc.calls).noneMatch(call -> call.startsWith("Connection.createStatement"));
     assertNoForbiddenSqlServerCall(jdbc.calls);

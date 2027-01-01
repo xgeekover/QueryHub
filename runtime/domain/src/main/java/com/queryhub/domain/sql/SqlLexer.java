@@ -46,6 +46,28 @@ import java.util.List;
  * UNPAIRED_SURROGATE} 를 남긴다. 드라이버는 SQL 을 UTF-8 바이트로 보내고 Java 는 그 글자를 {@code ?} 로 바꾸므로, 서버가 읽는 글이
  * 렉서가 읽은 글과 다르다.
  *
+ * <p>두 번 읽는다 (P2-07a, 사람의 결정 Q11, {@link NamedParameterSql#parse}). 첫 읽기({@link #original})는 받은
+ * 원문에서 주석을 찾고 위의 규칙을 본다. 둘째 읽기({@link #withoutComments})는 주석을 공백으로 바꾼 글, 곧 드라이버에 보낼 글에서 매개변수와 구간을
+ * 찾고, JDBC 드라이버가 다르게 읽거나 고쳐 쓰는 자리(ADR-036 결정 13)마다 {@code AMBIGUOUS_QUOTE} 를 남긴다:
+ *
+ * <ul>
+ *   <li>모든 방언: 따옴표·주석 밖의 <code>&#123;</code> (JDBC 이스케이프, 첫 읽기도 본다).
+ *   <li>MSSQL: 문자열과 따옴표 식별자 안을 포함해 어디에든 있는 <code>&#123;</code>, 공백 여럿, {@code limit}(대소문자 무시).
+ *       mssql-jdbc 는 그것을 {@code TOP} 으로 고쳐 쓰며 바로 앞의 글자를 지운다.
+ *   <li>MARIADB: 글에 <code>&#123;</code> 가 있으면 코드의 {@code --x}, {@code //}, 남긴 힌트 바로 뒤의 {@code *} 와
+ *       {@code /} ({@code NativeSql} 은 그것을 주석의 시작으로 읽는다).
+ *   <li>ORACLE: {@link OracleDriverReading}.
+ * </ul>
+ *
+ * <p>힌트 (Q11): 따옴표 없는 낱말 {@code SELECT} 바로 뒤(사이에 공백과 주석만)의 <code>&#47;*+ … *&#47;</code> 는 주석이지만
+ * 남긴다 ({@link #SPAN_HINT}). POSTGRESQL 은 글의 맨 앞의 것도 남기고, MSSQL 에는 주석으로 쓰는 힌트가 없다. 내용에 주석을 여는 글자,
+ * 중괄호, 백슬래시, 힌트 안에서 닫히지 않거나 서로 겹친 따옴표가 있는 힌트({@link #isKeptHintContent})와 ORACLE 의 그 자리의 {@code
+ * --+} 에는 {@code COMMENT_NOT_REMOVABLE} 을 남긴다. 다른 자리의 <code>&#47;*+</code> 는 보통의 주석이다.
+ *
+ * <p>이어지는 문자열: POSTGRESQL 의 서버는 줄 바꿈을 넘어 놓인 두 문자열을 하나로 잇고, 사이에 블록 주석이 있으면 잇지 않는다. 그 주석을 빼면 이어지므로
+ * {@code COMMENT_NOT_REMOVABLE} 을 남긴다 ({@link #joiningBlockComment}). {@code E'...'} 는 공백만 있어도 거부한다
+ * ({@link #escapeString}).
+ *
  * <p>매개변수 이름의 경계: {@code :} 바로 뒤나 이름 바로 뒤에 {@code $}, 그 방언의 식별자 글자({@code #}: ORACLE·MSSQL,
  * {@code @}: MSSQL), 공백이 아닌 ASCII 밖의 글자(POSTGRESQL 은 ASCII 밖의 모든 글자)가 오면 이름을 자르지 않고 {@code
  * INVALID_PARAMETER_NAME} 을 남긴다.
@@ -67,12 +89,16 @@ final class SqlLexer {
   /** 구간의 종류: 따옴표 식별자 ({@code "..."}, MariaDB {@code `...`}, SQL Server {@code [...]}). */
   static final int SPAN_QUOTED_IDENTIFIER = 2;
 
-  // IN 목록 판정에 쓰는 토큰 종류.
+  /** 구간의 종류: 남기는 힌트 주석. */
+  static final int SPAN_HINT = 3;
+
+  // IN 목록과 힌트의 자리를 판정하는 토큰 종류.
   private static final int NONE = 0;
   private static final int OPEN_PAREN = 1;
   private static final int CLOSE_PAREN = 2;
   private static final int IN_KEYWORD = 3;
-  private static final int OTHER = 4;
+  private static final int SELECT_KEYWORD = 4;
+  private static final int OTHER = 5;
 
   /**
    * PgJDBC 42.7.14 ({@code Parser.charTerminatesIdentifier}) 가 {@code E} 앞에서 식별자를 끝낸다고 보는 연산자 글자.
@@ -89,6 +115,17 @@ final class SqlLexer {
   private final boolean sqlServer;
   private final boolean nestedComments;
 
+  /** 주석을 공백으로 바꾼 글을 읽는다: 드라이버의 규칙도 본다. */
+  private final boolean driverText;
+
+  /** ojdbc 가 다르게 읽는 자리를 본다. ORACLE 의 둘째 읽기가 아니면 null. */
+  private final OracleDriverReading oracleDriver;
+
+  /**
+   * MARIADB 의 둘째 읽기이고 글에 <code>&#123;</code> 가 있다: Connector/J 의 {@code NativeSql} 은 그때만 글을 읽고 고친다.
+   */
+  private final boolean nativeSqlReads;
+
   private final List<ParameterOccurrence> occurrences = new ArrayList<>();
   private final List<SqlLexFinding> findings = new ArrayList<>();
 
@@ -97,6 +134,10 @@ final class SqlLexer {
 
   private int spanCount;
   private int pos;
+
+  /** {@link #step} 이 읽는 토큰의 시작. */
+  private int stepStart;
+
   private int separatorCount;
   private int statementCount;
   private boolean segmentHasContent;
@@ -104,7 +145,17 @@ final class SqlLexer {
   private int tokenBeforePrevious = NONE;
   private boolean lastOccurrenceIsListCandidate;
 
-  SqlLexer(DatabaseType type, String sql) {
+  /** 받은 원문을 읽는다. */
+  static SqlLexer original(DatabaseType type, String sql) {
+    return new SqlLexer(type, sql, false);
+  }
+
+  /** 주석을 공백으로 바꾼 글, 곧 드라이버에 보낼 글을 읽는다. */
+  static SqlLexer withoutComments(DatabaseType type, String text) {
+    return new SqlLexer(type, text, true);
+  }
+
+  private SqlLexer(DatabaseType type, String sql, boolean driverText) {
     this.type = type;
     this.sql = sql;
     this.length = sql.length();
@@ -113,11 +164,14 @@ final class SqlLexer {
     this.oracle = type == DatabaseType.ORACLE;
     this.sqlServer = type == DatabaseType.MSSQL;
     this.nestedComments = postgreSql || sqlServer;
+    this.driverText = driverText;
+    this.oracleDriver = oracle && driverText ? new OracleDriverReading(sql) : null;
+    this.nativeSqlReads = mariaDb && driverText && sql.indexOf('{') >= 0;
   }
 
   /** 입력 끝까지 읽고 결과를 만든다. */
-  NamedParameterSql scan() {
-    List<Integer> unpairedSurrogates = unpairedSurrogates();
+  SqlReading scan() {
+    List<SqlLexFinding> wholeTextFindings = wholeTextFindings();
     while (pos < length) {
       step();
     }
@@ -125,11 +179,9 @@ final class SqlLexer {
     if (segmentHasContent) {
       statementCount++;
     }
-    return new NamedParameterSql(
-        type,
-        sql,
+    return new SqlReading(
         occurrences,
-        withUnpairedSurrogates(unpairedSurrogates),
+        withWholeTextFindings(wholeTextFindings),
         separatorCount,
         statementCount,
         Arrays.copyOf(spans, 3 * spanCount));
@@ -147,41 +199,62 @@ final class SqlLexer {
   }
 
   /**
-   * 짝이 맞지 않는 서로게이트의 위치, 앞에서부터 (P2-04 C3-R1). 따로 한 번 훑으므로 문자열, 주석, 달러 인용 안의 것도 빠지지 않는다. {@code
+   * 자리와 관계없이 글 전체에서 찾는 것, 앞에서부터: 짝이 맞지 않는 서로게이트 (P2-04 C3-R1)와, 둘째 읽기에서 MSSQL 의 limit 이스케이프
+   * (P2-07a, {@link #opensLimitEscape}). 따로 한 번 훑으므로 문자열, 주석, 달러 인용 안의 것도 빠지지 않는다. 서로게이트는 {@code
    * ConnectionFieldRules.hasNoUnpairedSurrogates} 와 같은 규칙이다: 상위 서로게이트 바로 뒤의 하위 서로게이트만 짝이다.
    */
-  private List<Integer> unpairedSurrogates() {
-    List<Integer> positions = new ArrayList<>();
+  private List<SqlLexFinding> wholeTextFindings() {
+    List<SqlLexFinding> found = new ArrayList<>();
     for (int i = 0; i < length; i++) {
       char c = sql.charAt(i);
       if (Character.isHighSurrogate(c) && Character.isLowSurrogate(charAt(i + 1))) {
         i++;
       } else if (Character.isSurrogate(c)) {
-        positions.add(i);
+        found.add(new SqlLexFinding(SqlLexFindingKind.UNPAIRED_SURROGATE, i));
+      } else if (driverText && opensLimitEscape(i)) {
+        found.add(new SqlLexFinding(SqlLexFindingKind.AMBIGUOUS_QUOTE, i));
       }
     }
-    return positions;
+    return found;
   }
 
   /**
-   * 본 읽기의 발견 사항 사이에 {@link SqlLexFindingKind#UNPAIRED_SURROGATE} 를 위치 순서로 끼운다. 본 읽기의 발견 사항끼리의 순서는
-   * 그대로다.
+   * MSSQL 의 {@code index} 에서 <code>&#123;</code>, 공백 여럿, {@code limit}(대소문자 무시)이 시작하는지 (P2-07a).
+   * mssql-jdbc 13.4.0 ({@code JDBCSyntaxTranslator.translate}) 은 정규식 <code>
+   * \{\s*[lL][iI][mM][iI][tT]\s+…\}</code> 를 글 전체에서 찾고, 있으면 {@code '...'} 밖의 모든 자리(따옴표 식별자도)에서 고쳐
+   * 쓴다. 공백은 그 정규식의 {@code \s} 여섯 글자다. 뒤의 공백과 닫는 괄호는 보지 않는다 (닫힌 쪽).
    */
-  private List<SqlLexFinding> withUnpairedSurrogates(List<Integer> positions) {
-    if (positions.isEmpty()) {
+  private boolean opensLimitEscape(int index) {
+    if (!sqlServer || sql.charAt(index) != '{') {
+      return false;
+    }
+    int i = index + 1;
+    while (i < length && isRegexSpace(sql.charAt(i))) {
+      i++;
+    }
+    String word = "limit";
+    return i + word.length() <= length && isWord(i, i + word.length(), word);
+  }
+
+  /** {@code java.util.regex} 의 {@code \s} (유니코드 표시가 없는 기본): 공백, 탭, LF, VT, FF, CR. */
+  private static boolean isRegexSpace(char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+  }
+
+  /** 본 읽기의 발견 사항 사이에 {@link #wholeTextFindings()} 를 위치 순서로 끼운다. 본 읽기의 발견 사항끼리의 순서는 그대로다. */
+  private List<SqlLexFinding> withWholeTextFindings(List<SqlLexFinding> wholeText) {
+    if (wholeText.isEmpty()) {
       return findings;
     }
-    List<SqlLexFinding> merged = new ArrayList<>(findings.size() + positions.size());
+    List<SqlLexFinding> merged = new ArrayList<>(findings.size() + wholeText.size());
     int next = 0;
     for (SqlLexFinding finding : findings) {
-      while (next < positions.size() && positions.get(next) < finding.start()) {
-        merged.add(new SqlLexFinding(SqlLexFindingKind.UNPAIRED_SURROGATE, positions.get(next++)));
+      while (next < wholeText.size() && wholeText.get(next).start() < finding.start()) {
+        merged.add(wholeText.get(next++));
       }
       merged.add(finding);
     }
-    while (next < positions.size()) {
-      merged.add(new SqlLexFinding(SqlLexFindingKind.UNPAIRED_SURROGATE, positions.get(next++)));
-    }
+    merged.addAll(wholeText.subList(next, wholeText.size()));
     return merged;
   }
 
@@ -190,15 +263,30 @@ final class SqlLexer {
     char c = sql.charAt(pos);
     char next = charAt(pos + 1);
     int start = pos;
+    stepStart = start;
     if (isSpace(c)) {
       pos++;
+      if (oracleDriver != null && !OracleDriverReading.isBlank(c)) {
+        readByOracleDriver(OracleDriverReading.Kind.OPERATOR);
+      }
     } else if (c == '\'') {
       if (postgreSql) {
         checkPlainQuoteAfterE(pos);
       }
       delimited(pos, '\'', mariaDb, SqlLexFindingKind.UNTERMINATED_STRING);
       span(SPAN_LITERAL, start, pos);
-      token(OTHER);
+      int joining = postgreSql ? joiningBlockComment(pos) : -1;
+      if (joining >= 0) {
+        finding(SqlLexFindingKind.COMMENT_NOT_REMOVABLE, joining);
+      }
+      if (oracleDriver != null && oracleDriver.literalClosed(start, pos)) {
+        finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, pos);
+      }
+      token(
+          OTHER,
+          oracleDriver != null && oracleDriver.endsNationalLiteral(pos)
+              ? OracleDriverReading.Kind.PREFIXED_LITERAL
+              : OracleDriverReading.Kind.QUOTED);
     } else if (c == '"') {
       if (mariaDb) {
         delimited(pos, '"', true, SqlLexFindingKind.UNTERMINATED_STRING);
@@ -207,7 +295,7 @@ final class SqlLexer {
         delimited(pos, '"', false, SqlLexFindingKind.UNTERMINATED_QUOTED_IDENTIFIER);
         span(SPAN_QUOTED_IDENTIFIER, start, pos);
       }
-      token(OTHER);
+      token(OTHER, OracleDriverReading.Kind.QUOTED);
     } else if (c == '`' && mariaDb) {
       delimited(pos, '`', false, SqlLexFindingKind.UNTERMINATED_QUOTED_IDENTIFIER);
       span(SPAN_QUOTED_IDENTIFIER, start, pos);
@@ -222,6 +310,11 @@ final class SqlLexer {
       lineComment();
     } else if (c == '/' && next == '*') {
       blockComment();
+    } else if (nativeSqlReads && ((c == '-' && next == '-') || (c == '/' && next == '/'))) {
+      // 서버에게는 코드인 --x 와 // 를 NativeSql 은 줄 주석으로 읽는다 (P2-07a).
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, pos);
+      pos++;
+      token(OTHER);
     } else if (c == ':') {
       colon();
     } else if (c == '?') {
@@ -233,15 +326,26 @@ final class SqlLexer {
       separator();
     } else if (c == '(') {
       pos++;
-      token(OPEN_PAREN);
+      token(OPEN_PAREN, OracleDriverReading.Kind.OPEN_PAREN);
     } else if (c == ')') {
       pos++;
-      token(CLOSE_PAREN);
+      token(CLOSE_PAREN, OracleDriverReading.Kind.CLOSE_PAREN);
+    } else if (c == '[') {
+      pos++;
+      token(OTHER, OracleDriverReading.Kind.OPEN_SQUARE);
+    } else if (c == ']') {
+      pos++;
+      token(OTHER, OracleDriverReading.Kind.CLOSE_SQUARE);
     } else if (c == '$' && postgreSql) {
       dollar();
-    } else if (c == '{' && postgreSql) {
-      // 서버에는 { 토큰이 없다. PgJDBC 는 실행 전에 JDBC 이스케이프({fn ...})를 고쳐 쓰며 따옴표를 지울 수 있다.
-      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, pos);
+    } else if (c == ',') {
+      pos++;
+      token(OTHER, OracleDriverReading.Kind.COMMA);
+    } else if (c == '{') {
+      // JDBC 이스케이프({fn ...}, {d ...}): 네 드라이버가 실행 전에 고쳐 쓰며 따옴표를 지울 수도 있다 (P2-07a 부터 네 방언 모두).
+      if (!opensLimitEscape(pos)) {
+        finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, pos);
+      }
       pos++;
       token(OTHER);
     } else if (wordPartLength(pos) > 0) {
@@ -249,7 +353,7 @@ final class SqlLexer {
     } else {
       // 보조 평면의 글자(서로게이트 쌍)는 한 번에 건너뛴다: 하위 서로게이트에서 낱말을 시작하지 않는다.
       pos += Character.charCount(sql.codePointAt(pos));
-      token(OTHER);
+      token(OTHER, OracleDriverReading.symbolKind(c));
     }
   }
 
@@ -295,8 +399,22 @@ final class SqlLexer {
 
   /** 주석이 아닌 토큰 하나. 문장에 내용이 있다고 표시한다. */
   private void token(int kind) {
+    token(kind, OracleDriverReading.Kind.OPERATOR);
+  }
+
+  /**
+   * {@link #token(int)} 과 같고, ORACLE 의 둘째 읽기이면 드라이버의 읽기에도 토큰 {@code [stepStart, pos)} 의 종류를 알린다.
+   */
+  private void token(int kind, OracleDriverReading.Kind oracleKind) {
     shiftToken(kind);
     segmentHasContent = true;
+    readByOracleDriver(oracleKind);
+  }
+
+  private void readByOracleDriver(OracleDriverReading.Kind kind) {
+    if (oracleDriver != null && oracleDriver.token(kind, stepStart, pos)) {
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, stepStart);
+    }
   }
 
   /** 앞 토큰 두 개를 밀고, 앞의 매개변수가 IN 목록 후보였으면 이 토큰이 {@code )} 인지로 판정한다. */
@@ -318,6 +436,7 @@ final class SqlLexer {
   /** {@code ;} 하나: 앞 구간에 내용이 있었으면 문장 하나다. */
   private void separator() {
     shiftToken(OTHER);
+    readByOracleDriver(OracleDriverReading.Kind.OPERATOR);
     separatorCount++;
     if (segmentHasContent) {
       statementCount++;
@@ -374,6 +493,10 @@ final class SqlLexer {
         i++;
       }
     }
+    if (oracle && charAt(pos + 2) == '+' && previousToken == SELECT_KEYWORD) {
+      // 서버에게는 힌트다. 줄 끝까지라서 남길 수 없고, 말없이 빼지도 않는다 (Q11).
+      finding(SqlLexFindingKind.COMMENT_NOT_REMOVABLE, pos);
+    }
     span(SPAN_COMMENT, pos, i);
     pos = i;
   }
@@ -383,9 +506,10 @@ final class SqlLexer {
     return sql.charAt(index) == '\r' && charAt(index + 1) == '\n';
   }
 
-  /** 블록 주석 하나. PostgreSQL 과 SQL Server 는 중첩을 깊이 하나로 센다. */
+  /** 블록 주석 하나. PostgreSQL 과 SQL Server 는 중첩을 깊이 하나로 센다. 남길 힌트이면 {@link #SPAN_HINT} 로 적는다. */
   private void blockComment() {
     int start = pos;
+    boolean hint = opensHint(start);
     if (postgreSql && charAt(start + 2) == '/') {
       // 서버는 /*/ 를 여는 것으로만 읽고, PgJDBC 는 여는 * 를 다시 써서 */ 로 닫는다.
       finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
@@ -402,7 +526,10 @@ final class SqlLexer {
         i += 2;
         depth--;
         if (depth == 0) {
-          span(SPAN_COMMENT, start, i);
+          span(hint ? SPAN_HINT : SPAN_COMMENT, start, i);
+          if (hint) {
+            checkHint(start, i);
+          }
           pos = i;
           return;
         }
@@ -418,6 +545,51 @@ final class SqlLexer {
     pos = length;
   }
 
+  /** {@code start} 의 블록 주석이 남길 힌트인지 (Q11): 앞의 토큰이 {@code SELECT} 이거나, POSTGRESQL 에서 앞에 토큰이 없다. */
+  private boolean opensHint(int start) {
+    return !sqlServer
+        && charAt(start + 2) == '+'
+        && (previousToken == SELECT_KEYWORD || (postgreSql && previousToken == NONE));
+  }
+
+  /** 남길 힌트 {@code [start, end)} 의 내용과 바로 뒤를 본다: 드라이버와 서버가 끝을 다르게 읽거나 드라이버가 고쳐 쓸 수 있으면 남기지 않는다. */
+  private void checkHint(int start, int end) {
+    if (!isKeptHintContent(start + 3, end - 2)) {
+      finding(SqlLexFindingKind.COMMENT_NOT_REMOVABLE, start);
+      return;
+    }
+    if (nativeSqlReads && (charAt(end) == '*' || charAt(end) == '/')) {
+      // NativeSql 은 닫는 / 를 다시 써서 뒤의 * 나 / 와 함께 새 주석을 연다 (P2-07a).
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, end - 1);
+    }
+  }
+
+  /**
+   * 힌트의 내용 {@code [from, to)} 를 남겨도 되는지. 주석을 여는 글자와 중괄호가 없어야 한다. 백슬래시도, 닫히지 않은 따옴표({@code '},
+   * {@code "}, {@code `})도, 따옴표 안의 다른 따옴표도 없어야 한다 (review A3-R2): 그러면 어떤 따옴표 안의 닫는 표시를 건너뛰는 서버에게도
+   * 힌트의 끝은 우리가 본 자리다. {@code INDEX("T" "I")} 는 남긴다.
+   */
+  private boolean isKeptHintContent(int from, int to) {
+    char open = 0;
+    for (int i = from; i < to; i++) {
+      char c = sql.charAt(i);
+      if (c == '{'
+          || c == '}'
+          || c == '\\'
+          || (c == '-' && sql.charAt(i + 1) == '-')
+          || (c == '/' && sql.charAt(i + 1) == '*')) {
+        return false;
+      }
+      if (c == '\'' || c == '"' || c == '`') {
+        if (open != 0 && open != c) {
+          return false;
+        }
+        open = open == 0 ? c : 0;
+      }
+    }
+    return open == 0;
+  }
+
   // ---- 콜론: 매개변수, ::, :1 ----
 
   private void colon() {
@@ -425,6 +597,9 @@ final class SqlLexer {
     int next = start + 1;
     char c = charAt(next);
     if (c == ':') {
+      if (oracleDriver != null && oracleDriver.doubleColon()) {
+        finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
+      }
       pos = next + 1;
       token(OTHER);
     } else if (next < length && ParameterName.isNameStart(c)) {
@@ -450,15 +625,22 @@ final class SqlLexer {
     } else if (next < length && breaksName(sql.codePointAt(next))) {
       invalidName(start, next);
     } else {
+      if (oracleDriver != null && oracleDriver.colon(start)) {
+        finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
+      }
       pos = next;
-      token(OTHER);
+      token(OTHER, OracleDriverReading.Kind.COLON);
     }
   }
 
   /** 매개변수 하나. 앞 토큰이 {@code IN (} 이면 IN 목록 후보로 둔다. */
   private void parameter(int start, int end) {
     boolean candidate = previousToken == OPEN_PAREN && tokenBeforePrevious == IN_KEYWORD;
-    token(OTHER);
+    if (oracleDriver != null && oracleDriver.parameter(end)) {
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
+    }
+    shiftToken(OTHER);
+    segmentHasContent = true;
     ParameterName name = new ParameterName(sql.substring(start + 1, end));
     occurrences.add(new ParameterOccurrence(name, start, end, false));
     lastOccurrenceIsListCandidate = candidate;
@@ -513,6 +695,24 @@ final class SqlLexer {
    * SqlLexFindingKind#UNPAIRED_SURROGATE} 로 따로 거부된다).
    */
   private int wordPartLength(int index) {
+    return wordPartLength(type, sql, index);
+  }
+
+  /**
+   * {@code index} 의 글자가 {@code type} 의 따옴표 없는 식별자·키워드·숫자의 글자인지 ({@link #wordPartLength(int)}). 하위
+   * 서로게이트이면 짝을 이룬 코드 포인트로 본다.
+   */
+  static boolean isWordPart(DatabaseType type, String sql, int index) {
+    boolean secondHalf =
+        index > 0
+            && Character.isLowSurrogate(sql.charAt(index))
+            && Character.isHighSurrogate(sql.charAt(index - 1));
+    return wordPartLength(type, sql, secondHalf ? index - 1 : index) > 0;
+  }
+
+  private static int wordPartLength(DatabaseType type, String sql, int index) {
+    boolean oracle = type == DatabaseType.ORACLE;
+    boolean sqlServer = type == DatabaseType.MSSQL;
     char c = sql.charAt(index);
     if (c < 0x80) {
       boolean wordPart =
@@ -525,7 +725,7 @@ final class SqlLexer {
               || (c == '@' && sqlServer);
       return wordPart ? 1 : 0;
     }
-    if (postgreSql) {
+    if (type == DatabaseType.POSTGRESQL) {
       return 1;
     }
     int codePoint = sql.codePointAt(index);
@@ -555,6 +755,9 @@ final class SqlLexer {
         token(OTHER);
         return;
       }
+      if (oracleDriver != null && oracleDriver.opensQuoteInsideWord(start, end)) {
+        finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
+      }
       if (oracle && isOracleQuotePrefix(start, wordLength) && start > 0) {
         // 코드 포인트로 본다 (C3-R3): 이모지 같은 보조 평면의 글자도 글자·숫자가 아니면 여기에 온다.
         int before = sql.codePointBefore(start);
@@ -566,15 +769,31 @@ final class SqlLexer {
       if (oracle && isQQuotePrefix(start, wordLength)) {
         qQuoted(end);
         span(SPAN_LITERAL, start, pos);
-        token(OTHER);
+        token(OTHER, OracleDriverReading.Kind.PREFIXED_LITERAL);
         return;
       }
     }
-    boolean in =
-        wordLength == 2
-            && isAsciiLetter(sql.charAt(start), 'i')
-            && isAsciiLetter(sql.charAt(start + 1), 'n');
-    token(in ? IN_KEYWORD : OTHER);
+    shiftToken(
+        isWord(start, end, "in")
+            ? IN_KEYWORD
+            : isWord(start, end, "select") ? SELECT_KEYWORD : OTHER);
+    segmentHasContent = true;
+    if (oracleDriver != null && oracleDriver.word(start, end)) {
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, start);
+    }
+  }
+
+  /** {@code [start, end)} 가 ASCII 소문자로 쓴 {@code word} 인지 (대소문자 무시). */
+  private boolean isWord(int start, int end, String word) {
+    if (end - start != word.length()) {
+      return false;
+    }
+    for (int i = 0; i < word.length(); i++) {
+      if (!isAsciiLetter(sql.charAt(start + i), word.charAt(i))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** {@code c} 가 ASCII 소문자 {@code lower} 나 그 대문자인지. */
@@ -610,6 +829,10 @@ final class SqlLexer {
       return;
     }
     char open = sql.charAt(delimiterAt);
+    if (open == '\'') {
+      // Oracle 은 구분자로 받지만 ojdbc 는 빈 문자열로 읽고 뒤를 버린다 (P2-07a).
+      finding(SqlLexFindingKind.AMBIGUOUS_QUOTE, quote);
+    }
     if (Character.isWhitespace(open)) {
       finding(SqlLexFindingKind.INVALID_QUOTE_DELIMITER, quote);
       delimited(quote, '\'', false, SqlLexFindingKind.UNTERMINATED_STRING);
@@ -812,12 +1035,53 @@ final class SqlLexer {
     pos = length;
   }
 
+  /**
+   * POSTGRESQL 의 문자열이 끝난 {@code from} 부터 공백과 주석만 지나 {@code '} 가 오고, 그 사이에 줄 바꿈과 블록 주석이 있으면 첫 블록 주석의
+   * 자리, 아니면 -1 (review A3-R1). 원문에서는 서버가 두 문자열을 잇지 않고, 주석을 뺀 글에서는 잇는다. 문자열 사이의 글은 그 앞의 문자열에서 한 번만
+   * 읽으므로 전체가 O(n) 이다.
+   */
+  private int joiningBlockComment(int from) {
+    int first = -1;
+    boolean lineBreak = false;
+    int depth = 0;
+    int i = from;
+    while (i < length) {
+      char c = sql.charAt(i);
+      if (c == '\n' || c == '\r') {
+        lineBreak = true;
+        i++;
+      } else if (c == '/' && charAt(i + 1) == '*') {
+        first = first < 0 ? i : first;
+        depth++;
+        i += 2;
+      } else if (depth > 0) {
+        boolean closes = c == '*' && charAt(i + 1) == '/';
+        depth -= closes ? 1 : 0;
+        i += closes ? 2 : 1;
+      } else if (c == '-' && charAt(i + 1) == '-') {
+        while (i < length && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+          i++;
+        }
+      } else if (isServerSpace(c)) {
+        i++;
+      } else {
+        return c == '\'' && lineBreak ? first : -1;
+      }
+    }
+    return -1;
+  }
+
+  /** PostgreSQL 의 서버(scan.l 의 {@code space})가 공백으로 읽는 글자. */
+  private static boolean isServerSpace(char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+  }
+
   /** {@code from} 부터 ASCII 공백과 {@code --} 줄 주석만 지나 {@code '} 가 오는지 (서버의 문자열 이음). */
   private boolean continuesString(int from) {
     int i = from;
     while (i < length) {
       char c = sql.charAt(i);
-      if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == 0x0B) {
+      if (isServerSpace(c)) {
         i++;
       } else if (c == '-' && charAt(i + 1) == '-') {
         while (i < length && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {

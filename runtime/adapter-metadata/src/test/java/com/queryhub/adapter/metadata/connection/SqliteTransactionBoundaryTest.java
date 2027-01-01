@@ -40,6 +40,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
@@ -62,6 +63,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
@@ -389,6 +392,111 @@ class SqliteTransactionBoundaryTest {
     assertThat(repository.find(new ConnectionId("late"))).as("커밋됐다").isPresent();
     onLate.insert(new ConnectionId("next"), values("n", "n", Map.of()));
     assertThat(repository.findAll()).hasSize(2);
+  }
+
+  static List<Throwable> anyFailure() {
+    return List.of(
+        new SQLException("fails"), new IllegalStateException("fails"), new OutOfMemoryError());
+  }
+
+  /**
+   * P2-06b 리뷰 A3-R4: 커밋이 SQLException 이 아닌 것으로 실패해도 롤백한다. 트랜잭션이 열린 채면 뒤의 {@code
+   * setAutoCommit(true)} 가 그것을 커밋한다: 부른 쪽은 실패를 받았는데 쓴 것이 남는다. Spring 의 관리자는 RuntimeException 과
+   * Error 뒤에 스스로도 롤백하므로 여기서는 감싼 연결을 바로 쓴다.
+   */
+  @ParameterizedTest
+  @MethodSource("anyFailure")
+  void aCommitThatFailsInAnyWayIsRolledBack(Throwable failure) throws SQLException {
+    List<String> calls = new ArrayList<>();
+    try (Connection pooled = dataSource.getConnection()) {
+      Connection guarded =
+          JdbcConnectionRepository.BeginGuard.wrap(
+              failing(pooled, calls, Map.of("commit", failure)));
+      guarded.setAutoCommit(false);
+      try (Statement statement = guarded.createStatement()) {
+        statement.executeUpdate(
+            "INSERT INTO app_setting VALUES ('commit.probe', 'v', '2026-01-02T03:04:05.123456Z',"
+                + " '2026-01-02T03:04:05.123456Z')");
+      }
+
+      assertThat(catchThrowable(guarded::commit)).isSameAs(failure);
+      guarded.setAutoCommit(true);
+    }
+
+    assertThat(failure).hasNoSuppressedExceptions();
+    assertThat(calls).containsExactly("commit", "rollback");
+    assertThat(count(jdbcClient, "app_setting")).isZero();
+  }
+
+  /** 롤백까지 실패하면 커밋의 실패를 던지고 롤백의 실패를 붙인다. */
+  @ParameterizedTest
+  @MethodSource("anyFailure")
+  void aFailedRollbackDoesNotHideTheFailedCommit(Throwable rollbackFailure) {
+    for (Throwable commitFailure : anyFailure()) {
+      List<String> calls = new ArrayList<>();
+      Connection guarded =
+          JdbcConnectionRepository.BeginGuard.wrap(
+              failing(null, calls, Map.of("commit", commitFailure, "rollback", rollbackFailure)));
+
+      assertThat(catchThrowable(guarded::commit)).isSameAs(commitFailure);
+
+      assertThat(commitFailure.getSuppressed()).containsExactly(rollbackFailure);
+      assertThat(calls).containsExactly("commit", "rollback");
+    }
+  }
+
+  /** 시작이 어떻게 실패하든 드라이버가 끈 autocommit 을 되돌리고, 되돌리는 것까지 실패하면 그것을 시작의 실패에 붙인다. */
+  @ParameterizedTest
+  @MethodSource("anyFailure")
+  void aBeginThatFailsInAnyWayTurnsAutocommitOnAgain(Throwable beginFailure) throws SQLException {
+    for (Throwable resetFailure : anyFailure()) {
+      List<String> calls = new ArrayList<>();
+      Connection guarded = JdbcConnectionRepository.BeginGuard.wrap(beginning(calls, beginFailure));
+
+      assertThat(catchThrowable(() -> guarded.setAutoCommit(false))).isSameAs(beginFailure);
+      assertThat(beginFailure).hasNoSuppressedExceptions();
+      assertThat(calls).containsExactly("setAutoCommit(false)", "setAutoCommit(true)");
+
+      Throwable begin = new IllegalStateException("begin");
+      Connection broken =
+          JdbcConnectionRepository.BeginGuard.wrap(
+              beginning(new ArrayList<>(), begin, resetFailure));
+      assertThat(catchThrowable(() -> broken.setAutoCommit(false))).isSameAs(begin);
+      assertThat(begin.getSuppressed()).containsExactly(resetFailure);
+    }
+    Error same = new OutOfMemoryError();
+    Connection guarded =
+        JdbcConnectionRepository.BeginGuard.wrap(beginning(new ArrayList<>(), same, same));
+    assertThat(catchThrowable(() -> guarded.setAutoCommit(false))).isSameAs(same);
+    assertThat(same).hasNoSuppressedExceptions();
+  }
+
+  /** {@code setAutoCommit} 이 부를 때마다 차례로 던지는 연결. 더 던질 것이 없으면 성공한다. */
+  private static Connection beginning(List<String> calls, Throwable... failures) {
+    Iterator<Throwable> next = List.of(failures).iterator();
+    return (Connection)
+        Proxy.newProxyInstance(
+            SqliteTransactionBoundaryTest.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (self, method, args) -> {
+              calls.add(method.getName() + "(" + args[0] + ")");
+              if (next.hasNext()) {
+                throw next.next();
+              }
+              return null;
+            });
+  }
+
+  /** JVM 은 미리 만들어 둔 OutOfMemoryError 하나를 다시 던질 수 있다. 예외는 자기 자신을 붙이지 못한다. */
+  @Test
+  void theSameErrorFromCommitAndRollbackIsThrownAsItIs() {
+    Error same = new OutOfMemoryError();
+    Connection guarded =
+        JdbcConnectionRepository.BeginGuard.wrap(
+            failing(null, new ArrayList<>(), Map.of("commit", same, "rollback", same)));
+
+    assertThat(catchThrowable(guarded::commit)).isSameAs(same);
+    assertThat(same).hasNoSuppressedExceptions();
   }
 
   @Test
@@ -723,6 +831,29 @@ class SqliteTransactionBoundaryTest {
                 });
       }
     };
+  }
+
+  /** commit 과 rollback 을 적고, {@code failures} 에 있으면 드라이버에 닿기 전에 그것을 던지는 연결. */
+  private static Connection failing(
+      Connection target, List<String> calls, Map<String, Throwable> failures) {
+    return (Connection)
+        Proxy.newProxyInstance(
+            SqliteTransactionBoundaryTest.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (proxy, method, arguments) -> {
+              if (method.getName().equals("commit") || method.getName().equals("rollback")) {
+                calls.add(method.getName());
+              }
+              Throwable failure = failures.get(method.getName());
+              if (failure != null) {
+                throw failure;
+              }
+              try {
+                return method.invoke(target, arguments);
+              } catch (InvocationTargetException failed) {
+                throw failed.getTargetException();
+              }
+            });
   }
 
   private static List<String> drain(List<String> calls) {

@@ -63,11 +63,11 @@ import org.springframework.transaction.support.TransactionOperations;
  *
  * <ul>
  *   <li>RA1: sqlite-jdbc 3.53.4.0 의 {@code rollback()} 은 {@code commit()} 처럼 {@code rollback;} 바로
- *       뒤에 {@code begin immediate;} 를 다시 실행한다. 쓰기 트랜잭션 안에서 NAME_TAKEN, VERSION_CONFLICT, NOT_FOUND
- *       를 던져 롤백하는 순간 다른 연결이 쓰기 잠금을 잡고 busy_timeout 보다 오래 쥐면, 롤백이 SQLITE_BUSY 로 실패하고 Spring 이 원래 예외
- *       대신 롤백 예외를 던진다(ERROR 로그 "Application exception overridden by rollback exception"). 원인 사슬에
- *       SQLITE_BUSY 가 있으므로 그 실패는 {@code BUSY} 로 보고된다. 드문 창이고 아무것도 쓰이지 않는다(롤백된 쓰기다). 로그에는 고정 메시지만
- *       있다.
+ *       뒤에 {@code begin immediate;} 를 다시 실행한다. 쓰기 트랜잭션 안에서 NAME_TAKEN, VERSION_CONFLICT, NOT_FOUND,
+ *       IN_USE 를 던져 롤백하는 순간 다른 연결이 쓰기 잠금을 잡고 busy_timeout 보다 오래 쥐면, 롤백이 SQLITE_BUSY 로 실패하고 Spring 이
+ *       원래 예외 대신 롤백 예외를 던진다(ERROR 로그 "Application exception overridden by rollback exception"). 원인
+ *       사슬에 SQLITE_BUSY 가 있으므로 그 실패는 {@code BUSY} 로 보고된다. 드문 창이고 아무것도 쓰이지 않는다(롤백된 쓰기다). 로그에는 고정
+ *       메시지만 있다.
  *   <li>RA2: 읽은 행 하나라도 행 값으로 만들 수 없으면(connection_id, row_version, created_at, updated_at 이
  *       STRICT·CHECK 를 우회해 쓰인 행) {@link #find} 와 {@link #findAll} 전체가 {@code FAILED} 다. 그 행만 표시하지
  *       않는다. 그래서 ConnectionCatalog.list() 와 기동 때의 키 보고도 전체가 실패한다. 그런 행은 sqlite3 로 고치거나 지운다.
@@ -442,7 +442,8 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
 
   /**
    * 풀 연결의 대리 객체. {@code setAutoCommit(false)}(= BEGIN IMMEDIATE)가 실패하면 {@code setAutoCommit(true)}
-   * 로 드라이버의 autocommit 표시를 되돌린다. {@code commit()} 이 실패하면 롤백한다. 둘 다 원래 예외를 던진다. 나머지 호출은 그대로 넘긴다.
+   * 로 드라이버의 autocommit 표시를 되돌린다. {@code commit()} 이 실패하면 어떤 예외든 롤백한다. 둘 다 원래 예외를 던지고, 되돌리다 난 실패는
+   * 거기에 붙인다. 나머지 호출은 그대로 넘긴다.
    */
   static final class BeginGuard implements InvocationHandler {
 
@@ -493,12 +494,12 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
     private void begin() throws SQLException {
       try {
         target.setAutoCommit(false);
-      } catch (SQLException beginFailed) {
+      } catch (SQLException | RuntimeException | Error beginFailed) {
         try {
           // 드라이버는 표시를 이미 false 로 바꿨다. true 로 되돌리며 실행하는 commit 은 열린 트랜잭션이 없어 실패한다.
           target.setAutoCommit(true);
-        } catch (SQLException expected) {
-          beginFailed.addSuppressed(expected);
+        } catch (SQLException | RuntimeException | Error expected) {
+          suppress(beginFailed, expected);
         }
         throw beginFailed;
       }
@@ -507,14 +508,21 @@ public final class JdbcConnectionRepository implements ConnectionRepository {
     private void commit() throws SQLException {
       try {
         target.commit();
-      } catch (SQLException commitFailed) {
+      } catch (SQLException | RuntimeException | Error commitFailed) {
         try {
           // 외래 키가 거부한 커밋은 트랜잭션을 열어 둔다. 커밋은 됐고 뒤의 BEGIN 만 실패했으면 열린 트랜잭션이 없어 이 롤백도 실패한다.
           target.rollback();
-        } catch (SQLException rollbackFailed) {
-          commitFailed.addSuppressed(rollbackFailed);
+        } catch (SQLException | RuntimeException | Error rollbackFailed) {
+          suppress(commitFailed, rollbackFailed);
         }
         throw commitFailed;
+      }
+    }
+
+    /** JVM 은 미리 만들어 둔 OutOfMemoryError 하나를 두 번 던질 수 있다. 자기 자신은 붙일 수 없다. */
+    private static void suppress(Throwable failure, Throwable second) {
+      if (second != failure) {
+        failure.addSuppressed(second);
       }
     }
   }

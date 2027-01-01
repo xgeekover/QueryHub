@@ -600,6 +600,16 @@ final class SelectShapeRules {
     return walk.absentFromSqlServer;
   }
 
+  /**
+   * {@link #check} 가 받은 문장에서 파서가 매개변수로 읽은 노드 모두, 순서 없이 (P2-07a, {@link
+   * ParserViewGuard#parametersMatch}). {@link #check} 와 같은 순회이므로 검사가 보지 못하는 자리의 매개변수는 여기에도 없다.
+   */
+  static List<JdbcNamedParameter> namedParameters(DatabaseType type, Statement statement) {
+    Walk walk = new Walk(type);
+    walk.run(statement);
+    return walk.namedParameters;
+  }
+
   /** 한 번의 순회. 되부름 대신 스택을 써서 깊게 중첩된 SQL 에서도 스택이 넘치지 않는다. */
   private static final class Walk {
 
@@ -607,6 +617,7 @@ final class SelectShapeRules {
     private final EnumSet<SqlRejectionReason> found = EnumSet.noneOf(SqlRejectionReason.class);
     private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Deque<Object> pending = new ArrayDeque<>();
+    private final List<JdbcNamedParameter> namedParameters = new ArrayList<>();
 
     /** MSSQL 에서 T-SQL 에 없는 노드나 절을 만났다 (D-P205-7). */
     private boolean absentFromSqlServer;
@@ -673,6 +684,9 @@ final class SelectShapeRules {
     }
 
     private void applyRules(Object node) {
+      if (node instanceof JdbcNamedParameter parameter) {
+        namedParameters.add(parameter);
+      }
       if (node instanceof Select select) {
         lockingRule(select);
       }

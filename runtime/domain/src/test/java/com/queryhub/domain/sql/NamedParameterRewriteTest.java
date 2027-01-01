@@ -24,12 +24,22 @@ class NamedParameterRewriteTest {
     assertThat(NamedParameterSql.MAX_NAME_LENGTH).isEqualTo(64);
   }
 
+  /**
+   * ORACLE 은 {@code ?} 마다 바로 뒤에 공백 하나가 있다 (P2-07a). 글로 적은 것은 {@link
+   * #oneBlankFollowsEveryOracleMarker}.
+   */
+  private static String sent(DatabaseType type, String expected) {
+    return type == DatabaseType.ORACLE
+        ? expected.replace("?", "? ").replace("?  ", "? ")
+        : expected;
+  }
+
   @ParameterizedTest
   @EnumSource(DatabaseType.class)
   void scalarsBecomeOneQuestionMarkPerOccurrence(DatabaseType type) {
     JdbcSql jdbc = parse(type, "WHERE a = :a AND b = :b AND c = :a").toJdbc();
 
-    assertThat(jdbc.sql()).isEqualTo("WHERE a = ? AND b = ? AND c = ?");
+    assertThat(jdbc.sql()).isEqualTo(sent(type, "WHERE a = ? AND b = ? AND c = ?"));
     assertThat(jdbc.bindSlots())
         .containsExactly(scalar("a"), scalar("b"), scalar("a"))
         .noneMatch(BindSlot::isCollectionElement);
@@ -40,7 +50,7 @@ class NamedParameterRewriteTest {
   void aCollectionExpandsToOneQuestionMarkPerElement(DatabaseType type) {
     JdbcSql jdbc = parse(type, "x IN (:ids) AND y = :y").toJdbc(Map.of("ids", 3));
 
-    assertThat(jdbc.sql()).isEqualTo("x IN (?, ?, ?) AND y = ?");
+    assertThat(jdbc.sql()).isEqualTo(sent(type, "x IN (?, ?, ?) AND y = ?"));
     assertThat(jdbc.bindSlots())
         .containsExactly(element("ids", 0), element("ids", 1), element("ids", 2), scalar("y"));
     assertThat(jdbc.bindSlots().get(0).isCollectionElement()).isTrue();
@@ -53,7 +63,8 @@ class NamedParameterRewriteTest {
         parse(type, "a IN (:ids) OR b NOT IN ( /* c */ :ids ) OR c IN (:one)")
             .toJdbc(Map.of("ids", 2, "one", 1));
 
-    assertThat(jdbc.sql()).isEqualTo("a IN (?, ?) OR b NOT IN ( /* c */ ?, ? ) OR c IN (?)");
+    assertThat(jdbc.sql())
+        .isEqualTo(sent(type, "a IN (?, ?) OR b NOT IN (         ?, ? ) OR c IN (?)"));
     assertThat(jdbc.bindSlots())
         .containsExactly(
             element("ids", 0),
@@ -63,21 +74,126 @@ class NamedParameterRewriteTest {
             element("one", 0));
   }
 
+  /** P2-07a: 이름이 {@code ?} 에 붙는 자리에는 공백 하나를 넣는다 (PgJDBC 의 {@code LIKE$1} 은 서버에게 이름 하나다). */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void oneBlankSeparatesAWordFromTheMarker(DatabaseType type) {
+    assertThat(parse(type, "a LIKE:p").toJdbc().sql()).isEqualTo(sent(type, "a LIKE ?"));
+    assertThat(parse(type, "a BETWEEN:a AND:b").toJdbc().sql())
+        .isEqualTo(sent(type, "a BETWEEN ? AND ?"));
+    assertThat(parse(type, "x IN:ids").toJdbc().sql()).isEqualTo(sent(type, "x IN ?"));
+    assertThat(parse(type, "1:a, 'x':a, \"q\":a").toJdbc().sql())
+        .isEqualTo(sent(type, "1 ?, 'x' ?, \"q\" ?"));
+    assertThat(parse(type, "_:a, $:a, \ud55c:a").toJdbc().sql())
+        .isEqualTo(sent(type, "_ ?, $ ?, \ud55c ?"));
+  }
+
+  /** 뒤쪽도 같다: 문자열이나 따옴표 식별자, 다음 {@code ?} 가 붙는 자리. */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void oneBlankSeparatesTheMarkerFromAQuoteOrAnotherMarker(DatabaseType type) {
+    assertThat(parse(type, ":a'x' :a\"q\"").toJdbc().sql()).isEqualTo(sent(type, "? 'x' ? \"q\""));
+    // PgJDBC 는 ?? 를 글자 ? 하나로 읽는다.
+    assertThat(parse(type, "1 + :a:b").toJdbc().sql()).isEqualTo(sent(type, "1 + ? ?"));
+  }
+
+  /** 다른 글자 뒤에는 넣지 않고 모든 글자를 그대로 옮긴다. {@code -} 뒤의 공백은 MariaDB 에서 주석을 연다 ({@code 1--:b}). */
+  @ParameterizedTest
+  @EnumSource(DatabaseType.class)
+  void noBlankFollowsAMinusSignOrAnyOtherOperator(DatabaseType type) {
+    String sql = "-:a, 1-:a, (:a), a=:a, a<:a, a||:a, a,:a, /* c */:a, :a::int, :a.5, +:a\n,\t:a";
+
+    assertThat(parse(type, sql).toJdbc().sql())
+        .isEqualTo(sent(type, sql.replace("/* c */", " ".repeat(7)).replace(":a", "?")));
+  }
+
+  /** 남긴 힌트 뒤에는 넣지 않는다: 문자열이나 따옴표 식별자가 아니다. */
   @Test
-  void literalsCommentsAndCastsAreCopiedUnchanged() {
+  void noBlankFollowsAKeptHint() {
+    for (DatabaseType type : List.of(DatabaseType.MARIADB, DatabaseType.POSTGRESQL)) {
+      assertThat(parse(type, "SELECT /*+ h */:a/* c */").toJdbc().sql())
+          .isEqualTo("SELECT /*+ h */?       ");
+    }
+    assertThat(parse(DatabaseType.ORACLE, "SELECT /*+ h */:a").toJdbc().sql())
+        .isEqualTo("SELECT /*+ h */? ");
+  }
+
+  @Test
+  void theMariaDbDoubleDashStaysCodeAndGetsNoBlank() {
+    assertThat(parse(DatabaseType.MARIADB, "SELECT 1--:b").toJdbc().sql()).isEqualTo("SELECT 1--?");
+  }
+
+  @Test
+  void theDialectDecidesWhatIsQuotedOrAWord() {
+    assertThat(parse(DatabaseType.MARIADB, "`q`:a, :a`q`").toJdbc().sql())
+        .isEqualTo("`q` ?, ? `q`");
+    assertThat(parse(DatabaseType.MSSQL, "[q]:a, :a[q], @:a").toJdbc().sql())
+        .isEqualTo("[q] ?, ? [q], @ ?");
+    assertThat(parse(DatabaseType.POSTGRESQL, "x[:a], $$q$$:a, #:a").toJdbc().sql())
+        .isEqualTo("x[?], $$q$$ ?, #?");
+    assertThat(parse(DatabaseType.ORACLE, "q'[q]':a, \ud840\udc00:a").toJdbc().sql())
+        .isEqualTo("q'[q]' ? , \ud840\udc00 ? ");
+  }
+
+  /**
+   * P2-07a (B2-R5): ojdbc 는 번호를 붙일 때 어차피 {@code :1 } 로 쓰므로 서버가 받는 글은 그대로인데, 붙어 있는 괄호와 줄 바꿈은 다르게
+   * 읽는다. 이미 공백이 있으면 넣지 않는다.
+   */
+  @Test
+  void oneBlankFollowsEveryOracleMarker() {
+    DatabaseType ora = DatabaseType.ORACLE;
+    assertThat(parse(ora, "JSON_OBJECT('k' VALUE :v)").toJdbc().sql())
+        .isEqualTo("JSON_OBJECT('k' VALUE ? )");
+    assertThat(parse(ora, "a=:a AND b=:b\nAND c=:c\tOR d=:d").toJdbc().sql())
+        .isEqualTo("a=? AND b=? \nAND c=? \tOR d=? ");
+    assertThat(parse(ora, ":a:b, :a'x', :a/* c */, :a  x").toJdbc().sql())
+        .isEqualTo("? ? , ? 'x', ?       , ?  x");
+    assertThat(parse(ora, "a IN(:c) OR b IN ( :c )").toJdbc(Map.of("c", 3)).sql())
+        .isEqualTo("a IN(? , ? , ? ) OR b IN ( ? , ? , ? )");
+    for (DatabaseType other :
+        List.of(DatabaseType.MARIADB, DatabaseType.POSTGRESQL, DatabaseType.MSSQL)) {
+      assertThat(parse(other, "a=:a\nAND b IN(:c)").toJdbc(Map.of("c", 2)).sql())
+          .isEqualTo("a=?\nAND b IN(?, ?)");
+    }
+  }
+
+  /** 상한은 값마다 4 글자다: ORACLE 의 {@code " , ?"}. */
+  @Test
+  void theLengthStaysBelowFourCharactersPerBindOnOracle() {
+    String sql = "x:a'q' IN(:c)";
+    JdbcSql jdbc = parse(DatabaseType.ORACLE, sql).toJdbc(Map.of("c", 1_000));
+
+    assertThat(jdbc.sql()).startsWith("x ? 'q' IN(? , ? , ").endsWith(" , ? )");
+    assertThat(jdbc.sql().length()).isLessThanOrEqualTo(sql.length() + 4 * jdbc.bindSlots().size());
+  }
+
+  /** 공백은 모음의 첫 {@code ?} 앞과 마지막 {@code ?} 뒤에만 들어가고, 결과는 원문과 값마다 3 글자의 합을 넘지 않는다. */
+  @Test
+  void theLengthStaysBelowThreeCharactersPerBind() {
+    String sql = "x:a'q'".repeat(500);
+    JdbcSql jdbc = parse(DatabaseType.MARIADB, sql).toJdbc();
+
+    assertThat(jdbc.sql()).isEqualTo("x ? 'q'".repeat(500));
+    assertThat(jdbc.sql().length()).isLessThanOrEqualTo(sql.length() + 3 * jdbc.bindSlots().size());
+    assertThat(parse(DatabaseType.MARIADB, "a IN(:c)").toJdbc(Map.of("c", 3)).sql())
+        .isEqualTo("a IN(?, ?, ?)");
+  }
+
+  @Test
+  void literalsAndCastsAreCopiedUnchangedAndCommentsBecomeBlanks() {
     String sql =
         "SELECT ':x', \"a:b\", a::int, $$ :d $$ /* :c */ FROM t -- :e\nWHERE b = :b AND c IN (:c)";
     JdbcSql jdbc = parse(DatabaseType.POSTGRESQL, sql).toJdbc(Map.of("c", 2));
 
     assertThat(jdbc.sql())
         .isEqualTo(
-            "SELECT ':x', \"a:b\", a::int, $$ :d $$ /* :c */ FROM t -- :e\nWHERE b = ? AND c IN (?, ?)");
+            "SELECT ':x', \"a:b\", a::int, $$ :d $$          FROM t      \nWHERE b = ? AND c IN (?, ?)");
     assertThat(jdbc.bindSlots()).containsExactly(scalar("b"), element("c", 0), element("c", 1));
 
     assertThat(parse(DatabaseType.MARIADB, "SELECT `a:b`, 'it\\'s :x' # :y\n, :z").toJdbc().sql())
-        .isEqualTo("SELECT `a:b`, 'it\\'s :x' # :y\n, ?");
+        .isEqualTo("SELECT `a:b`, 'it\\'s :x'     \n, ?");
     assertThat(parse(DatabaseType.ORACLE, "SELECT q'[ :x ]' FROM t WHERE a = :a").toJdbc().sql())
-        .isEqualTo("SELECT q'[ :x ]' FROM t WHERE a = ?");
+        .isEqualTo("SELECT q'[ :x ]' FROM t WHERE a = ? ");
     assertThat(
             parse(DatabaseType.MSSQL, "SELECT [a:b], geography::Point(:lat, 1, 4326)")
                 .toJdbc()
@@ -103,7 +219,7 @@ class NamedParameterRewriteTest {
     assertThat(jdbc.bindSlots()).hasSize(2_000);
     assertThat(jdbc.bindSlots().get(999)).isEqualTo(element("p", 999));
     assertThat(jdbc.bindSlots().get(1_000)).isEqualTo(element("q", 0));
-    assertThat(jdbc.sql()).startsWith("a IN (?, ?, ").endsWith(", ?)");
+    assertThat(jdbc.sql()).startsWith("a IN (? , ? , ").endsWith(" , ? )");
     assertThat(jdbc.sql().chars().filter(c -> c == '?').count()).isEqualTo(2_000);
   }
 

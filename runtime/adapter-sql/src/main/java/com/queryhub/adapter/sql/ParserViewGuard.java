@@ -1,10 +1,16 @@
 package com.queryhub.adapter.sql;
 
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.ParameterOccurrence;
 import com.queryhub.domain.sql.SqlParserView;
 import com.queryhub.domain.sql.SqlParserView.Span;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import net.sf.jsqlparser.expression.JdbcNamedParameter;
 import net.sf.jsqlparser.parser.CCJSqlParserConstants;
 import net.sf.jsqlparser.parser.Token;
 
@@ -17,8 +23,9 @@ import net.sf.jsqlparser.parser.Token;
  * 에게는 주석이다). 또 하나는 JSqlParser 가 DB 가 이름에 받지 않는 글자를 이름 토큰에 삼키는 것이고 (PostgreSQL 의 {@code a#f(1)}),
  * 마지막은 숫자가 끝나는 자리를 다르게 읽는 것이다 (SQL Server 의 {@code 1.5EDELETE}). 네 단계로 본다. 경계가 맞는 글에서 파서가 버리거나 다르게
  * 읽은 것을 토큰에서 찾는 검사({@link #hasListedCall}, {@link #hasCallWithoutParentheses}, {@link
- * #hasShareLock})는 {@link SelectShapeRules} 가 문장을 받은 뒤에 따로 부른다. 파서가 SELECT 로 읽은 다른 낱말({@link
- * #hasOtherWordForSelect})은 그 전에 본다. SQL Server 의 낱말 규칙은 {@link SqlServerSelectRules} 에 있다.
+ * #hasShareLock})와 매개변수를 견주는 검사({@link #parametersMatch}, P2-07a)는 {@link SelectShapeRules} 가 문장을
+ * 받은 뒤에 따로 부른다. 파서가 SELECT 로 읽은 다른 낱말({@link #hasOtherWordForSelect})은 그 전에 본다. SQL Server 의 낱말 규칙은
+ * {@link SqlServerSelectRules} 에 있다.
  *
  * <ol>
  *   <li>{@link #codeHasParserOnlyOpener} (파싱 전): 보호 구간 밖의 코드에 JSqlParser 가 주석이나 인용을 여는 글자가 있는지.
@@ -341,6 +348,88 @@ final class ParserViewGuard {
       }
     }
     return false;
+  }
+
+  /**
+   * 렉서가 찾은 매개변수와 파서가 매개변수로 읽은 노드({@code found})가 하나씩 짝이 맞으면 true (P2-07a, ADR-036 결정 13). {@link
+   * SelectShapeRules#check} 가 문장을 받은 뒤에 부른다. false 면 검사기는 {@code LEXICAL_ERROR} 로 거부한다.
+   *
+   * <p>왜: JSqlParser 5.4 는 이름, 숫자, 문자열, 괄호 바로 뒤의 {@code :a} 를 JSON 접근({@code x:a}, {@code 1:a},
+   * {@code :a:b})이나 표의 부분({@code FROM t:a})으로, 대괄호 안의 {@code 1:n} 을 배열의 구간으로, {@code :a.f} 를 이름이
+   * {@code a.f} 인 매개변수로 읽는다. 렉서와 {@link com.queryhub.domain.sql.NamedParameterSql#toJdbc() toJdbc}
+   * 는 모두 매개변수로 읽는다. 그대로 받으면 검사한 문장과 서버가 읽는 문장의 구조가 다르다 ({@code x ?}, {@code ?.f}).
+   *
+   * <p>노드에는 위치가 없으므로 (파서가 이 노드에 토큰을 적지 않는다) 세 가지를 본다. 셋이 다 맞으면 노드마다 렉서의 자리 하나가 있다:
+   *
+   * <ol>
+   *   <li>렉서의 자리마다 파서가 읽은 토큰 {@code :} 와, 빈틈없이 이어진 이름 토큰이 있다.
+   *   <li>노드의 기호는 모두 {@code :} 이고 ({@code &a} 는 아니다), 노드의 이름과 렉서의 이름은 같은 것이 같은 수만큼 있다. {@code : a}
+   *       처럼 파서만 매개변수로 읽은 것도 여기서 걸린다.
+   *   <li>렉서의 자리가 아닌 {@code :} 토큰 뒤의 낱말은 매개변수의 이름이 아니다. {@code SELECT x:a, : a} 는 이름의 수가 같아도 자리가
+   *       다르다. 예외 하나: 바로 앞의 토큰이 문자열({@code S_CHAR_LITERAL})이고, 가장 안쪽에 열린 괄호가 {@code JSON_OBJECT} 나
+   *       {@code JSON_OBJECTAGG} 바로 뒤에서 열린 {@code :} 는 보지 않는다. 키와 값의 사이({@code JSON_OBJECT('id':
+   *       id)})이기 때문이다.
+   * </ol>
+   *
+   * <p>3 의 예외가 안전한 까닭: 파서는 이 두 괄호의 바로 안에서 문자열 바로 뒤의 {@code : a} 를 매개변수로 읽지 않는다. 그래서 파서만 매개변수로 읽은
+   * 노드가 있으면 그것은 {@code &} 이거나(2 가 거부한다) 3 이 보는 {@code :} 의 노드다.
+   *
+   * <p>예외를 더 넓히면 안 된다. 괄호를 보지 않던 첫 판은 너무 넓었다 (코드 리뷰 A4-R1). {@code JSON_ARRAY(} 안에서 파서는 쉼표 없이 다음 값을
+   * 시작하므로 {@code JSON_ARRAY(a LIKE b ESCAPE '!' : zz)} 의 {@code : zz} 를 매개변수로 읽고, 그러면 {@code FROM
+   * t:zz} 가 뒤에 있는 글이 이름의 수만으로 맞게 된다. 숫자, 이름, 닫는 괄호의 뒤도 안 된다: 파서는 {@code SELECT TOP 5 : a} 의 {@code
+   * : a} 를 매개변수로 읽으므로 {@code SELECT TOP 5 : a, x:a} 가 맞게 된다. 파서가 그렇게 읽는지는 {@code
+   * ParserViewGuardTest} 가 모든 키워드로 훑고, 받은 글에서 자리가 같다는 것은 {@code ParameterPlacePropertyTest} 가 본다.
+   */
+  static boolean parametersMatch(Token first, SqlParserView view, List<JdbcNamedParameter> found) {
+    List<ParameterOccurrence> expected = view.parameters();
+    if (found.size() != expected.size()) {
+      return false;
+    }
+    Map<String, Integer> names = new HashMap<>();
+    for (ParameterOccurrence occurrence : expected) {
+      names.merge(occurrence.name().value(), 1, Integer::sum);
+    }
+    int seen = 0;
+    // 열려 있는 괄호마다 하나: JSON_OBJECT 나 JSON_OBJECTAGG 바로 뒤에서 열렸으면 true.
+    Deque<Boolean> brackets = new ArrayDeque<>();
+    Token before = first;
+    for (Token token = first.next;
+        token != null && token.next != null;
+        before = token, token = token.next) {
+      if (token.image.equals("(") || token.image.equals("[")) {
+        brackets.push(
+            before.kind == CCJSqlParserConstants.K_JSON_OBJECT
+                || before.kind == CCJSqlParserConstants.K_JSON_OBJECTAGG);
+      } else if (token.image.equals(")") || token.image.equals("]")) {
+        brackets.poll();
+      }
+      if (!token.image.equals(":")) {
+        continue;
+      }
+      int start = token.absoluteBegin - 1;
+      boolean behindJsonKey =
+          before.kind == CCJSqlParserConstants.S_CHAR_LITERAL
+              && Boolean.TRUE.equals(brackets.peek());
+      if (seen < expected.size() && expected.get(seen).start() == start) {
+        ParameterOccurrence occurrence = expected.get(seen++);
+        if (token.next.absoluteBegin - 1 != start + 1
+            || !token.next.image.equals(occurrence.name().value())) {
+          return false;
+        }
+      } else if (!behindJsonKey && names.containsKey(token.next.image)) {
+        return false;
+      }
+    }
+    if (seen != expected.size()) {
+      return false;
+    }
+    for (JdbcNamedParameter parameter : found) {
+      if (!":".equals(parameter.getParameterCharacter())
+          || names.merge(parameter.getName(), -1, Integer::sum) < 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** 보호 구간 밖의 토큰 하나가 {@link #unquotedNamesFit} 의 규칙에 맞으면 true. */

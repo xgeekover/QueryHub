@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -50,6 +51,13 @@ final class FakeJdbc {
   final AtomicInteger borrows = new AtomicInteger();
   volatile Function<String, Throwable> failure = call -> null;
   volatile boolean returnsResultSet = true;
+
+  /** P2-07a: 드라이버의 nativeSQL. 기본은 받은 글 그대로다. */
+  volatile UnaryOperator<String> nativeSql = UnaryOperator.identity();
+
+  /** {@code Connection.isClosed()} 의 답. */
+  volatile boolean closed;
+
   volatile FakeResultSet results =
       new FakeResultSet(List.of(Col.of("N", Types.BIGINT, "BIGINT")), List.of());
 
@@ -126,6 +134,8 @@ final class FakeJdbc {
     }
     return switch (method.getName()) {
       case "createStatement" -> proxy(Statement.class, "Statement");
+      case "nativeSQL" -> nativeSql.apply((String) args[0]);
+      case "isClosed" -> closed;
       case "prepareStatement" -> proxy(PreparedStatement.class, "PreparedStatement");
       case "execute" -> owner.equals("PreparedStatement") ? returnsResultSet : Boolean.FALSE;
       case "getResultSet" -> returnsResultSet ? results.proxy : null;

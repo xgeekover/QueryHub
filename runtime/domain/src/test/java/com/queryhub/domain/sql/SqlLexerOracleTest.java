@@ -110,16 +110,18 @@ class SqlLexerOracleTest {
     }
   }
 
-  /** 보조 평면의 글자(U+20000)와 숫자(U+1D7CE)는 낱말 글자다: 바로 뒤의 {@code q} 는 낱말의 일부이고 인용을 열지 않는다. */
+  /**
+   * 보조 평면의 글자(U+20000)와 숫자(U+1D7CE)는 낱말 글자다: 렉서는 바로 뒤의 {@code q} 를 낱말의 일부로 보고 인용을 열지 않는다. ojdbc 는
+   * 서로게이트를 글자로 보지 않아 q-quote 를 열므로 P2-07a 부터 {@code AMBIGUOUS_QUOTE} 를 남긴다.
+   */
   @Test
-  void aSupplementaryLetterOrDigitBeforeAQuotePrefixIsNotAnAmbiguousQuote() {
+  void aSupplementaryLetterOrDigitBeforeAQuotePrefixIsAnAmbiguousQuote() {
     for (String sql :
         List.of(
             "SELECT 𠀀q'[x]' FROM dual", "SELECT 𝟎q'[x]' FROM dual", "SELECT 𠀀N'x' FROM dual")) {
       NamedParameterSql parsed = parse(sql);
 
-      assertThat(kinds(parsed)).as(sql).doesNotContain(SqlLexFindingKind.AMBIGUOUS_QUOTE);
-      assertThat(parsed.findings()).as(sql).isEmpty();
+      assertThat(kinds(parsed)).as(sql).containsExactly(SqlLexFindingKind.AMBIGUOUS_QUOTE);
     }
     // 낱말 안의 q 이므로 q-quote 가 아니다: '[ ' 와 ' ]' 는 보통 문자열이고 그 사이의 :x 가 보인다.
     assertThat(names(parse("SELECT 𠀀q'[ ' || :x || ' ]' FROM dual"))).containsExactly("x");

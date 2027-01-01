@@ -289,7 +289,7 @@ public final class ArchitectureRules {
    * R12 SQL 파서(net.sf.jsqlparser..)는 root.adapter.sql.. 만 쓴다 (P2-04, ADR-036).
    *
    * <p>SQL 검사기의 구현을 한 모듈(adapter-sql)에 가두어, 파서의 판단(문장 구조)이 다른 곳으로 새지 않게 한다. 다른 곳은 application 의
-   * SqlInspector 포트만 쓴다. 실행하는 SQL 은 원문이며 파서가 다시 찍어 낸 글이 아니다.
+   * SqlInspector 포트만 쓴다. 실행하는 SQL 은 원문에서 주석만 뺀 글이며 파서가 다시 찍어 낸 글이 아니다.
    */
   public ArchRule r12OnlyTheSqlAdapterUsesJsqlparser() {
     return noClasses()

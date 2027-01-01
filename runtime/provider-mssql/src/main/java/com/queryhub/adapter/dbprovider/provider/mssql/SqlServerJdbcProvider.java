@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * SQL Server Provider (Microsoft JDBC Driver for SQL Server, mssql-jdbc 13.4.0.jre11). 드라이버 사실은
@@ -276,6 +277,13 @@ public final class SqlServerJdbcProvider implements JdbcProviderSpi {
 
   private static final int MAX_CAUSE_DEPTH = 16;
 
+  /**
+   * 드라이버가 고쳐 쓰는 모양: 어디에든 있는 <code>&#123;limit</code> (주석과 따옴표 식별자 안도)와, 공백 뒤의 <code>&#123;</code> 로
+   * 시작하는 글 (<code>&#123;call …&#125;</code>). 공백은 드라이버의 정규식과 같은 {@code \\s} 다.
+   */
+  private static final Pattern DRIVER_ESCAPE =
+      Pattern.compile("\\{\\s*limit|\\A\\s*\\{", Pattern.CASE_INSENSITIVE);
+
   private static final long MILLIS_PER_SECOND = 1000L;
 
   /**
@@ -450,6 +458,16 @@ public final class SqlServerJdbcProvider implements JdbcProviderSpi {
       return Optional.of(byCode);
     }
     return Optional.ofNullable(KIND_BY_TYPE_NAME.get(typeName.toLowerCase(Locale.ROOT)));
+  }
+
+  /**
+   * mssql-jdbc 13.4.0 의 {@code nativeSQL} 은 받은 글을 그대로 돌려주므로 그 답만으로는 아무것도 알 수 없다 (javap). 드라이버의
+   * {@code JDBCSyntaxTranslator.translate} 가 글을 고치는 두 모양({@link #DRIVER_ESCAPE})을 여기서 따로 본다. 그 클래스는
+   * 공개되지 않아 부르지 않는다: 시험({@code SqlServerDriverTextDifferentialTest})이 실제 번역기와 견준다.
+   */
+  @Override
+  public boolean driverKeepsText(String sql, String nativeSql) {
+    return sql.equals(nativeSql) && !DRIVER_ESCAPE.matcher(sql).find();
   }
 
   /**

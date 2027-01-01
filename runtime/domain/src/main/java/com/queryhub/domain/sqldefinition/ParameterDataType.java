@@ -43,7 +43,7 @@ import java.util.regex.Pattern;
  *       {@code 5.} 은 거부하고 {@code -0} 은 0 이다. 앞자리 0 이 뜻을 가지는 값(우편 번호 등)은 STRING 이다.
  *   <li>DECIMAL 은 지수를 받지 않는다: {@code 1E999999999} 처럼 짧은 글이 펼치면 거대한 수가 되고, 지수가 있으면 자리수(scale)가 음수인
  *       값도 생긴다. 숫자의 수는 쓴 대로 센다 (소수점 앞의 {@code 0} 과 끝의 {@code 0} 도). 상한은 MariaDB 의 DECIMAL 의 가장 큰
- *       자리수다. Oracle 과 SQL Server 의 상한은 더 작고, 그것을 넘는 값은 그 DB 가 다룬다.
+ *       자리수다. Oracle 과 SQL Server 의 상한은 더 작고, 그것을 넘는 값은 부를 때 거부한다 ({@link DatabaseValueLimits}).
  *   <li>STRING 은 정규화하지 않는다. 짝이 맞지 않는 서로게이트는 UTF-8 로 바꿀 수 없어 드라이버와 저장소에서 다른 글자가 된다. NUL 은 PostgreSQL
  *       의 글이 담지 못하고, 글자 수를 NUL 앞까지만 세는 저장소(SQLite)가 있다. 줄 바꿈과 다른 제어 문자는 받는다.
  *   <li>날짜와 시각은 ISO-8601 의 넓은 형식 하나다. 해는 네 자리이고 0001–9999 다 (0000, 음수, 다섯 자리는 거부). 날짜는 그 달에 있는 날만

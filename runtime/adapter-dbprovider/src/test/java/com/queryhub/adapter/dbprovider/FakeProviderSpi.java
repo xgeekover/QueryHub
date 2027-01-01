@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -168,6 +169,17 @@ final class FakeProviderSpi implements JdbcProviderSpi {
   @Override
   public ReadOnlyMode readOnlyMode() {
     return readOnlyMode;
+  }
+
+  /** P2-07a: 드라이버가 글을 고쳐 쓰는지 (원문, nativeSQL 의 답). null 이면 SPI 의 기본 (글자 그대로 같은가). */
+  volatile BiPredicate<String, String> keepsText;
+
+  @Override
+  public boolean driverKeepsText(String sql, String nativeSql) {
+    BiPredicate<String, String> hook = keepsText;
+    return hook == null
+        ? JdbcProviderSpi.super.driverKeepsText(sql, nativeSql)
+        : hook.test(sql, nativeSql);
   }
 
   /** P1-12b F13: 조회마다 세션을 되돌리는 문장 (null 이면 SPI 의 기본, 빈 목록). */

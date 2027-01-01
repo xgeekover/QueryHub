@@ -42,6 +42,8 @@ import java.util.function.Supplier;
  *       STORE_BUSY 다.
  * </ol>
  *
+ * <p>저장하는 SQL 은 받은 원문이다: 검사기가 돌려준 실행할 글(주석을 공백으로 바꾼 것)은 저장하지 않는다 (P2-07a, 사람의 결정 Q11).
+ *
  * <p>읽을 때는 저장된 값의 규칙만 다시 보고 SQL 은 다시 검사하지 않는다. 저장된 SQL 을 믿는 것이 아니라, 실행할 때마다 그 앞에서 검사하기 때문이다 (R9).
  *
  * <p>실패는 {@link SqlDefinitionException} 하나다. 저장이 읽는 연결의 행이 규칙을 어겼을 때만 {@link

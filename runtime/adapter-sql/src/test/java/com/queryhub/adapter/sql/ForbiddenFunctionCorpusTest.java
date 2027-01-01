@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
@@ -421,7 +422,7 @@ class ForbiddenFunctionCorpusTest {
         (type, sql) ->
             assertThat(INSPECTOR.inspect(type, sql))
                 .as("%s: %s", type, sql)
-                .isEqualTo(SqlInspection.accept(List.of())));
+                .isEqualTo(SqlInspection.accept(List.of(), sql)));
     assertThat(INSPECTOR.inspect(DatabaseType.MARIADB, "SELECT sleep FROM t").accepted()).isTrue();
   }
 
@@ -564,7 +565,7 @@ class ForbiddenFunctionCorpusTest {
     for (String notation : COLUMN_NOTATIONS) {
       for (String position : EXPRESSION_POSITIONS) {
         String neutral = position.replace("%s", notation.replace("%s", "price"));
-        if (!INSPECTOR.inspect(DatabaseType.POSTGRESQL, neutral).accepted()) {
+        if (!reachesTheFunctionRules(neutral, notation)) {
           unreadable.add(neutral);
           continue;
         }
@@ -581,12 +582,22 @@ class ForbiddenFunctionCorpusTest {
     assertThat(checked).as("확인한 짝. 읽지 못한 짝: %s", unreadable).isGreaterThan(all * 9 / 10);
     for (String notation : COLUMN_NOTATIONS) {
       assertThat(
-              INSPECTOR.inspect(
-                  DatabaseType.POSTGRESQL,
-                  "SELECT " + notation.replace("%s", "price") + " FROM t x"))
+              reachesTheFunctionRules(
+                  "SELECT " + notation.replace("%s", "price") + " FROM t x", notation))
           .as("선택 목록에서는 모든 모양을 읽는다: %s", notation)
-          .matches(SqlInspection::accepted);
+          .isTrue();
     }
+  }
+
+  /**
+   * 파서가 읽어 함수 규칙까지 가는 글인지. 매개변수 바로 뒤의 점({@code :p.price})은 P2-07a 부터 모든 규칙의 뒤에서 LEXICAL_ERROR 다
+   * (렉서와 파서가 매개변수를 다르게 읽는다). 금지된 이름이면 그 전에 FORBIDDEN_FUNCTION 이다.
+   */
+  private static boolean reachesTheFunctionRules(String neutral, String notation) {
+    SqlInspection inspection = INSPECTOR.inspect(DatabaseType.POSTGRESQL, neutral);
+    return inspection.accepted()
+        || (notation.startsWith(":p.")
+            && inspection.reason().equals(Optional.of(SqlRejectionReason.LEXICAL_ERROR)));
   }
 
   /** P2-05 AC18: 목록의 모든 항목이 두 열 표기에서도, 호출과 같은 철자(대문자, 따옴표, 대소문자의 두 꼴)로 막힌다. */
@@ -643,7 +654,7 @@ class ForbiddenFunctionCorpusTest {
                 "SELECT (t.comp).price, (t).comp.price, (t.a[1]).price, t.a[1].price FROM t",
                 "SELECT (nextval).price FROM t",
                 "SELECT t.sleep, t.nextvalue, t.my_nextval, (t.comp).set_configs FROM t",
-                "SELECT :nextval, :p.price",
+                "SELECT :nextval, (:p).price",
                 "SELECT lo_t.a, lo_t.* FROM lo_t",
                 "SELECT app.lo_t.a, app.lo_t.* FROM app.lo_t",
                 "SELECT a FROM t JOIN app.dblink_log USING (nextval)",
@@ -695,7 +706,7 @@ class ForbiddenFunctionCorpusTest {
             "SELECT l.k FROM lineorder AS l(k)")) {
       assertThat(INSPECTOR.inspect(DatabaseType.POSTGRESQL, sql))
           .as(sql)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), sql));
     }
   }
 
@@ -731,7 +742,7 @@ class ForbiddenFunctionCorpusTest {
                 .as("대조 %s: %s", type, sql)
                 .isEqualTo(
                     inDialect
-                        ? SqlInspection.accept(List.of())
+                        ? SqlInspection.accept(List.of(), sql.replace("%s", "price(1)"))
                         : SqlInspection.reject(SqlRejectionReason.NOT_SELECT));
             softly
                 .assertThat(INSPECTOR.inspect(type, sql.replace("%s", call)))
@@ -751,7 +762,9 @@ class ForbiddenFunctionCorpusTest {
               .assertThat(
                   INSPECTOR.inspect(type, "WITH 통계(a) AS (SELECT b FROM t) SELECT a FROM 통계"))
               .as("%s: 통계", type)
-              .isEqualTo(SqlInspection.accept(List.of()));
+              .isEqualTo(
+                  SqlInspection.accept(
+                      List.of(), "WITH 통계(a) AS (SELECT b FROM t) SELECT a FROM 통계"));
         });
     softly.assertAll();
   }
@@ -781,7 +794,8 @@ class ForbiddenFunctionCorpusTest {
       softly
           .assertThat(INSPECTOR.inspect(type, "SELECT nextval, a AS nextval FROM t nextval"))
           .as("%s: 이름 nextval", type)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(
+              SqlInspection.accept(List.of(), "SELECT nextval, a AS nextval FROM t nextval"));
     }
     for (String sql :
         List.of(
@@ -798,7 +812,7 @@ class ForbiddenFunctionCorpusTest {
     softly
         .assertThat(INSPECTOR.inspect(DatabaseType.ORACLE, "SELECT nextval.a FROM app.t nextval"))
         .as("ORACLE: 마지막 부분이 아닌 이름")
-        .isEqualTo(SqlInspection.accept(List.of()));
+        .isEqualTo(SqlInspection.accept(List.of(), "SELECT nextval.a FROM app.t nextval"));
     softly.assertAll();
   }
 
@@ -837,7 +851,7 @@ class ForbiddenFunctionCorpusTest {
         softly
             .assertThat(INSPECTOR.inspect(DatabaseType.ORACLE, sql))
             .as("ORACLE 의 대조: %s", sql)
-            .isEqualTo(SqlInspection.accept(List.of()));
+            .isEqualTo(SqlInspection.accept(List.of(), sql));
       }
     }
     // 알려진 잘못된 거부: 토큰만으로는 표나 스키마의 이름을 호출과 가를 수 없다.
@@ -855,7 +869,7 @@ class ForbiddenFunctionCorpusTest {
       softly
           .assertThat(INSPECTOR.inspect(DatabaseType.ORACLE, sql))
           .as("ORACLE 의 점이 없는 이름: %s", sql)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), sql));
     }
     // 괄호 없는 패키지 호출은 Oracle 에만 있다. 다른 세 DB 의 답은 그대로다.
     for (DatabaseType type :
@@ -869,7 +883,7 @@ class ForbiddenFunctionCorpusTest {
         softly
             .assertThat(INSPECTOR.inspect(type, sql))
             .as("%s: %s", type, sql)
-            .isEqualTo(SqlInspection.accept(List.of()));
+            .isEqualTo(SqlInspection.accept(List.of(), sql));
       }
     }
     softly.assertAll();
@@ -983,7 +997,7 @@ class ForbiddenFunctionCorpusTest {
                 sql ->
                     assertThat(INSPECTOR.inspect(type, sql))
                         .as("%s: %s", type, sql)
-                        .isEqualTo(SqlInspection.accept(List.of()))));
+                        .isEqualTo(SqlInspection.accept(List.of(), sql))));
   }
 
   /** review A R9: * 가 가운데에 있는 항목은 이름 부분 전체가 그 모양일 때만 맞는다. */
@@ -1052,7 +1066,7 @@ class ForbiddenFunctionCorpusTest {
             "SELECT tsvector_to_array(to_tsvector('a b'))")) {
       assertThat(INSPECTOR.inspect(DatabaseType.POSTGRESQL, sql))
           .as("%s", sql)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), sql));
     }
   }
 
@@ -1165,7 +1179,7 @@ class ForbiddenFunctionCorpusTest {
   void readOnlyNamesNextToTheEntriesAddedBeforeTheWiringAreAccepted(DatabaseType type, String sql) {
     assertThat(INSPECTOR.inspect(type, sql))
         .as("%s: %s", type, sql)
-        .isEqualTo(SqlInspection.accept(List.of()));
+        .isEqualTo(SqlInspection.accept(List.of(), sql));
   }
 
   static Stream<Arguments> p205Neighbours() {
@@ -1232,7 +1246,7 @@ class ForbiddenFunctionCorpusTest {
             "SELECT pg_last_wal_replay_lsn()")) {
       assertThat(INSPECTOR.inspect(DatabaseType.POSTGRESQL, sql))
           .as("%s", sql)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), sql));
     }
   }
 }

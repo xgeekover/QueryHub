@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.queryhub.application.sql.SqlInspection;
 import com.queryhub.application.sql.SqlInspector;
 import com.queryhub.domain.connection.DatabaseType;
+import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.ParameterName;
 import com.queryhub.domain.sql.SqlRejectionReason;
 import java.util.List;
@@ -28,7 +29,9 @@ final class InspectorCorpus {
 
     SqlInspection expected() {
       return reason == null
-          ? SqlInspection.accept(names.stream().map(ParameterName::new).toList())
+          ? SqlInspection.accept(
+              names.stream().map(ParameterName::new).toList(),
+              NamedParameterSql.parse(type, sql).sqlWithoutComments())
           : SqlInspection.reject(reason);
     }
 
@@ -50,14 +53,21 @@ final class InspectorCorpus {
     return new Case(type, label, sql, reason, List.of());
   }
 
-  /** 검사 결과가 사례의 기대(판정, 이유, 매개변수 이름)와 같다. */
+  /** 검사 결과가 사례의 기대(판정, 이유, 매개변수 이름, 실행할 글)와 같다. */
   static void assertInspects(Case c) {
     assertThat(INSPECTOR.inspect(c.type(), c.sql())).as(c.toString()).isEqualTo(c.expected());
   }
 
+  /** 실행할 글을 뺀 답 (판정, 이유, 매개변수 이름). 서로 다른 글의 답을 견줄 때 쓴다. */
+  static SqlInspection withoutText(SqlInspection inspection) {
+    return inspection.accepted()
+        ? SqlInspection.accept(inspection.parameterNames(), "")
+        : inspection;
+  }
+
   /**
    * 네 DB 의 받는 말뭉치와 거부 말뭉치 모두 (줄 주석의 끝 cycle 3, 따옴표 없는 이름의 글자 cycle 4, 숫자와 SEL P2-05, 줄 바꿈과 글의 끝
-   * P2-06a 포함).
+   * P2-06a, 드라이버가 다르게 읽는 글 P2-07a 포함).
    */
   static Stream<Case> allCases() {
     return Stream.of(
@@ -74,7 +84,8 @@ final class InspectorCorpus {
             UnquotedNameCorpusTest.cases(),
             ParserReadingCorpusTest.cases(),
             LineBreakCorpusTest.cases(),
-            LiteralEndCorpusTest.cases())
+            LiteralEndCorpusTest.cases(),
+            DriverTextCorpusTest.cases())
         .flatMap(List::stream);
   }
 }

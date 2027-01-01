@@ -26,9 +26,9 @@ import java.util.Set;
  * <p>조회 경로 (P1-12b, {@link JdbcQueryExecutor}): 읽기 전용 실행 방법({@link #readOnlyMode()}, 기본 구현이 없다), 조회
  * 실패를 분류할 DB 오류 코드({@link #queryTimeoutVendorCodes()}, {@link #readOnlyViolationVendorCodes()}), 공통
  * 형식 표가 모르는 DB 고유 형식의 값 종류({@link #valueKind}), 조회마다 세션을 되돌리는 문장({@link #sessionResetStatements()},
- * 사람의 결정 B4), 여러 결과를 보는 때({@link #moreResultsCheck()})를 준다. 뒤의 다섯은 기본 구현이 있다. 실패한 조회의 연결은 Provider
- * 와 상관없이 실행기가 언제나 풀에서 내보낸다 (Queen 의 정함 C2-R1: cycle 2 의 PostgreSQL 전용 훅 {@code
- * evictsAfterExecuteFailure} 를 이 규칙이 대신하므로 지웠다).
+ * 사람의 결정 B4), 여러 결과를 보는 때({@link #moreResultsCheck()}), 드라이버가 글을 고쳐 쓰는지({@link #driverKeepsText})를
+ * 준다. 뒤의 여섯은 기본 구현이 있다. 실패한 조회의 연결은 Provider 와 상관없이 실행기가 언제나 풀에서 내보낸다 (Queen 의 정함 C2-R1: cycle 2 의
+ * PostgreSQL 전용 훅 {@code evictsAfterExecuteFailure} 를 이 규칙이 대신하므로 지웠다).
  */
 public interface JdbcProviderSpi {
 
@@ -154,6 +154,22 @@ public interface JdbcProviderSpi {
    */
   default List<String> sessionResetStatements() {
     return List.of();
+  }
+
+  /**
+   * 드라이버가 {@code prepareStatement} 에서 {@code sql} 의 뜻을 바꾸지 않는지 (P2-07a, ADR-036 결정 13). 조회
+   * 경로({@link JdbcQueryExecutor})가 글을 보내기 바로 앞에 부르고, false 면 보내지 않고 거부한다. 검사기는 {@code sql} 을 보았으므로
+   * 서버도 그 글을 받아야 한다. 서버와 통신하지 않고 예외를 던지지 않는다.
+   *
+   * <p>기본은 {@code nativeSQL} 의 답이 보낼 글과 글자 하나까지 같은가다 (MariaDB). 자리표에 번호를 붙이는 드라이버(PostgreSQL,
+   * Oracle)는 그 번호만 되돌려 견준다. {@code nativeSQL} 이 고쳐 쓴 글을 보여 주지 않는 드라이버(SQL Server 는 받은 글을 그대로 돌려주고,
+   * PgJDBC 는 JDBC 이스케이프를 뺀다)는 그 부분을 Provider 가 따로 본다.
+   *
+   * @param sql 드라이버에 줄 글
+   * @param nativeSql {@code Connection.nativeSQL(sql)} 의 답 (null 이 아니다)
+   */
+  default boolean driverKeepsText(String sql, String nativeSql) {
+    return sql.equals(nativeSql);
   }
 
   /**

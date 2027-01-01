@@ -13,16 +13,13 @@ import java.util.Optional;
  * <p>왜 있는가: SQL 파서(검사기의 JSqlParser)는 주석과 문자열의 경계를 DB 와 다르게 읽는다 (중첩 블록 주석, MariaDB 의 {@code --x},
  * PostgreSQL 의 {@code E'\''}, Oracle 의 q-quote, 줄 주석을 끝내는 {@code \r}). 그래서 원문을 그대로 주면 DB 가 실행하는 코드가
  * 파서에게는 주석이나 문자열 안에 숨는다. 이 글은 방언을 아는 렉서({@link NamedParameterSql})가 본 경계로 만든다: 파서는 DB 가 코드로 보는 것만
- * 코드로 본다. 실행하는 SQL 은 언제나 원문이다.
+ * 코드로 본다. 실행하는 글({@link NamedParameterSql#sqlWithoutComments()})로 만들므로 파서가 보는 코드는 드라이버에 보내는 코드와 같다
+ * (P2-07a, 사람의 결정 Q11).
  *
  * <p>만드는 규칙 (렉서가 적은 구간을 앞에서 뒤로):
  *
  * <ul>
- *   <li>주석 하나 (그 방언의 규칙: 중첩은 PostgreSQL·SQL Server 만, MariaDB 의 {@code --} 는 뒤가 입력
- *       끝·U+0000–U+0020·U+007F 일 때만, {@code #} 는 MariaDB 만, 줄 주석은 PostgreSQL 에서 {@code \n}·{@code
- *       \r} 앞까지(서버의 scan.l 로 확인), 다른 방언에서 {@code \n}·CRLF 앞까지(서버의 규칙은 {@link
- *       SqlLexFindingKind#AMBIGUOUS_COMMENT_END}). 그 셋의 줄 주석 안의 홀로 선 CR·VT·FF·NEL·LS·PS·NUL 은 렉서
- *       오류라 이 글을 만들지 않는다, P2-04 cycle 3) → 공백 하나. 앞뒤 글자가 붙어 새 토큰이 되지 않는다.
+ *   <li>주석은 이 글을 만들기 전에 이미 같은 길이의 공백이다. 남긴 힌트(<code>&#47;*+ … *&#47;</code>) 하나 → 공백 하나.
  *   <li>문자열 하나 (보통 {@code '...'}, MariaDB 의 {@code "..."}, PostgreSQL 의 {@code E'...'}·달러 인용,
  *       Oracle 의 {@code q'...'}·{@code nq'...'}) → {@link #LITERAL_PLACEHOLDER}. 접두사 {@code E},
  *       {@code q}, {@code nq} 는 렉서의 토큰에 들어 있어 함께 바뀐다. 렉서가 따로 읽는 접두사 낱말({@code N}, {@code X}, {@code
@@ -107,22 +104,29 @@ public final class SqlParserView {
   private final String text;
   private final Problem problem;
   private final List<Span> spans;
+  private final List<ParameterOccurrence> parameters;
 
-  private SqlParserView(String text, Problem problem, List<Span> spans) {
+  private SqlParserView(
+      String text, Problem problem, List<Span> spans, List<ParameterOccurrence> parameters) {
     this.text = text;
     this.problem = problem;
     this.spans = List.copyOf(spans);
+    this.parameters = List.copyOf(parameters);
   }
 
   /**
    * 렉서가 적은 구간으로 글을 만든다.
    *
-   * @param lexerSpans {@link SqlLexer#SPAN_COMMENT} 등의 종류, 시작, 끝이 차례로 놓인 정수들 (나오는 순서)
+   * @param sql 주석을 공백으로 바꾼 글
+   * @param lexerSpans {@link SqlLexer#SPAN_HINT} 등의 종류, 시작, 끝이 차례로 놓인 정수들 (나오는 순서)
+   * @param occurrences 렉서가 찾은 매개변수, {@code sql} 의 위치로 (나오는 순서)
    */
-  static SqlParserView build(DatabaseType type, String sql, int[] lexerSpans) {
+  static SqlParserView build(
+      DatabaseType type, String sql, int[] lexerSpans, List<ParameterOccurrence> occurrences) {
     boolean postgreSql = type == DatabaseType.POSTGRESQL;
     StringBuilder out = new StringBuilder(sql.length() + 16);
     List<Span> spans = new ArrayList<>();
+    List<ParameterOccurrence> parameters = new ArrayList<>(occurrences.size());
     int copied = 0;
     int lastProtectedEnd = -1;
     for (int i = 0; i + 2 < lexerSpans.length; i += 3) {
@@ -132,9 +136,10 @@ public final class SqlParserView {
       if (postgreSql && hasUnicodeEscapeWord(sql, copied, start)) {
         return problem(Problem.UNICODE_ESCAPE);
       }
+      addParameters(parameters, occurrences, start, out.length() - copied);
       appendCode(out, sql, copied, start);
       copied = end;
-      if (kind == SqlLexer.SPAN_COMMENT) {
+      if (kind == SqlLexer.SPAN_HINT) {
         out.append(' ');
         continue;
       }
@@ -160,8 +165,27 @@ public final class SqlParserView {
     if (postgreSql && hasUnicodeEscapeWord(sql, copied, sql.length())) {
       return problem(Problem.UNICODE_ESCAPE);
     }
+    addParameters(parameters, occurrences, sql.length(), out.length() - copied);
     appendCode(out, sql, copied, sql.length());
-    return new SqlParserView(out.toString(), null, spans);
+    return new SqlParserView(out.toString(), null, spans, parameters);
+  }
+
+  /** {@code codeEnd} 앞에서 시작하는 매개변수를 이 글의 위치({@code shift} 만큼 옮긴 자리)로 옮겨 적는다. 매개변수는 모두 코드에 있다. */
+  private static void addParameters(
+      List<ParameterOccurrence> parameters,
+      List<ParameterOccurrence> occurrences,
+      int codeEnd,
+      int shift) {
+    while (parameters.size() < occurrences.size()
+        && occurrences.get(parameters.size()).start() < codeEnd) {
+      ParameterOccurrence occurrence = occurrences.get(parameters.size());
+      parameters.add(
+          new ParameterOccurrence(
+              occurrence.name(),
+              occurrence.start() + shift,
+              occurrence.end() + shift,
+              occurrence.soleInListItem()));
+    }
   }
 
   /** 코드 {@code [from, to)} 를 옮긴다. LF, CR, 탭은 하나마다 공백 하나로 바꾼다. */
@@ -173,7 +197,7 @@ public final class SqlParserView {
   }
 
   private static SqlParserView problem(Problem problem) {
-    return new SqlParserView(null, problem, List.of());
+    return new SqlParserView(null, problem, List.of(), List.of());
   }
 
   /**
@@ -239,6 +263,11 @@ public final class SqlParserView {
   /** {@link #text()} 안의 보호 구간, 앞에서부터. 문제가 있으면 비어 있다. */
   public List<Span> spans() {
     return spans;
+  }
+
+  /** 렉서가 찾은 매개변수, 앞에서부터. 위치는 {@link #text()} 의 것이다 (P2-07a). 문제가 있으면 비어 있다. */
+  public List<ParameterOccurrence> parameters() {
+    return parameters;
   }
 
   /** 글은 보이지 않는다 (길이와 개수, 문제만). */

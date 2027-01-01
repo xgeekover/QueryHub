@@ -557,9 +557,11 @@ class ConnectionCatalogTest {
   @MethodSource("invalidRows")
   void anInvalidStoredRowIsFlaggedNeverDecryptedAndCanBeRepairedOrDeleted(
       String label, String column, Object rawValue, String field) {
+    // 목록의 글에는 임의의 ID 도 있다. ID 는 0-9, a-f, '-' 뿐이므로 그 밖의 글자가 든 이름이라야 우연히 겹치지 않는다.
+    String badName = "z-broken";
     StoredConnection good =
         catalog.create(In.pg("require").name("a-good").build(), password(secret));
-    StoredConnection bad = catalog.create(In.pg("require").name("b-bad").build(), password(secret));
+    StoredConnection bad = catalog.create(In.pg("require").name(badName).build(), password(secret));
     ConnectionId id = bad.id();
     repository.replaceValues(id, edit(repository.row(id).orElseThrow().values(), column, rawValue));
     clearRecorders();
@@ -581,11 +583,11 @@ class ConnectionCatalogTest {
         .filteredOn(entry -> !entry.valid())
         .extracting(ListEntry::id)
         .containsExactly(id);
-    assertThat(entries.toString()).doesNotContain("b-bad");
+    assertThat(entries.toString()).doesNotContain(badName);
 
     expectFailure(() -> catalog.testStored(id), Kind.STORED_CONNECTION_INVALID);
     expectFailure(
-        () -> catalog.update(id, 1, In.pg("require").name("b-bad").build(), null),
+        () -> catalog.update(id, 1, In.pg("require").name(badName).build(), null),
         Kind.STORED_CONNECTION_INVALID);
     assertThat(cipher.decryptContexts()).as("복호화").isEmpty();
     assertThat(postgres.receivedPasswords).isEmpty();

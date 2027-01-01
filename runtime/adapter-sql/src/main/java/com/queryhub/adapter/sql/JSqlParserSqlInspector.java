@@ -28,16 +28,19 @@ import net.sf.jsqlparser.statement.Statements;
  * {@link SqlInspector} 를 JSqlParser 5.4 로 구현한다 (P2-04 F7-F9, ADR-036). 규칙의 순서는 {@link SqlInspector}
  * 에 있다.
  *
- * <p>읽기: 렉서({@link NamedParameterSql}, ADR-037)가 먼저 문장 수, 매개변수, 따옴표를 본다. JSqlParser 는 원문이 아니라 렉서가
- * 만든 파서용 글({@link SqlParserView}: DB 가 주석으로 보는 자리와 코드의 줄 바꿈과 탭은 공백, 문자열은 자리표)을 읽는다 (cycle 2, 사람의 결정
- * Q3). JSqlParser 의 주석·인용 경계는 DB 와 달라서 원문을 주면 DB 가 실행하는 코드가 파서에게 숨기 때문이다. 파서용 글을 만들 수 없거나 ({@link
- * SqlParserView#problem()}), 그 글의 코드에 JSqlParser 만 주석이나 인용으로 읽는 글자가 있거나, 파서가 읽은 토큰의 경계가 렉서와 어긋나거나,
- * 파서가 이름으로 읽은 토큰에 그 DB 가 따옴표 없는 이름에 받지 않는 글자가 있거나, 숫자에 낱말이나 이름이 붙어 있으면 ({@code 1.5EDELETE}, {@link
- * ParserViewGuard}) {@link SqlRejectionReason#LEXICAL_ERROR} 다. 파서가 {@code SELECT} 로 읽은 낱말의 글이
- * {@code SELECT} 가 아니면({@code SEL}) {@link SqlRejectionReason#NOT_SELECT} 다. 그다음 {@link
- * SelectShapeRules} 가 구조를 보고, 받을 문장이면 마지막으로 토큰을 본다 ({@link #tokenReason}): 파서가 문장 객체에서 빠뜨리거나 다르게 읽은
- * 금지 함수의 호출(괄호가 있는 것과 없는 것), 시퀀스의 다음 값, 잠금 절. SQL Server 에서는 그 뒤에 T-SQL 이 다르게 읽는 낱말과 모양을 본다 ({@link
- * SqlServerSelectRules}). 실행하는 SQL 은 언제나 원문이다: 이 클래스는 파서용 글도, 파서가 다시 찍어 낸 글도 실행에 쓰지 않는다.
+ * <p>읽기: 렉서({@link NamedParameterSql}, ADR-037)가 먼저 문장 수, 매개변수, 따옴표를 보고, 주석을 공백으로 바꾼 글을 다시 읽는다
+ * (P2-07a, 사람의 결정 Q11). JSqlParser 는 원문이 아니라 렉서가 그 글로 만든 파서용 글({@link SqlParserView}: 코드의 줄 바꿈과 탭은
+ * 공백, 문자열은 자리표)을 읽는다 (cycle 2, 사람의 결정 Q3). JSqlParser 의 주석·인용 경계는 DB 와 달라서 원문을 주면 DB 가 실행하는 코드가
+ * 파서에게 숨기 때문이다. 파서용 글을 만들 수 없거나 ({@link SqlParserView#problem()}), 그 글의 코드에 JSqlParser 만 주석이나 인용으로
+ * 읽는 글자가 있거나, 파서가 읽은 토큰의 경계가 렉서와 어긋나거나, 파서가 이름으로 읽은 토큰에 그 DB 가 따옴표 없는 이름에 받지 않는 글자가 있거나, 숫자에 낱말이나
+ * 이름이 붙어 있으면 ({@code 1.5EDELETE}, {@link ParserViewGuard}) {@link SqlRejectionReason#LEXICAL_ERROR}
+ * 다. 파서가 {@code SELECT} 로 읽은 낱말의 글이 {@code SELECT} 가 아니면({@code SEL}) {@link
+ * SqlRejectionReason#NOT_SELECT} 다. 그다음 {@link SelectShapeRules} 가 구조를 보고, 받을 문장이면 마지막으로 토큰을 본다
+ * ({@link #tokenReason}): 파서가 문장 객체에서 빠뜨리거나 다르게 읽은 금지 함수의 호출(괄호가 있는 것과 없는 것), 시퀀스의 다음 값, 잠금 절. SQL
+ * Server 에서는 그 뒤에 T-SQL 이 다르게 읽는 낱말과 모양을 본다 ({@link SqlServerSelectRules}). 끝으로 렉서가 찾은 매개변수와 파서가
+ * 매개변수로 읽은 것이 하나씩 짝이 맞지 않으면 {@code LEXICAL_ERROR} 다 ({@link ParserViewGuard#parametersMatch},
+ * P2-07a). 받으면 실행할 글로 주석을 공백으로 바꾼 글({@link NamedParameterSql#sqlWithoutComments()})을 돌려준다: 위의 규칙이
+ * 모두 본 바로 그 글이다. 파서용 글도, 파서가 다시 찍어 낸 글도 실행에 쓰지 않는다.
  *
  * <p>파서 설정 (F8): SQL Server 는 {@code [이름]}, MariaDB 는 문자열 안의 역슬래시 이스케이프를 켠다. 지원하지 않는 문장은 받지 않고
  * (allowUnsupportedStatements=false), 오류 복구는 끈다. 진입점은 {@link CCJSqlParserUtil#newParser(String)} 와
@@ -162,13 +165,18 @@ public final class JSqlParserSqlInspector implements SqlInspector {
               || SelectShapeRules.hasFormAbsentFromSqlServer(parsed.statement()))) {
         shape = SqlRejectionReason.NOT_SELECT;
       }
+      if (shape == null
+          && !ParserViewGuard.parametersMatch(
+              parsed.first(), view, SelectShapeRules.namedParameters(type, parsed.statement()))) {
+        shape = SqlRejectionReason.LEXICAL_ERROR;
+      }
     } catch (RuntimeException | StackOverflowError e) {
       shape = SqlRejectionReason.NOT_SELECT;
     }
     if (shape != null) {
       return SqlInspection.reject(shape);
     }
-    return SqlInspection.accept(lexed.parameterNames());
+    return SqlInspection.accept(lexed.parameterNames(), lexed.sqlWithoutComments());
   }
 
   /** 렉서의 발견 사항을 F7 의 순서로 본다. */
@@ -217,24 +225,26 @@ public final class JSqlParserSqlInspector implements SqlInspector {
           INVALID_QUOTE_DELIMITER,
           AMBIGUOUS_QUOTE,
           UNPAIRED_SURROGATE,
-          AMBIGUOUS_COMMENT_END ->
+          AMBIGUOUS_COMMENT_END,
+          COMMENT_NOT_REMOVABLE ->
           SqlRejectionReason.LEXICAL_ERROR;
     };
   }
 
   /**
-   * 파싱의 결과. reason 이 null 이면 문장 하나와, 구조 규칙이 받을 때 볼 토큰의 이유({@link #tokenReason}), SQL Server 에서
-   * SELECT 하나에 있을 수 없는 예약어나 T-SQL 이 16 진 글로 읽지 않는 {@code X'...'} 가 토큰에 있는가다 ({@link
-   * SqlServerSelectRules#hasMisplacedReservedWord}, {@link
-   * SqlServerSelectRules#hasQuotedHexLiteral}).
+   * 파싱의 결과. reason 이 null 이면 문장 하나와, 파서가 읽은 토큰의 줄({@link ParserViewGuard#parametersMatch} 가 본다)과,
+   * 구조 규칙이 받을 때 볼 토큰의 이유({@link #tokenReason}), SQL Server 에서 SELECT 하나에 있을 수 없는 예약어나 T-SQL 이 16 진
+   * 글로 읽지 않는 {@code X'...'} 가 토큰에 있는가다 ({@link SqlServerSelectRules#hasMisplacedReservedWord},
+   * {@link SqlServerSelectRules#hasQuotedHexLiteral}).
    */
   private record Parsed(
       Statement statement,
+      Token first,
       SqlRejectionReason tokenReason,
       boolean misplacedWord,
       SqlRejectionReason reason) {
     static Parsed rejected(SqlRejectionReason reason) {
-      return new Parsed(null, null, false, reason);
+      return new Parsed(null, null, null, false, reason);
     }
   }
 
@@ -308,6 +318,7 @@ public final class JSqlParserSqlInspector implements SqlInspector {
       }
       return new Parsed(
           statements.get(0),
+          first,
           tokenReason(type, first),
           type == DatabaseType.MSSQL
               && (SqlServerSelectRules.hasMisplacedReservedWord(first)

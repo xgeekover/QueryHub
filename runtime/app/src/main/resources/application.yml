@@ -27,7 +27,7 @@ spring:
       add-mappings: false
   # Metadata 저장소: 내장 SQLite (P1-06, ADR-026). 파일은 <QUERYHUB_DATA_DIR>/queryhub.db 다. 데이터 디렉터리는 필수이고 기본값이 없다
   # (QUERYHUB_DATA_DIR 환경변수나 queryhub.data-dir 설정). JDBC URL 과 SQLite 설정(journal_mode=WAL, synchronous=FULL,
-  # foreign_keys=ON, secure_delete=ON, busy_timeout=5000, transaction_mode=IMMEDIATE)은 런타임이 정한다
+  # foreign_keys=ON, secure_delete=ON, temp_store=MEMORY, busy_timeout=5000, transaction_mode=IMMEDIATE)은 런타임이 정한다
   # (com.queryhub.app.config.metadata.MetadataDatabaseAutoConfiguration). desktop 과 server 가 같은 규칙을 쓴다.
   datasource:
     hikari:

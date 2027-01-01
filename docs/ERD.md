@@ -1,6 +1,6 @@
 # QueryHub 메타데이터 ERD
 
-Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting`(V1)과 P1-08b(1b04434 (2026-12-06))의 `database_connection`·`database_connection_option`(V2), P2-06b (커밋 전)의 `sql_definition`·`sql_definition_version`·`sql_parameter`(V3)다. P1-09(caf7a72 (2026-12-07))의 관리 API 연결 리소스가 `database_connection` 과 `database_connection_option` 을 읽고 쓴다([API_SPECIFICATION.md](API_SPECIFICATION.md) 「연결 리소스」). 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
+Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저장소는 두 모드 모두 내장 SQLite 다([ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md). P1-05 까지는 MariaDB, [ADR-009](ADR/ADR-009-mariadb-metadata-db.md) 대체됨). 구현된 테이블은 `app_setting`(V1)과 P1-08b(1b04434 (2026-12-06))의 `database_connection`·`database_connection_option`(V2), P2-06b (b6cd4f6 (2026-12-26))의 `sql_definition`·`sql_definition_version`·`sql_parameter`(V3)다. P1-09(caf7a72 (2026-12-07))의 관리 API 연결 리소스가 `database_connection` 과 `database_connection_option` 을 읽고 쓴다([API_SPECIFICATION.md](API_SPECIFICATION.md) 「연결 리소스」). 나머지는 명세 5절과 설계 §4 의 초안이며 **계획**이다. 메타데이터 접근 방식은 [ADR-007](ADR/ADR-007-spring-jdbc-metadata.md), 드라이버와 연결 설정은 [DATABASE_SUPPORT.md](DATABASE_SUPPORT.md), 데이터 디렉터리와 백업은 [DEPLOYMENT.md](DEPLOYMENT.md)에 있다.
 
 ## 저장소 파일 배치 (구현됨, P1-06)
 
@@ -16,7 +16,7 @@ Metadata 저장소의 테이블과 파일 배치를 적는다. P1-06 부터 저�
 ```
 
 - 파일 규칙(심볼릭 링크 거부, 소유자, 그룹·기타 비트 없음, 느슨한 권한은 고치지 않고 `chmod` 안내)은 [DEPLOYMENT.md](DEPLOYMENT.md) 「데이터 디렉터리」에 있다. Windows 는 권한을 확인하지 않는다(미검증, PLAT-1).
-- 연결 설정: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `secure_delete=ON`(지운 값의 자리를 0 으로 덮는다), `busy_timeout=5000`, `transaction_mode=IMMEDIATE`. 기동할 때 모든 풀 연결에서 확인한다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)).
+- 연결 설정: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `secure_delete=ON`(지운 값의 자리를 0 으로 덮는다), `temp_store=MEMORY`(지우는 글을 임시 파일에 쓰지 않는다), `busy_timeout=5000`, `transaction_mode=IMMEDIATE`. 기동할 때 모든 풀 연결에서 확인한다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)).
 
 ## 구현된 테이블
 
@@ -117,7 +117,7 @@ CREATE TABLE database_connection_option (
 - 읽기는 LEFT JOIN 한 문장이고 목록은 `name_key`, `connection_id` 의 바이트 순서다. 쓰기는 짧은 트랜잭션 하나다(ADR-028 결정 5).
 - V3 이 이 테이블에 트리거 넷을 더한다. SQL 정의가 쓰는 연결은 DELETE 로 지울 수 없고(`tr_database_connection_delete`) `database_type` 을 바꿀 수 없다(`tr_database_connection_type`). 정의가 쓰는 ID 에 다른 종류의 행을 넣을 수 없다(`tr_database_connection_insert`). `connection_id` 는 모든 연결에서 바뀌지 않는다(`tr_database_connection_id`). 다른 열은 바꿀 수 있다([ADR-039](ADR/ADR-039-sql-definition-storage.md) 결정 3·7).
 
-### sql_definition, sql_definition_version, sql_parameter (구현됨, P2-06b (커밋 전))
+### sql_definition, sql_definition_version, sql_parameter (구현됨, P2-06b (b6cd4f6 (2026-12-26)))
 
 원본: `runtime/adapter-metadata/src/main/resources/db/migration/V3__create_sql_definition.sql`(규칙마다의 까닭이 주석에 있다). 저장소: `runtime/adapter-metadata/src/main/java/com/queryhub/adapter/metadata/sqldefinition/JdbcSqlDefinitionRepository.java` (포트 `SqlDefinitionRepository`). 결정은 [ADR-039](ADR/ADR-039-sql-definition-storage.md).
 
@@ -188,8 +188,8 @@ audit_log, app_setting (독립)
 | 엔티티 (테이블) | 명세 필드 | 설계 변경 | 목표 |
 |---|---|---|---|
 | DatabaseConnection (`database_connection`) | id, connectionName, databaseType, host, port, databaseName, username, encryptedPassword, jdbcUrl, connectionProperties, connectionTimeout, enabled, createdAt, updatedAt | `maxPoolSize`, `queryTimeoutSeconds` 추가. `connectionName` 유니크. 비밀번호는 AES-256-GCM([ADR-006](ADR/ADR-006-password-aes-gcm-api-key-hmac.md)) | 구현됨 (P1-08b, 1b04434 (2026-12-06), 위 「database_connection」. 관리 API 는 P1-09, caf7a72 (2026-12-07), [ADR-029](ADR/ADR-029-connection-admin-api.md)). `connectionProperties` 는 `database_connection_option` 이고 `queryTimeoutSeconds` 는 아직 없다(Phase 2). P1-07 은 저장 없이 설정 형식(`ConnectionSettings`)과 연결 시험·풀만 만들었다. 사용자가 주는 원시 `jdbcUrl` 은 받지 않는다(사람의 결정 Q3, P107-1 완료, [ADR-027](ADR/ADR-027-database-provider.md), [ADR-029](ADR/ADR-029-connection-admin-api.md) 결정 8) |
-| SqlDefinition (`sql_definition`) | id, sqlCode, sqlName, description, databaseConnectionId, sqlContent, queryType, version, enabled, createdAt, updatedAt | `sqlCode` 유니크(대소문자 무시). `sqlName`, `description`, `sqlContent`, `enabled` 는 버전의 행에 있다. `version` 은 `current_version` 이다. `updatedAt` 은 지금 버전의 `saved_at` 이라 열이 없다. `queryType` 도 열이 없다: 저장하는 SQL 은 SELECT 뿐이라 값이 늘 같다([ADR-038](ADR/ADR-038-sql-definition-domain-rules.md) 결정 7) | 구현됨 (P2-06b (커밋 전), 위 「sql_definition, sql_definition_version, sql_parameter」). 관리 API 는 계획 (P2-08) |
-| SqlParameter (`sql_parameter`) | id, sqlDefinitionId, parameterName, dataType, required, defaultValue, description, validationRule, displayOrder. 타입: STRING, INTEGER, LONG, DECIMAL, BOOLEAN, DATE, TIME, DATETIME, TIMESTAMP | `multiple` 추가 (컬렉션 여부, IN 절). 정의가 아니라 버전에 달린다. `id` 는 열이 없다: 정의, 버전, 순서가 기본 키다. 순서는 `position` 이고 `displayOrder` 는 따로 없다: 파라미터 목록의 순서가 그것이다(ADR-038 결정 7) | 구현됨 (P2-06b (커밋 전), 위와 같다) |
+| SqlDefinition (`sql_definition`) | id, sqlCode, sqlName, description, databaseConnectionId, sqlContent, queryType, version, enabled, createdAt, updatedAt | `sqlCode` 유니크(대소문자 무시). `sqlName`, `description`, `sqlContent`, `enabled` 는 버전의 행에 있다. `version` 은 `current_version` 이다. `updatedAt` 은 지금 버전의 `saved_at` 이라 열이 없다. `queryType` 도 열이 없다: 저장하는 SQL 은 SELECT 뿐이라 값이 늘 같다([ADR-038](ADR/ADR-038-sql-definition-domain-rules.md) 결정 7) | 구현됨 (P2-06b (b6cd4f6 (2026-12-26)), 위 「sql_definition, sql_definition_version, sql_parameter」). 관리 API 는 계획 (P2-08) |
+| SqlParameter (`sql_parameter`) | id, sqlDefinitionId, parameterName, dataType, required, defaultValue, description, validationRule, displayOrder. 타입: STRING, INTEGER, LONG, DECIMAL, BOOLEAN, DATE, TIME, DATETIME, TIMESTAMP | `multiple` 추가 (컬렉션 여부, IN 절). 정의가 아니라 버전에 달린다. `id` 는 열이 없다: 정의, 버전, 순서가 기본 키다. 순서는 `position` 이고 `displayOrder` 는 따로 없다: 파라미터 목록의 순서가 그것이다(ADR-038 결정 7) | 구현됨 (P2-06b (b6cd4f6 (2026-12-26)), 위와 같다) |
 | ApiDefinition (`api_definition`) | id, apiCode, apiName, description, endpointPath, httpMethod, sqlDefinitionId, responseType, authenticationType, cacheEnabled, cacheTtlSeconds, maxRows, timeoutSeconds, enabled, version, createdAt, updatedAt | 유니크 `(httpMethod, endpointPath)`, `apiCode` | 계획 (Phase 3) |
 | ApiExecutionHistory (`api_execution_history`) | id, apiDefinitionId, requestId, requestedAt, requestedBy, executionTimeMs, resultRowCount, responseFormat, status, errorCode, errorMessage | `apiKeyId`, `httpStatus`, `clientIp`, `sqlVersion` 추가 | 계획 (Phase 4, 7) |
 | ApiKey (`api_key`) | id, keyName, keyHash, permissions, expiresAt, enabled, createdAt | `keyPrefix` 추가 (원문 없이 키 식별). `permissions` 는 `api_key_permission` 으로 정규화. 해시는 HMAC-SHA-256 | 계획 (Phase 4) |
@@ -198,7 +198,7 @@ audit_log, app_setting (독립)
 
 | 테이블 | 이유 | 목표 |
 |---|---|---|
-| `sql_definition_version` | SQL 버전·변경 이력 (내용과 파라미터의 불변 스냅샷). 설계의 이름은 `sql_definition_history` 였다. 지금 버전의 내용도 여기에만 있다 | 구현됨 (P2-06b (커밋 전)) |
+| `sql_definition_version` | SQL 버전·변경 이력 (내용과 파라미터의 불변 스냅샷). 설계의 이름은 `sql_definition_history` 였다. 지금 버전의 내용도 여기에만 있다 | 구현됨 (P2-06b (b6cd4f6 (2026-12-26))) |
 | `sql_execution_history` | SQL Repository 의 테스트 실행 이력 (Query History) | 계획 (Phase 2) |
 | `api_parameter_mapping` | 요청 필드명과 SQL 변수의 매핑, 출처(query/body) | 계획 (Phase 3) |
 | `api_key_permission` | API 별 접근 권한 (명세의 `permissions` 를 정규화) | 계획 (Phase 4) |
@@ -210,7 +210,7 @@ audit_log, app_setting (독립)
 - 도구는 Flyway 다. `flyway-core` 12.4.0 이 SQLite 지원을 담고 있어 따로 모듈을 더하지 않는다(P1-06, P0-B 의 `flyway-mysql` 은 뺐다). 위치는 `adapter-metadata` 의 `classpath:db/migration` 이고, 위치를 찾지 못하면 조용히 건너뛰지 않고 실패한다(`runtime/app/src/main/resources/application.yml` 의 `spring.flyway.fail-on-missing-locations: true`). 구현됨 (P0-B).
 - 기능 Phase 마다 그 기능의 테이블을 새 마이그레이션(`V<n>__<설명>.sql`)으로 더한다. 적용된 마이그레이션은 고치지 않는다. 마이그레이션 이름과 버전은 테스트가 지킨다(P0-B). P1-06 은 V1 을 SQLite DDL 로 그 자리에서 다시 썼다. 그때 SQLite 저장소는 어디에도 없었으므로 체크섬이 깨질 곳이 없었다. 기록 테이블의 V1 체크섬이 다른 저장소는 포트를 열기 전에 거부된다(Flyway validate).
 - 모든 `CREATE TABLE` 은 `STRICT` 다. 트리거로 지키는 테이블은 `WITHOUT ROWID` 도 붙인다(V3, ADR-039 결정 4). MariaDB 전용 문법(`ENGINE`, `CHARSET`·`CHARACTER SET`, `COLLATE utf8mb4…`, `AUTO_INCREMENT`, `ON DUPLICATE KEY`)은 쓰지 않는다. `MigrationScriptConventionTest` 가 지킨다(P1-06).
-- 테이블을 새로 만들어 옮기는 마이그레이션은 그 테이블의 트리거를 말없이 없앤다. 트랜잭션 밖에서 `foreign_keys=OFF` 로 하고, 트리거와 인덱스를 다시 만들고, `foreign_key_check` 가 빈 것을 본 뒤 다시 켠다(ADR-039 결정 5). `SqliteSqlDefinitionSchemaTest` 가 가장 새 마이그레이션 뒤의 트리거를 이름으로 센다. 트리거를 더하거나 빼면 그 목록도 고친다.
+- 테이블을 새로 만들어 옮기는 마이그레이션은 그 테이블의 트리거를 말없이 없앤다. 트랜잭션 밖에서 `foreign_keys=OFF` 로 하고, 옮기기 전에 그 테이블을 말하는 다른 테이블의 트리거를 지우고(`database_connection` 이면 `tr_sql_definition_update`. 남아 있으면 이름을 바꾸는 문장이 실패한다), 지운 트리거와 인덱스를 모두 다시 만들고, `foreign_key_check` 가 빈 것을 본 뒤 다시 켠다(ADR-039 결정 5). 외래 키를 켠 채로 `database_connection` 을 옮기면 정의가 없는 저장소에서는 `database_connection_option` 의 행이 말없이 모두 지워진다. 업그레이드 시험은 앞뒤의 옵션 행을 견준다. macOS 의 `sqlite3` 가 아니라 드라이버로 해 본다. `SqliteSqlDefinitionSchemaTest` 가 가장 새 마이그레이션 뒤의 트리거를 이름으로 센다. 트리거를 더하거나 빼면 그 목록도 고친다.
 - `baseline-on-migrate` 를 켜지 않는다. 새 저장소는 런타임이 만든 빈 파일에서 시작한다.
 - 마이그레이션 연결은 검사한 메인 풀로 고정돼 있다([ADR-012](ADR/ADR-012-flyway-connection-pin.md)). SQLite 에는 계정과 DDL 권한이 없다. 데이터 디렉터리에 쓸 수 있으면 된다.
 - 키의 정렬 규칙(`COLLATE BINARY`)과 시각 형식(UTC 고정 폭 TEXT)은 V1 처럼 마이그레이션에 직접 적는다.

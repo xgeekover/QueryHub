@@ -3,6 +3,7 @@ package com.queryhub.adapter.sql;
 import static com.queryhub.adapter.sql.InspectorCorpus.INSPECTOR;
 import static com.queryhub.adapter.sql.InspectorCorpus.accept;
 import static com.queryhub.adapter.sql.InspectorCorpus.reject;
+import static com.queryhub.adapter.sql.InspectorCorpus.withoutText;
 import static com.queryhub.domain.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
 import static com.queryhub.domain.sql.SqlRejectionReason.LEXICAL_ERROR;
 import static com.queryhub.domain.sql.SqlRejectionReason.LOCKING_CLAUSE;
@@ -187,22 +188,23 @@ class LiteralEndCorpusTest {
           "SELECT {f} FROM t", "SELECT a FROM t WHERE b = {f}", "SELECT a FROM t WHERE b IN ({f})");
 
   /**
-   * 두 렉서가 토큰을 같은 자리에서 나누는 글과 그 매개변수의 이름. SQL Server 에서만 NOT_SELECT. {@code DATE} 와 {@code _utf8mb4}
-   * 는 파서에게 따로 선 낱말이다. 식 바로 뒤의 {@code :이름} 은 그 뒤에 글이 있든 없든 파서에게 JSON 의 경로다.
+   * 두 렉서가 토큰을 같은 자리에서 나누지만, 식 바로 뒤의 {@code :이름} 이 파서에게는 JSON 의 경로이고 렉서에게는 매개변수인 글. P2-07a 부터 네 DB
+   * 에서 거부한다 (SQL Server 는 NOT_SELECT 가 먼저다). {@code DATE} 와 {@code _utf8mb4} 는 파서에게 따로 선 낱말이다.
    */
-  private static final List<List<String>> NOT_JOINED_BEHIND_A_COLON =
+  private static final List<String> PARAMETER_BEHIND_AN_EXPRESSION =
       List.of(
-          List.of("SELECT a:X FROM t", "X"),
-          List.of("SELECT a:p FROM t", "p"),
-          List.of("SELECT a:p 'x' FROM t", "p"),
-          List.of("SELECT a:X '0A' FROM t", "X"),
-          List.of("SELECT a:X\n'0A' FROM t", "X"),
-          List.of("SELECT a:N/* c */'x' FROM t", "N"),
-          List.of("SELECT a:'x' FROM t"),
-          List.of("SELECT a: X'0A' FROM t"),
-          List.of("SELECT a: N'x' FROM t"),
-          List.of("SELECT a:DATE'2020-01-01' FROM t", "DATE"),
-          List.of("SELECT a:_utf8mb4'x' FROM t", "_utf8mb4"));
+          "SELECT a:X FROM t",
+          "SELECT a:p FROM t",
+          "SELECT a:p 'x' FROM t",
+          "SELECT a:X '0A' FROM t",
+          "SELECT a:X\n'0A' FROM t",
+          "SELECT a:N/* c */'x' FROM t",
+          "SELECT a:DATE'2020-01-01' FROM t",
+          "SELECT a:_utf8mb4'x' FROM t");
+
+  /** 콜론 뒤에 이름이 없어 매개변수가 아닌 글. Oracle 에서는 드라이버가 홀로 선 콜론을 다르게 읽을 수 있어 거부한다 (P2-07a). */
+  private static final List<String> BARE_COLON =
+      List.of("SELECT a:'x' FROM t", "SELECT a: X'0A' FROM t", "SELECT a: N'x' FROM t");
 
   /** 보통의 매개변수와, 콜론 뒤를 띄운 JSON 의 값: 네 DB 가 받는다. */
   private static final List<List<String>> PARAMETERS =
@@ -230,7 +232,9 @@ class LiteralEndCorpusTest {
     for (DatabaseType type : DatabaseType.values()) {
       boolean ms = type == MS;
       for (String place : with(PLACES, BEFORE_A_COMMA)) {
-        EVERYWHERE.forEach(form -> cases.add(accepted(type, place.replace("{f}", form))));
+        for (String form : EVERYWHERE) {
+          cases.add(accepted(type, place.replace("{f}", form)));
+        }
         for (String form : NOT_IN_T_SQL) {
           String sql = place.replace("{f}", form);
           cases.add(ms ? rejected(type, sql, NOT_SELECT) : accepted(type, sql));
@@ -249,7 +253,9 @@ class LiteralEndCorpusTest {
       String quoted = type == MARIA ? "`x`" : "\"x\"";
       String alias = "SELECT X'0A'" + quoted + " FROM t";
       cases.add(ms ? rejected(type, alias, NOT_SELECT) : accepted(type, alias));
-      cases.add(accepted(type, alias.replace("X'0A'", "N'a'")));
+      String national = alias.replace("X'0A'", "N'a'");
+      // P2-07a: ojdbc 는 N'..' 바로 뒤의 따옴표를 여는 따옴표로 읽지 않는다.
+      cases.add(type == ORA ? rejected(type, national, LEXICAL_ERROR) : accepted(type, national));
       for (String sql : DROPPED_BY_THE_PARSER) {
         cases.add(ms ? rejected(type, sql, NOT_SELECT) : accepted(type, sql));
         cases.add(accepted(type, sql.replace("X'0A'", "0x0A")));
@@ -275,10 +281,16 @@ class LiteralEndCorpusTest {
                   escape ? LEXICAL_ERROR : PARSE_FAILED));
         }
       }
-      NOT_JOINED_BEHIND_A_COLON.forEach(
-          row ->
-              cases.add(
-                  ms ? rejected(type, row.get(0), NOT_SELECT) : acceptedWithNames(type, row)));
+      PARAMETER_BEHIND_AN_EXPRESSION.forEach(
+          sql -> cases.add(rejected(type, sql, ms ? NOT_SELECT : LEXICAL_ERROR)));
+      for (String sql : BARE_COLON) {
+        cases.add(
+            switch (type) {
+              case MSSQL -> rejected(type, sql, NOT_SELECT);
+              case ORACLE -> rejected(type, sql, LEXICAL_ERROR);
+              case POSTGRESQL, MARIADB -> accepted(type, sql);
+            });
+      }
       PARAMETERS.forEach(row -> cases.add(acceptedWithNames(type, row)));
       // 알려진 잘못된 거부: 파서가 문자 집합 이름 뒤의 16 진 글을 읽지 못한다.
       cases.add(rejected(type, "SELECT _utf8mb4 X'0A' , b FROM t", PARSE_FAILED));
@@ -426,9 +438,9 @@ class LiteralEndCorpusTest {
           } else if (type == MARIA && behind.startsWith("\"")) {
             assertThat(hex.accepted()).as(visible(sql)).isFalse();
           } else {
-            assertThat(hex)
+            assertThat(withoutText(hex))
                 .as(visible(sql))
-                .isEqualTo(INSPECTOR.inspect(type, sql.replace("{x}", "0x0A")));
+                .isEqualTo(withoutText(INSPECTOR.inspect(type, sql.replace("{x}", "0x0A"))));
           }
           accepted += hex.accepted() ? 1 : 0;
         }

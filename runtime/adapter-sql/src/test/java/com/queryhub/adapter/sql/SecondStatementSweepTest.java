@@ -352,7 +352,7 @@ class SecondStatementSweepTest {
         List.of("SELECT a FROM value", "SELECT `lock` IN (1), `lock`, share, mode FROM value v")) {
       assertThat(INSPECTOR.inspect(DatabaseType.MARIADB, sql))
           .as(sql)
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), sql));
     }
   }
 

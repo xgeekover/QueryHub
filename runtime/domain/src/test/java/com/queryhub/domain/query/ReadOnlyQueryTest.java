@@ -105,6 +105,22 @@ class ReadOnlyQueryTest {
         .hasMessage(ReadOnlyQuery.SQL_REQUIRED);
   }
 
+  /** P2-07a: 검사한 글로 바꾼 사본은 나머지 값을 지키고 같은 규칙을 다시 본다. */
+  @Test
+  void withSqlChangesOnlyTheSql() {
+    ReadOnlyQuery query =
+        ReadOnlyQuery.of("SELECT 1 -- c")
+            .withTimeout(Duration.ofSeconds(9))
+            .withMaxRows(7)
+            .withFetchSize(3);
+
+    assertThat(query.withSql("SELECT 1     "))
+        .isEqualTo(new ReadOnlyQuery("SELECT 1     ", Duration.ofSeconds(9), 7, 3));
+    assertThatThrownBy(() -> query.withSql(null))
+        .isExactlyInstanceOf(IllegalArgumentException.class)
+        .hasMessage(ReadOnlyQuery.SQL_REQUIRED);
+  }
+
   @Test
   void toStringShowsTheSqlLengthButNotTheSql() {
     ReadOnlyQuery query = ReadOnlyQuery.of(SENTINEL_SQL).withMaxRows(7);

@@ -19,7 +19,7 @@
 - **실행**: 실행 JAR 은 Java 17 용으로 컴파일된다(클래스 파일 주 버전 61). `java -jar` 에는 **Java 17 이상 런타임**이 필요하다. 게이트의 단위·통합 테스트와 통합 테스트가 띄우는 실행 JAR 은 Java 17 에서 돈다(`BootJarIntegrationTest` 가 기동 줄의 `using Java 17 with` 또는 `using Java 17.0.x with` 를 확인한다). 더 높은 Java 버전에서는 P1-05 뒤에 다시 시험하지 않았다.
 - **Metadata 저장소**: 외부 DB 가 필요 없다. 런타임은 데이터 디렉터리 안의 내장 SQLite 파일 `queryhub.db` 를 쓴다(아래 「데이터 디렉터리」, [ADR-026](ADR/ADR-026-sqlite-embedded-metadata-store.md)). 데이터 디렉터리는 두 프로파일 모두 필수다. desktop 앱은 셸이 정해 준다.
 - **Docker**: 통합 테스트 게이트(`integration.sh`)에만 필요하다: 사전 점검(`docker info`)과 업무 DB 통합 시험(P1-07 부터 MariaDB·PostgreSQL, P1-10 부터 Oracle 컨테이너를 Testcontainers 2.0.5 로 띄운다). Docker 가 없으면 게이트는 건너뛰지 않고 실패한다. 이미지(`mariadb:12.3`, `postgres:16-alpine`, `gvenzl/oracle-free:23-slim`)는 CI(GitHub Actions) 밖에서는 받지 않으므로 데몬에 미리 있어야 한다. `build.sh`, `test.sh`, `lint.sh` 와 런타임 실행에는 Docker 가 필요 없다.
-  - **원격 Docker 데몬 (P1-12f (10144eb (2026-12-13)), 사람의 결정 K3 「서버 LAN 주소로 열기」):** 통합 시험을 다른 작업과 함께 쓰는 원격 Docker 데몬에서 돌릴 수 있다. Testcontainers 가 그 데몬에 닿도록 `~/.testcontainers.properties` 에 `docker.host=<원격 Docker 데몬의 주소>` 를 둔다. 원격 방식은 Testcontainers 의 호스트 주소가 사설 IPv4 리터럴일 때다: `docker.host` 가 `tcp://<사설 IPv4 리터럴>:<포트>` 이면 그것만으로 되고, 호스트 이름이나 unix 소켓, 전달된 소켓이면 게이트를 띄우는 셸에 `TESTCONTAINERS_HOST_OVERRIDE=<서버 LAN 주소>`(사설 IPv4 리터럴)도 둔다(없으면 로컬 방식으로 떨어져 시험이 닿지 못하고 실패한다). docker CLI(사전 점검)도 그 데몬을 가리키게 하고(`DOCKER_HOST` 나 `docker context`), 세 이미지를 원격 데몬에 미리 두며, 클라이언트에서 `<서버 LAN 주소>:18000-18999` 에 닿아야 한다. 그러면 DB 컨테이너는 그 LAN 주소의 18000-18999 무작위 포트에 열리고(0.0.0.0, `::` 아님) 시험이 도는 동안 같은 LAN 의 누구나, 그리고 공용 Docker 호스트에 접근할 수 있는 누구나 시험 DB 에 닿을 수 있다(권장안이 아니었다, [SECURITY.md](SECURITY.md) 「시험 컨테이너」, [BACKLOG.md](BACKLOG.md) P112F-1). 로컬 데몬은 그대로 127.0.0.1 이다. 두 방식 모두 컨테이너는 이름 `sbx-queryhub-it-<db>-<16진 8 자>`, 라벨 `sandbox=claude`, 2 GiB/CPU 2 개 한도로 뜨고, 새 컨테이너의 2 GiB 와 실행 중인 `sandbox=claude` 컨테이너의 한도 합이 4 GiB 이하일 때만 만들고(넘으면 3 분까지 기다린 뒤 실패하고, JVM 에서 한 번 그렇게 실패한 뒤로는 예산이 넘으면 기다리지 않고 바로 실패한다), 실행을 시작할 때 이 프로젝트가 남긴 샌드박스 컨테이너만 지운다. 게이트 출력의 `[it-docker] mode=…` 줄 하나가 방식을 보인다. 자세한 것은 [TEST_PLAN.md](TEST_PLAN.md) 「integration.sh」의 「원격 Docker 데몬」이다.
+  - **원격 Docker 데몬 (P1-12f (10144eb (2026-12-13)), 사람의 결정 K3 「서버 LAN 주소로 열기」):** 통합 시험을 다른 작업과 함께 쓰는 원격 Docker 데몬에서 돌릴 수 있다. Testcontainers 가 그 데몬에 닿도록 `~/.testcontainers.properties` 에 `docker.host=<원격 Docker 데몬의 주소>` 를 둔다. 원격 방식은 Testcontainers 의 호스트 주소가 사설 IPv4 리터럴일 때다: `docker.host` 가 `tcp://<사설 IPv4 리터럴>:<포트>` 이면 그것만으로 되고, 호스트 이름이나 unix 소켓, 전달된 소켓이면 게이트를 띄우는 셸에 `TESTCONTAINERS_HOST_OVERRIDE=<서버 LAN 주소>`(사설 IPv4 리터럴)도 둔다(없으면 로컬 방식으로 떨어져 시험이 닿지 못하고 실패한다). docker CLI(사전 점검)도 그 데몬을 가리키게 하고(`DOCKER_HOST` 나 `docker context`), 세 이미지를 원격 데몬에 미리 두며, 클라이언트에서 `<서버 LAN 주소>:18000-18999` 에 닿아야 한다. 그러면 DB 컨테이너는 그 LAN 주소의 18000-18999 무작위 포트에 열리고(0.0.0.0, `::` 아님) 시험이 도는 동안 같은 LAN 의 누구나, 그리고 공용 Docker 호스트에 접근할 수 있는 누구나 시험 DB 에 닿을 수 있다(권장안이 아니었다, [SECURITY.md](SECURITY.md) 「시험 컨테이너」, [BACKLOG.md](BACKLOG.md) P112F-1). 로컬 데몬은 그대로 127.0.0.1 이다. 두 방식 모두 컨테이너는 이름 `sbx-queryhub-it-<db>-<16진 8 자>`, 라벨 `sandbox=claude`, 2 GiB/CPU 2 개 한도로 뜨고, 새 컨테이너의 2 GiB 와 실행 중인 `sandbox=claude` 컨테이너의 한도 합이 12 GiB 이하일 때만 만들고(넘으면 3 분까지 기다린 뒤 실패하고, JVM 에서 한 번 그렇게 실패한 뒤로는 예산이 넘으면 기다리지 않고 바로 실패한다), 실행을 시작할 때 이 프로젝트가 남긴 샌드박스 컨테이너만 지운다. 게이트 출력의 `[it-docker] mode=…` 줄 하나가 방식을 보인다. 자세한 것은 [TEST_PLAN.md](TEST_PLAN.md) 「integration.sh」의 「원격 Docker 데몬」이다.
 - **네트워크**: 첫 빌드에는 Maven Central 접근이 필요하다(또는 사내 미러). sqlite-jdbc 도 그때 한 번 받는 의존성이고, SQLite 네이티브 라이브러리는 그 JAR 안에 있어 따로 받을 것이 없다. 실행 JAR 하나를 닫힌 사내망의 장비로 옮기면 네이티브까지 함께 간다. JDK 는 내려받지 않는다(위 「빌드」). 닫힌 사내망에서 빌드하거나 실행해 보지는 않았다.
 - **셸**: 게이트 스크립트는 bash 3.2(macOS 기본) 이상과 POSIX 도구(find, awk, grep, mktemp)만 쓴다. 게이트 명령과 판정은 [TEST_PLAN.md](TEST_PLAN.md)에 있다.
 
@@ -75,7 +75,7 @@
 - `-wal` 은 있고 `-shm` 이 없는 저장소(예: `-shm` 없이 복사한 사본)는 거부하지 않는다. 데이터 디렉터리는 쓸 수 있어야 하므로 SQLite 가 `-shm` 을 0600 으로 다시 만들고 `-wal` 의 내용을 읽는다.
 - Windows 는 권한과 소유자를 확인하지 않는다. 사용자 프로필의 기본 ACL 에만 기댄다(마스터 키와 같다, 미검증 PLAT-1). 데이터 디렉터리를 다른 사용자가 읽을 수 있는 곳에 두지 않는다.
 - 소유자 판정: Linux 에서는 `/proc/self` 의 소유자, 그 밖에서는 `user.name` 의 사용자와 비교한다. 둘 다 안 되면 기동을 거부한다. 다른 소유자의 경우는 값을 넣은 단위 시험으로만 확인했다(root 없이 만들 수 없다).
-- SQLite 설정(`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `secure_delete=ON`(P2-06b (커밋 전)), `busy_timeout=5000`, `transaction_mode=IMMEDIATE`)과 런타임 URL 의 `open_mode=2`(DB 파일을 만들지 않는다, P1-07)는 런타임이 정한다. `spring.datasource.hikari.data-source-properties` 로 그 이름(`open_mode` 포함)을 주거나 `connection-init-sql` 로 값을 바꾸면 기동을 거부한다. 풀 크기(`spring.datasource.hikari.maximum-pool-size`, 기본 4)는 바꿔도 된다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)). P1-12e 부터 `spring.datasource.hikari` 아래에서 받는 설정은 허용 목록(풀 크기, 제한 시간, 누수 감지, `pool-name`, `data-source-properties`)뿐이고 다른 키는 기동을 거부한다([ADR-034](ADR/ADR-034-startup-configuration-guard.md)).
+- SQLite 설정(`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `secure_delete=ON`(P2-06b (b6cd4f6 (2026-12-26))), `temp_store=MEMORY`(P2-07a (커밋 전)), `busy_timeout=5000`, `transaction_mode=IMMEDIATE`)과 런타임 URL 의 `open_mode=2`(DB 파일을 만들지 않는다, P1-07)는 런타임이 정한다. `spring.datasource.hikari.data-source-properties` 로 그 이름(`open_mode` 포함)을 주거나 `connection-init-sql` 로 값을 바꾸면 기동을 거부한다. 풀 크기(`spring.datasource.hikari.maximum-pool-size`, 기본 4)는 바꿔도 된다([DATABASE_SUPPORT.md](DATABASE_SUPPORT.md)). P1-12e 부터 `spring.datasource.hikari` 아래에서 받는 설정은 허용 목록(풀 크기, 제한 시간, 누수 감지, `pool-name`, `data-source-properties`)뿐이고 다른 키는 기동을 거부한다([ADR-034](ADR/ADR-034-startup-configuration-guard.md)).
 
 ### 로컬 디스크만
 
@@ -137,7 +137,7 @@ sqlite-jdbc 는 실행 JAR 안의 네이티브 라이브러리를 첫 연결 때
 - **`queryhub.db` 와 마스터 키는 같은 시점에 함께 백업하고 함께 되살린다.** P1-08b 부터 저장소는 업무 DB 비밀번호를 그 키로 암호화한 암호문으로만 담는다(`database_connection.encrypted_password`. 키는 저장소에 없다). 키 없이 되살린 저장소의 비밀번호는 되살릴 수 없다: 그 행을 열면 `PASSWORD_KEY_UNKNOWN` 이고 기동 때 키 보고가 WARN 한 줄로 개수를 보인다([ADR-028](ADR/ADR-028-connection-storage.md) 결정 9). 다른 키와 짝지은 저장소도 같다.
   - server: `QUERYHUB_MASTER_KEY` 의 값이나 `QUERYHUB_MASTER_KEY_FILE` 의 파일.
   - desktop: `<앱 로컬 데이터 디렉터리>/secrets/master.key`(데이터 디렉터리 `data/` 옆, 아래 「마스터 키」).
-- P2-06b (커밋 전)부터 저장소와 그 백업에는 SQL 정의가 평문으로 있다: SQL 원문, 기본값, 검증 규칙, 설명, 그리고 지난 버전 모두. 마스터 키 없이 읽을 수 있다. 백업도 저장소와 같은 권한으로 지킨다([SECURITY.md](SECURITY.md) 「SQL 정의의 저장」).
+- P2-06b (b6cd4f6 (2026-12-26))부터 저장소와 그 백업에는 SQL 정의가 평문으로 있다: SQL 원문, 기본값, 검증 규칙, 설명, 그리고 지난 버전 모두. 마스터 키 없이 읽을 수 있다. 백업도 저장소와 같은 권한으로 지킨다([SECURITY.md](SECURITY.md) 「SQL 정의의 저장」).
 - 보관 장소는 나눌 수 있다(예: DB 사본은 백업 저장소, 키 사본은 사내 비밀 보관소). 둘을 한곳에 같이 두면 그 백업을 읽는 사람은 비밀번호를 풀 수 있으므로 그 백업 전체를 키와 같은 비밀 값으로 다룬다([SECURITY.md](SECURITY.md) 「Metadata 저장소 파일」).
 - `queryhub.lock` 과 `native/` 는 백업하지 않아도 된다(런타임이 다시 만든다).
 
@@ -152,13 +152,14 @@ SQLite 명령행 도구 `sqlite3` 가 있으면 런타임을 멈추지 않고 �
 ```sh
 umask 077                                    # 사본을 0600 으로 만든다 (sqlite3 는 umask 를 따른다)
 db="<데이터 디렉터리>/queryhub.db"
-sqlite3 "$db" "VACUUM INTO '/backup/queryhub-$(date +%Y%m%d-%H%M%S).db'"   # 대상 파일은 아직 없어야 한다
+test -f "$db" && sqlite3 "$db" "VACUUM INTO '/backup/queryhub-$(date +%Y%m%d-%H%M%S).db'"   # 대상 파일은 아직 없어야 한다
 # 또는 백업 API:
-sqlite3 "$db" ".timeout 5000" ".backup '/backup/queryhub-$(date +%Y%m%d-%H%M%S).db'"
+test -f "$db" && sqlite3 "$db" ".timeout 5000" ".backup '/backup/queryhub-$(date +%Y%m%d-%H%M%S).db'"
 ```
 
 - `VACUUM INTO` 와 `.backup` 은 WAL 의 커밋된 내용까지 담은 파일 하나를 만든다. 사본에는 `-wal`·`-shm` 이 필요 없다.
 - 지운 글이 저장소 파일에 남아 있으면(아래 「지운 글 없애기」) `VACUUM INTO` 의 사본에는 들어가지 않고, `.backup` 과 방법 2 의 사본에는 그대로 들어간다. `VACUUM INTO` 는 살아 있는 행만 새 파일에 쓰고, 나머지 둘은 페이지를 그대로 옮기기 때문이다.
+- `test -f` 를 빼지 않는다. `db` 의 경로가 틀리면 `sqlite3` 는 빈 파일을 새로 만들고, 비어 있는 백업을 남긴 채 성공(종료 코드 0)으로 끝나며, 그 사본의 `integrity_check` 도 `ok` 다(해 보았다). `test -f` 가 있으면 아무 파일도 생기지 않고 종료 코드가 1 이다.
 - 같은 때에 마스터 키도 백업한다(위).
 - 사본을 확인하려면 `sqlite3 <사본> "PRAGMA integrity_check"` 가 `ok` 인지 본다.
 
@@ -182,32 +183,37 @@ sqlite3 "$db" ".timeout 5000" ".backup '/backup/queryhub-$(date +%Y%m%d-%H%M%S).
 - 더 새 런타임이 마이그레이션한 저장소를 오래된 런타임으로 여는 경우는 감지하지 않는다(P1-06 범위 밖, 아래 「V3 으로 올리기」). 되살릴 때는 백업을 만든 런타임과 같거나 더 새 런타임을 쓴다.
 - 저장소에서 직접 바꿔 런타임이 읽지 못하는 연결 행이 하나라도 있으면(STRICT·CHECK 를 우회해 쓰인 행) 연결 목록 API 가 500 `STORE_FAILED` 이고 기동 때의 키 보고도 실패한다(기동은 계속). 그 행을 sqlite3 로 찾아 고치거나 지우는 절차는 [ADR-028](ADR/ADR-028-connection-storage.md) 결정 7 에 있다(P1-08b 리뷰 RA2, [BACKLOG.md](BACKLOG.md) P108-8). 실제 런타임의 저장소에서는 실행해 보지 않았다.
 
-### 지운 글 없애기 (P2-06b (커밋 전))
+### 지운 글 없애기 (P2-06b (b6cd4f6 (2026-12-26)))
 
-런타임은 지우거나 바꾼 값의 자리를 0 으로 덮는다. 보통은 할 일이 없다. 다음 두 경우에만 `VACUUM` 을 한 번 한다. `VACUUM` 은 살아 있는 행만으로 파일을 새로 쓴다.
+런타임은 지우거나 바꾼 값의 자리를 0 으로 덮는다. 보통은 할 일이 없다. 다음 세 경우에만 `VACUUM` 을 한 번 한다. `VACUUM` 은 살아 있는 행만으로 파일을 새로 쓴다.
 
 - P2-06b 전부터 쓰던 저장소에서, 그때 지우거나 비밀번호를 바꾼 연결의 암호문까지 없애고 싶을 때. 올린 뒤에 한 번이면 된다.
 - 지운 글이 파일에 하나도 없어야 할 때(예: SQL 에 비밀 값을 적은 정의를 지웠다). SQLite 가 행을 옮기며 남긴 옛 자리는 런타임이 덮지 못한다([SECURITY.md](SECURITY.md) 「SQL 정의의 저장」).
+- 런타임이 아니라 도구(`sqlite3` 등)로 값을 지우거나 바꿨을 때. 자리를 덮는 설정은 연결마다의 것이라 도구에는 없을 수 있다. macOS 의 `sqlite3` 로 지운 암호문 40 개 가운데 24 개가 파일에 남아 있었고, `VACUUM` 뒤에는 없었다.
 
 순서:
 
 1. SQL 에 적은 비밀 값이면 그 비밀 값부터 바꾼다.
-2. 런타임에서 정의나 연결을 지운다. 정의를 고치기만 하면 옛 글이 지난 버전에 남는다.
+2. 런타임에서 정의나 연결을 지운다. 정의를 고치기만 하면 옛 글이 지난 버전에 남는다. 정의를 지우는 API 는 P2-08 이 더한다(계획). 그 전의 런타임은 연결만 지울 수 있고, 떠 있는 앱으로 정의를 저장하는 길도 없다.
 3. 런타임을 멈춘다. `VACUUM` 은 디스크에 저장소 크기의 두 배까지 빈 자리를 쓸 수 있다(SQLite 문서).
 4. 저장소를 새로 쓴다.
 
    ```sh
    db="<데이터 디렉터리>/queryhub.db"
-   sqlite3 "$db" "VACUUM"
-   sqlite3 "$db" "PRAGMA integrity_check"       # ok
+   sqlite3 --version                            # 3.37 이상
+   test -f "$db" && sqlite3 "$db" "VACUUM" && sqlite3 "$db" "PRAGMA integrity_check"   # ok
    ```
+
+   - 버전 뒤에 아무것도 나오지 않으면 `db` 의 경로가 틀린 것이다. `test -f` 를 빼지 않는다: `sqlite3` 는 없는 파일을 새로 만들고, 그 빈 파일에 대해 `ok` 라고 답한다.
+   - 저장소의 테이블은 `STRICT` 라서 `sqlite3` 3.37 이상이 필요하다(SQLite 문서. 더 오래된 것으로는 해 보지 않았다).
+   - `sqlite3` 가 없거나 오래된 장비라면, 런타임을 멈춘 채 저장소를 위 「방법 2」처럼 한 벌로 복사해 `sqlite3` 가 있는 장비로 옮기고, 거기서 위의 명령을 하고, 위 「되살리기」의 2, 3 단계처럼 되돌려 놓는다(옛 파일 한 벌을 먼저 치우고, 파일은 0600. 마스터 키는 그대로 둔다). 다른 장비의 사본과 치워 둔 옛 파일에는 지운 글이 그대로 있으므로, 런타임이 시작하는 것을 본 뒤에 지운다.
 
 5. 런타임을 시작한다.
 6. 전에 만든 백업에는 그 글이 그대로 있다. 새로 백업하고 옛 백업을 지울지 정한다.
 
-`sqlite3` 3.54.0 과 시험용 파일로 해 보았다. macOS 의 `sqlite3` 는 끝난 뒤 빈 `queryhub.db-wal` 과 `queryhub.db-shm` 을 남긴다. 그대로 두어도 런타임이 시작했다(빈 저장소로 한 번 확인).
+`sqlite3` 3.54.0 과 시험용 파일로 해 보았다. 다른 곳에 복사해 하고 되돌려 놓는 것은 같은 장비의 다른 디렉터리로 해 보았고, 그 저장소를 런타임의 저장소 검사가 받았다. macOS 의 `sqlite3` 는 끝난 뒤 빈 `queryhub.db-wal` 과 `queryhub.db-shm` 을 남긴다. 그대로 두어도 런타임이 시작했다(빈 저장소로 한 번 확인).
 
-### V3 으로 올리기 (P2-06b (커밋 전))
+### V3 으로 올리기 (P2-06b (b6cd4f6 (2026-12-26)))
 
 P2-06b 의 런타임은 처음 시작할 때 저장소를 V3 으로 올린다. SQL 정의의 테이블 셋과 트리거를 더하고, 있던 연결과 설정의 행은 그대로 둔다. 올리다가 실패하면 아무것도 바뀌지 않고 기동이 멈춘다.
 
@@ -215,12 +221,12 @@ P2-06b 의 런타임은 처음 시작할 때 저장소를 V3 으로 올린다. S
 - **되돌아가는 길은 그 백업뿐이다.** V3 을 V2 로 내리는 기능은 없다. V3 저장소를 그 전의 런타임으로 열지 않는다. 막아 주지 않는다: Flyway 12.4.0 은 모르는 더 새 버전을 오류로 보지 않고 WARN 한 줄(「Schema … has a version (3) that is newer than the latest available migration (2)」)만 남긴다. V1 과 V2 만 아는 Flyway 로 V3 저장소를 열어 확인했다. 이전 런타임 전체로 해 보지는 않았다. 그 런타임은 SQL 정의를 모르고, 지운 값의 자리도 덮지 않는다. 코드로 보면 정의가 쓰는 연결을 지우거나 DB 종류를 바꾸는 요청은 데이터베이스가 막아 409 가 아니라 500 `STORE_FAILED` 가 된다.
 - **올린 뒤의 `VACUUM` 은 고를 수 있다.** 이 런타임부터 지운 값의 자리를 덮는다. 그 전에 지운 연결의 암호문까지 파일에서 없애려면 위 「지운 글 없애기」를 한 번 한다.
 
-### SQL 정의를 sqlite3 로 고치기 (P2-06b (커밋 전))
+### SQL 정의를 sqlite3 로 고치기 (P2-06b (b6cd4f6 (2026-12-26)))
 
 런타임은 이런 상태를 만들지 않는다. 저장소를 도구로 고친 뒤에만 필요하다. 아래 명령은 V3 까지의 스크립트로 만든 시험용 파일과 `sqlite3` 3.54.0 으로만 해 보았다. 실제 런타임의 저장소에서는 하지 않았다.
 
 1. 런타임을 멈추고 백업한다(위 「방법 2」).
-2. **모든 명령에 `PRAGMA foreign_keys=ON` 을 함께 준다.** `sqlite3` 는 외래 키를 끈 채로 시작한다. 끈 채로 정의를 지우면 그 버전과 파라미터가 남고, `OR REPLACE` 가 정의가 쓰는 연결을 없앨 수 있고, 공개하지 않은 정의가 커밋된다. `PRAGMA defer_foreign_keys` 도 쓰지 않는다: 켰다가 커밋 전에 끄면 외래 키를 끈 것과 같은 일이 생긴다([ADR-039](ADR/ADR-039-sql-definition-storage.md) 결정 3).
+2. **모든 명령에 `PRAGMA foreign_keys=ON` 을 함께 준다.** `sqlite3` 는 외래 키를 끈 채로 시작한다. 끈 채로 정의를 지우면 그 버전과 파라미터가 남고, `OR REPLACE` 가 정의가 쓰는 연결을 없앨 수 있고, 공개하지 않은 정의가 커밋된다. `PRAGMA defer_foreign_keys` 도 쓰지 않는다. 쓴 뒤 커밋 전에 `OFF` 를 실행하면 그때까지 미뤄 둔 검사가 버려진다. 켰다가 끄면 외래 키를 끈 것과 같은 일이 생기고, 켠 적이 없이 `OFF` 만 실행해도 공개하지 않은 정의가 커밋된다([ADR-039](ADR/ADR-039-sql-definition-storage.md) 결정 3).
 3. 트리거를 끄거나 지우지 않는다. 트리거가 막는 것은 저장된 이력을 바꾸는 일, 정의가 쓰는 연결을 지우거나 그 종류를 바꾸는 일, 연결의 ID 를 바꾸는 일이다. 외래 키를 꺼도 막는다.
 4. 도구로 지운 값의 자리는 덮이지 않을 수 있다(`secure_delete` 는 연결마다의 설정이다). 지운 것이 비밀 값이면 끝난 뒤 위 「지운 글 없애기」의 `VACUUM` 을 한다.
 
@@ -308,7 +314,7 @@ bash scripts/gate/build.sh
 - 서버: 시크릿 파일을 마운트하고 `QUERYHUB_ADMIN_TOKEN_FILE` 에 그 경로를 준다. Docker 이미지는 Phase 8 계획이다.
 - server 프로파일의 Host 검사: `queryhub.admin.allowed-hosts` 에 이름(호스트 이름, IPv4, `[IPv6]`. 와일드카드와 포트는 받지 않는다)을 주면 그 Host 만 받는다. 비워 두면 검사하지 않는다. 기본 설정에서는 리버스 프록시의 `X-Forwarded-*` 를 읽지 않는다(`server.forward-headers-strategy: none`, `server.tomcat.remoteip.*` 없음). server 프로파일(`allow-remote=true`)은 이 설정을 막지 않는다. `allow-remote=false` 로 두면 두 설정과 Tomcat 파이프라인의 RemoteIpValve 를 기동에서 거부한다.
 - 두 프로파일 모두 기동을 거부하는 설정은 아래 「기동 거부 설정」에 있다. 관리 체인이 보호하지 않는 경로·포트로 관리 API 나 actuator 를 옮기거나, 토큰이 로그에 남을 수 있는 설정이다.
-- 로그 수준: 실제 관리자 토큰이나 업무 DB 비밀번호가 오가는 곳에서는 `org.apache.coyote` 와 `org.springframework.jdbc.core.StatementCreatorUtils` 를 TRACE 로 켜지 않는다. Tomcat 11.0.27 의 `Http11InputBuffer` 는 TRACE 에서 토큰과 본문의 평문 비밀번호가 든 원시 요청을 DEBUG 표시로 적고([BACKLOG.md](BACKLOG.md) P109-1), `StatementCreatorUtils` 는 저장소에 묶는 값을 모두 적는다: 저장하는 비밀번호의 암호문, SQL 정의의 SQL 원문, 기본값, 검증 규칙, 설명. P2-06b (커밋 전)부터 기본 설정이 이 로거를 WARN 으로 고정하므로 루트, `org.springframework`, `org.springframework.jdbc` 를 TRACE 로 낮춰도 나오지 않는다. 그 이름을 적어 직접 낮추면(`logging.level.org.springframework.jdbc.core.StatementCreatorUtils=trace`) 나온다. 기동 검사는 이 둘을 막지 않는다([SECURITY.md](SECURITY.md)). P2-05 (57ab428 (2026-12-24))부터 JDBC 드라이버의 로거(`org.mariadb.jdbc`, `org.postgresql`, `oracle`, `com.microsoft.sqlserver.jdbc`)는 기본 설정이 WARN 으로 고정한다. 이 이름을 적어 DEBUG 나 TRACE 로 낮추면 실행한 SQL 과 그 안의 값이 로그에 나오므로 운영에서는 낮추지 않는다.
+- 로그 수준: 실제 관리자 토큰이나 업무 DB 비밀번호가 오가는 곳에서는 `org.apache.coyote` 와 `org.springframework.jdbc.core.StatementCreatorUtils` 를 TRACE 로 켜지 않는다. Tomcat 11.0.27 의 `Http11InputBuffer` 는 TRACE 에서 토큰과 본문의 평문 비밀번호가 든 원시 요청을 DEBUG 표시로 적고([BACKLOG.md](BACKLOG.md) P109-1), `StatementCreatorUtils` 는 저장소에 묶는 값을 모두 적는다: 저장하는 비밀번호의 암호문, SQL 정의의 SQL 원문, 기본값, 검증 규칙, 설명. P2-06b (b6cd4f6 (2026-12-26))부터 기본 설정이 이 로거를 WARN 으로 고정하므로 루트, `org.springframework`, `org.springframework.jdbc` 를 TRACE 로 낮춰도 나오지 않는다. 그 이름을 적어 직접 낮추면(`logging.level.org.springframework.jdbc.core.StatementCreatorUtils=trace`) 나온다. 기동 검사는 이 둘을 막지 않는다([SECURITY.md](SECURITY.md)). P2-05 (57ab428 (2026-12-24))부터 JDBC 드라이버의 로거(`org.mariadb.jdbc`, `org.postgresql`, `oracle`, `com.microsoft.sqlserver.jdbc`)는 기본 설정이 WARN 으로 고정한다. 이 이름을 적어 DEBUG 나 TRACE 로 낮추면 실행한 SQL 과 그 안의 값이 로그에 나오므로 운영에서는 낮추지 않는다.
 - desktop 셸: 셸이 실행마다 토큰을 만들어 넘기므로 설정하지 않는다. 셸 자신의 환경에 있는 `QUERYHUB_ADMIN_TOKEN`, `QUERYHUB_ADMIN_TOKEN_FILE` 은 런타임에 넘어가지 않는다. desktop 프로파일의 JAR 을 손으로 실행하면 위 변수가 필요하고, 관리 요청은 루프백에서 `Host: localhost`·`127.0.0.1`·`[::1]` 로만 받는다.
 
 ### 기동 거부 설정 (P1-03, 두 프로파일)

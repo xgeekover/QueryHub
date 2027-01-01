@@ -29,12 +29,13 @@
 런타임이 URL 을 만든다(`runtime/adapter-metadata/src/main/java/com/queryhub/adapter/metadata/store/StoreLayout.java` 의 `URL_OPTIONS` 와, P1-07 부터 그 밖에서 붙이는 `open_mode=2`). 운영자가 URL 을 주는 설정은 없다. `open_mode=2` 는 읽기·쓰기이고 만들기가 없다. 파일은 런타임이 늘 먼저 만들므로, 실행 중에 사라진 `queryhub.db` 를 다음 새 연결이 빈 DB 로 만들지 않고 실패한다(P1-06 리뷰 N5).
 
 ```
-jdbc:sqlite:<절대 경로>/queryhub.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&secure_delete=true&busy_timeout=5000&transaction_mode=IMMEDIATE&open_mode=2
+jdbc:sqlite:<절대 경로>/queryhub.db?journal_mode=WAL&synchronous=FULL&foreign_keys=true&secure_delete=true&temp_store=MEMORY&busy_timeout=5000&transaction_mode=IMMEDIATE&open_mode=2
 ```
 
-- 기동할 때 부트스트랩 연결과, Flyway 전과 뒤에 최대 풀 크기만큼 동시에 빌린 풀 연결에서 `PRAGMA journal_mode` = `wal`, `foreign_keys` = 1, `secure_delete` = 1, `synchronous` = 2(FULL), `busy_timeout` = 5000 을 확인한다. 하나라도 다르면 포트를 열기 전에 기동을 거부한다. P1-12e 부터 `spring.datasource.hikari.connection-init-sql` 은 기동 설정 검사가 이름으로 먼저 거부하고(Hikari 허용 목록, [ADR-034](ADR/ADR-034-startup-configuration-guard.md)), 다른 길로 바뀐 값은 이 확인이 잡는다.
-- `spring.datasource.hikari.data-source-properties` 에 `journal_mode`, `synchronous`, `foreign_keys`, `secure_delete`, `busy_timeout`, `transaction_mode`, `open_mode`(P1-07. sqlite-jdbc 는 연결 속성을 URL 보다 앞세운다)가 있으면(대소문자, `-`, `.` 무시) 이름만으로 거부한다. 메시지는 이 일곱 이름을 `StorePragmas.MANAGED_KEYS` 에서 만들어 든다.
-- `secure_delete=true`(P2-06b (커밋 전))는 지우거나 바꾼 값의 자리를 0 으로 덮게 한다. 남는 곳은 [SECURITY.md](SECURITY.md) 「SQL 정의의 저장」에 있다.
+- 기동할 때 부트스트랩 연결과, Flyway 전과 뒤에 최대 풀 크기만큼 동시에 빌린 풀 연결에서 `PRAGMA journal_mode` = `wal`, `foreign_keys` = 1, `secure_delete` = 1, `temp_store` = 2(MEMORY), `synchronous` = 2(FULL), `busy_timeout` = 5000 을 확인한다. 하나라도 다르면 포트를 열기 전에 기동을 거부한다. P1-12e 부터 `spring.datasource.hikari.connection-init-sql` 은 기동 설정 검사가 이름으로 먼저 거부하고(Hikari 허용 목록, [ADR-034](ADR/ADR-034-startup-configuration-guard.md)), 다른 길로 바뀐 값은 이 확인이 잡는다.
+- `spring.datasource.hikari.data-source-properties` 에 `journal_mode`, `synchronous`, `foreign_keys`, `secure_delete`, `temp_store`, `busy_timeout`, `transaction_mode`, `open_mode`(P1-07. sqlite-jdbc 는 연결 속성을 URL 보다 앞세운다)가 있으면(대소문자, `-`, `.` 무시) 이름만으로 거부한다. 메시지는 이 여덟 이름을 `StorePragmas.MANAGED_KEYS` 에서 만들어 든다.
+- `secure_delete=true`(P2-06b (b6cd4f6 (2026-12-26)))는 지우거나 바꾼 값의 자리를 0 으로 덮게 한다. 남는 곳은 [SECURITY.md](SECURITY.md) 「SQL 정의의 저장」에 있다.
+- `temp_store=MEMORY`(P2-07a (커밋 전))는 SQLite 가 임시로 쓰는 것을 메모리에 두게 한다. 기본값이면 SQL 정의를 지우는 동안 지운 SQL 이 운영체제의 임시 디렉터리에 평문으로 나간다. 대신 지우는 동안 지운 이력만큼 네이티브 메모리를 쓴다([ADR-039](ADR/ADR-039-sql-definition-storage.md) 결정 6).
 - 데이터 디렉터리 경로에 `?` 가 있으면 거부한다(sqlite-jdbc 는 파일 이름의 `?` 뒤를 URL 옵션으로 읽는다).
 
 ### 기동 동작 (구현됨, P1-06)
@@ -210,8 +211,30 @@ Provider 는 받는 값을 약한 것부터의 순서(`tlsModeOrder()`)로 주�
 결정은 [ADR-032](ADR/ADR-032-read-only-query-path.md)(승인됨)이다. 내부 전용이다(사람의 결정 AR-8 Q1 「내부 전용 (권장)」): HTTP 엔드포인트가 없고 코드와 시험만 `RunReadOnlyQueryUseCase` 를 부른다. P1-12b 는 SQL Server 를 복호화 전에 `UNSUPPORTED_DATABASE_TYPE` 으로 거부했고, P1-12c (78eb16b (2026-12-11))부터 SQL Server 도 조회한다(아래 「SQL Server」, 실제 서버로 미검증).
 
 - **실행 전의 SQL 검사 (P2-05 (57ab428 (2026-12-24))):** 유스케이스가 복호화와 풀보다 먼저 SQL 을 검사하고([ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md)) SELECT 문장 하나가 아니거나 금지 함수를 부르면 `SQL_REJECTED` 로 거부한다. 그래서 이 절의 표에서 INSERT, DDL, CALL, PL/SQL 블록, 여러 문장, `SLEEP`·`pg_sleep`·`BENCHMARK` 의 결과는 검사기를 건너뛴 **실행기 수준**의 관찰이고, 유스케이스로는 DB 에 닿지 않는다. 받는 SELECT 의 결과는 유스케이스로 본 것이다. DB 마다 다른 금지 함수 목록과 서버의 어휘를 대조한 표는 ADR-036 결정 6·11 에 있다. SQL Server 의 시험은 단위 시험만이고, 검사기가 기대는 T-SQL 의 읽기는 SQL Server 2022(16.0.4335.5)에서 한 번 확인했다(되풀이하는 시험은 없다, ADR-036 결정 11). 네 DB 모두 숫자와 뒤의 낱말은 띄어 쓴다: `1.5a`, `1.5AS x`, Oracle 의 `1.5f` 는 `LEXICAL_ERROR` 다. 괄호가 있는 `CURRENT_DATE()`·`CURRENT_TIMESTAMP()` 도 `LEXICAL_ERROR` 이므로 MariaDB 에서는 괄호를 빼거나 `CURDATE()`·`NOW()` 를 쓴다. 이름이 `sel` 인 열은 따옴표로 싸고 파라미터는 다른 이름을 쓴다(`SEL` 은 파서만 `SELECT` 로 읽으므로 `NOT_SELECT` 다). PostgreSQL 은 `x.f` 와 `(식).f` 로도 함수를 부르므로(`postgres:16` 의 관찰) 점 뒤의 이름도 목록과 맞춘다. 그래서 목록에 맞는 이름의 열(`nextval`, `lo_` 로 시작하는 열 등)은 PostgreSQL 에서 한정하지 않고 쓰거나, 열 별칭 목록이나 부분 질의로 이름을 바꿔 쓴다(ADR-036 「결과」의 알려진 잘못된 거부). SQL Server 에서는 T-SQL 의 SELECT 하나에 있는 낱말과 절만 받는다(ADR-036 결정 12, 두 목록은 Microsoft 의 문서에서 왔다): `LIMIT`, `DIV`, `REGEXP`, `::` 같은 다른 DB 의 문법과, 따옴표 없이 이름으로 쓴 T-SQL 예약어는 `NOT_SELECT` 다. 이름이 `interval`, `prior`, `final`, `only` 인 열·별칭·표는 자리에 따라 거부되므로 대괄호로 싼다(`[interval]`). 표에 별칭이 없으면 조인 힌트 앞의 `LEFT`·`RIGHT` 에 `OUTER` 를 붙인다(`LEFT OUTER MERGE JOIN`). `OFFSET … ROWS` 에는 `ORDER BY` 가, `FETCH` 에는 `OFFSET` 이 있어야 한다. Oracle 에서는 이름이 `nextval` 인 표나 속성을 한정해서 쓰면 거부하고, 한 부분이 `dbms_`·`utl_` 로 시작하는 이름은 표나 스키마의 이름이어도 점으로 이어 쓰면 거부한다(`app.dbms_log`, `dbms_app.t`). 실행기는 검사한 DB 종류의 풀에서만 실행한다([ADR-032](ADR/ADR-032-read-only-query-path.md) 결정 12).
+- **드라이버가 글을 바꾸지 않는지의 확인 (P2-07a (커밋 전), [ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 13):** 실행기는 `prepareStatement` 바로 앞에 `Connection.nativeSQL` 의 답을 보낼 글과 견주고, 드라이버가 글을 바꾸면 보내지 않고 `SQL_REJECTED` 로 끝낸다. 연결이 끊겼거나 닫혀서 생긴 예외는 `CONNECTION_FAILED` 다. 네 드라이버 모두 이 호출로 서버와 통신하지 않는다(javap).
+
+  | DB | 드라이버 | `nativeSQL` 의 답 | 견주는 법 |
+  |---|---|---|---|
+  | MariaDB | Connector/J 3.5.11 | 이스케이프를 고친 글 | 글자 그대로 |
+  | PostgreSQL | pgjdbc 42.7.14 | `$1` 을 넣고 빈 문장의 `;` 를 버린 글. 이스케이프는 고치지 않는다 | 번호와 버린 `;` 를 되돌리고, 이스케이프는 `Parser.replaceProcessing` 으로 본다 |
+  | Oracle | ojdbc 23.26.3 | `:1 ` 을 넣고 그 뒤의 공백을 줄인 글, 이스케이프를 고친 글 | 번호와 그 공백을 되돌린다 |
+  | SQL Server | mssql-jdbc 13.4.0 | **받은 글 그대로** | Provider 가 `{limit` 과 글 맨 앞의 `{` 를 직접 찾는다 |
+
+  사용자가 쓸 수 없는 글(`{fn …}`, SQL Server 의 `{limit` 이 든 문자열, Oracle 의 `JSON_OBJECT(k : v)` 등)과 피하는 법은 같은 ADR 의 「결과」에 있다.
+- **주석과 힌트 (P2-07a (커밋 전), 사람의 결정 Q11 「주석을 빼고 보내기 (권장)」, [ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 13):** 주석은 DB 로 보내지 않는다. 드라이버가 주석의 끝을 서버와 다르게 읽어 주석을 코드로 만드는 일이 있었기 때문이다. 보낼 글에서 주석은 같은 길이의 공백이 되고, 주석 안의 줄 바꿈은 남는다. 저장한 SQL 은 그대로다.
+
+  | DB | 남겨서 보내는 힌트 | 거부하는 것 (`LEXICAL_ERROR`) |
+  |---|---|---|
+  | MariaDB | `SELECT` 바로 뒤의 `/*+ … */` | 내용에 `--`, `/*`, `{`, `}`, 백슬래시, 힌트 안에서 닫히지 않거나 서로 겹친 따옴표(`'`, `"`, `` ` ``)가 있는 힌트. 빼면 다르게 읽히는 주석(`1--/*c*/2`). 글에 `{` 가 있을 때 힌트에 붙여 쓴 `*` 와 `/`(`/*+ … */*` 는 `/*+ … */ *` 로 띄운다). 실행되는 주석 `/*! … */`·`/*M! … */` 은 전처럼 `EXECUTABLE_COMMENT` 다 |
+  | PostgreSQL | `SELECT` 바로 뒤와 글의 맨 앞의 `/*+ … */`(확장 `pg_hint_plan` 이 읽는 자리) | 내용에 `--`, `/*`, `{`, `}`, 백슬래시, 힌트 안에서 닫히지 않거나 서로 겹친 따옴표(`'`, `"`, `` ` ``)가 있는 힌트. 빼면 줄 바꿈을 넘어 이어지는 두 문자열 사이의 블록 주석(`'a' /*c*/⏎'b'`. 서버에는 구문 오류인 글이다). `/*/` 로 시작하는 주석은 전처럼 거부한다 |
+  | Oracle | `SELECT` 바로 뒤의 `/*+ … */` | 내용에 `--`, `/*`, `{`, `}`, 백슬래시, 힌트 안에서 닫히지 않거나 서로 겹친 따옴표(`'`, `"`, `` ` ``)가 있는 힌트. `SELECT` 바로 뒤의 줄 힌트 `--+`(`/*+ … */` 로 쓴다) |
+  | SQL Server | 없다. 힌트는 주석이 아니라 코드(`WITH ( … )`, `OPTION ( … )`)다 | 주석 때문에 새로 거부하는 것은 없다. `/*+ … */` 와 `--+` 도 보통의 주석으로 뺀다 |
+
+  - 「바로 뒤」는 사이에 공백과 다른 주석만 있다는 뜻이다. 서브쿼리와 `WITH` 안의 `SELECT` 도 같다. 다른 자리의 `/*+ … */`(`SELECT DISTINCT /*+ … */`)는 보통의 주석이다. 어느 서버가 어느 힌트를 읽는지는 일반 지식이고 서버로 보지 않았다.
+  - 힌트는 쓴 글자 그대로 보내고 QueryHub 는 그 뜻을 보지 않는다([SECURITY.md](SECURITY.md) 「읽기 전용 조회 경로」).
+  - 주석이 가지 않으므로 DB 의 로그와, 실행한 문장을 보여 주는 DB 의 뷰에는 주석 자리가 비어 있다. 주석으로 조회를 가려내던 도구는 QueryHub 의 조회를 알아보지 못한다. 네 DB 가 같다.
 - **따옴표 모드의 고정 (P2-05 (57ab428 (2026-12-24)), 사람의 결정 「조회마다 고정 (권장)」, ADR-036 결정 7):** PostgreSQL 은 조회마다 `SET standard_conforming_strings = on`, MariaDB 는 세션 `sql_mode` 에서 `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `ANSI`, `ORACLE`, `MSSQL`, `DB2`, `MAXDB`, `POSTGRESQL` 을 뺀다. 그래서 `ANSI_QUOTES` 를 켠 MariaDB 에서도 조회 경로의 `"x"` 는 문자열이다(열 이름은 백틱으로 쓴다). `sql_mode=ORACLE` 의 문법도 조회 경로에서는 쓸 수 없다(`<시퀀스>.nextval` 도 그렇다: 전역 `sql_mode` 가 `ORACLE` 인 `mariadb:12.3` 에서 유스케이스의 답은 1109 이고 시퀀스는 나아가지 않았다). 다른 모드는 그대로다. Oracle 과 SQL Server 에는 고정이 없다.
-- **실행 틀:** 빌림 → `setAutoCommit(false)` → `rollback()` → (MariaDB 만) `SET SESSION TRANSACTION READ ONLY` → (P2-05 부터 MariaDB·PostgreSQL) 따옴표 모드의 고정 → `SET TRANSACTION READ ONLY` → `prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)` → `setQueryTimeout` → `setMaxRows(maxRows + 1)` → `setFetchSize` → `execute()` → `getResultSet()` → (PostgreSQL·Oracle) 여러 결과의 확인 → 행 → (MariaDB) 여러 결과의 확인. 결과 집합이 없으면 NOT_A_QUERY 이고 rollback 뒤 연결을 풀에서 내보낸다(사람의 결정 B4). 둘째 결과(결과 집합이나 갱신 수)가 있으면 `MULTIPLE_STATEMENTS`(고정 메시지 「여러 결과를 돌려주는 호출입니다. 한 번에 조회 하나만 실행할 수 있습니다.」)이고 rollback 뒤 내보낸다(사람의 결정 B5). 3회차부터 모든 DB 에서 성공한 조회(소비자의 멈춤과 잘림 포함)만 rollback 다음 close 로 연결을 풀에 돌려주고, 실행 틀이 시작된 뒤의 실패는 모두 rollback 다음 내보내기다(Queen 의 정함, 리뷰 2회차 C2-R1, B5 의 목표를 구현한다). 빌리기 실패는 아무것도 내보내지 않는다. commit 은 없다. 실행기 자신은 SQL 을 검사하지 않는다([ADR-032](ADR/ADR-032-read-only-query-path.md) 결정 9, 12).
+- **실행 틀:** 빌림 → `setAutoCommit(false)` → `rollback()` → (MariaDB 만) `SET SESSION TRANSACTION READ ONLY` → (P2-05 부터 MariaDB·PostgreSQL) 따옴표 모드의 고정 → `SET TRANSACTION READ ONLY` → (P2-07a (커밋 전)부터) `nativeSQL(sql)` 과 `driverKeepsText`(드라이버가 글을 바꾸면 `SQL_REJECTED`, [ADR-036](ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 13) → `prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)` → `setQueryTimeout` → `setMaxRows(maxRows + 1)` → `setFetchSize` → `execute()` → `getResultSet()` → (PostgreSQL·Oracle) 여러 결과의 확인 → 행 → (MariaDB) 여러 결과의 확인. 결과 집합이 없으면 NOT_A_QUERY 이고 rollback 뒤 연결을 풀에서 내보낸다(사람의 결정 B4). 둘째 결과(결과 집합이나 갱신 수)가 있으면 `MULTIPLE_STATEMENTS`(고정 메시지 「여러 결과를 돌려주는 호출입니다. 한 번에 조회 하나만 실행할 수 있습니다.」)이고 rollback 뒤 내보낸다(사람의 결정 B5). 3회차부터 모든 DB 에서 성공한 조회(소비자의 멈춤과 잘림 포함)만 rollback 다음 close 로 연결을 풀에 돌려주고, 실행 틀이 시작된 뒤의 실패는 모두 rollback 다음 내보내기다(Queen 의 정함, 리뷰 2회차 C2-R1, B5 의 목표를 구현한다). 빌리기 실패는 아무것도 내보내지 않는다. commit 은 없다. 실행기 자신은 SQL 을 검사하지 않는다([ADR-032](ADR/ADR-032-read-only-query-path.md) 결정 9, 12).
 - **한도(사람의 결정 B2 「1천/10만 행, 넘으면 잘림 (권장)」, AR-8 Q7):** 제한 시간 기본 30 초·1–300 초, 최대 행 수 기본 1,000·1–100,000, fetchSize 기본 500·1–5,000, 칸 1,048,576 자·1,048,576 바이트. 넘는 행과 칸은 잘리고 잘림 표시가 남는다(오류가 아니다).
 - **형식(사람의 결정 B1 「자리표시, LOB은 읽음 (권장)」):** Provider 의 훅이 먼저, 그다음 `java.sql.Types` 의 공통 표. BOOLEAN·BIT(정밀도 ≤ 1) → BOOL, BIT(2 이상) → BINARY, TINYINT·SMALLINT·INTEGER·BIGINT → INTEGER(`getLong`), DECIMAL·NUMERIC → DECIMAL, REAL·FLOAT·DOUBLE → DOUBLE, CHAR·VARCHAR·LONGVARCHAR·N 변형·ROWID → TEXT(`getString`), CLOB·NCLOB → TEXT(길이를 정한 `getSubString`, `free`), BINARY·VARBINARY·LONGVARBINARY → BINARY(`getBytes`), BLOB → BINARY(길이를 정한 `getBytes`, `free`), DATE·TIME·TIME_WITH_TIMEZONE·TIMESTAMP·TIMESTAMP_WITH_TIMEZONE → `LocalDate`·`LocalTime`·`OffsetTime`·`LocalDateTime`·`OffsetDateTime`(`getObject(i, Class)`). 나머지는 UNSUPPORTED: 값을 읽지 않고 모든 칸이 `Unsupported(형식 이름)` 이다. `getObject(int)` 는 부르지 않는다.
 
@@ -400,7 +423,7 @@ PostgreSQL 의 문장 뒤 주석 (리뷰 2회차 C2-R4, `aTrailingCommentAfterTh
 
 SQL Server (P1-12c (78eb16b (2026-12-11)), **미검증**: 실제 서버가 없어 Borrower 이음새의 호출 순서 단위 시험과 mssql-jdbc 13.4.0.jre11·HikariCP 7.0.2 의 javap 만이다. 사람의 결정 AR-3 「Oracle만, MSSQL은 테스트 생략」, BACKLOG P111-5, P112C-5. 결정은 [ADR-032](ADR/ADR-032-read-only-query-path.md) 결정 8, 11):
 
-- **틀(사람의 결정 AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」):** `ReadOnlyMode.ROLLBACK_ONLY_TRANSACTION`. 빌림 → `setAutoCommit(false)` → `rollback()` → `SET NOCOUNT OFF` → `prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)` → `setQueryTimeout` → `setMaxRows(maxRows + 1)` → `setFetchSize` → `execute()` → `getResultSet()` → 행 → `getMoreResults(CLOSE_CURRENT_RESULT)` 와 `getUpdateCount()` → `rollback()` → `close()`. `SET TRANSACTION READ ONLY` 는 없다(SQL Server 에 없다). `commit()` 과 `setAutoCommit(true)` 는 부르지 않는다. 실패는 모두 rollback 다음 내보내기다(INSERT 의 NOT_A_QUERY, 행 뒤 둘째 결과의 MULTIPLE_STATEMENTS, `execute()` 실패, `SET NOCOUNT OFF` 실패, 값 읽기, 기한, 소비자 예외, 마지막 rollback 실패).
+- **틀(사람의 결정 AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」):** `ReadOnlyMode.ROLLBACK_ONLY_TRANSACTION`. 빌림 → `setAutoCommit(false)` → `rollback()` → `SET NOCOUNT OFF` → (P2-07a (커밋 전)부터) `nativeSQL(sql)` 과 `driverKeepsText`(ADR-036 결정 13) → `prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)` → `setQueryTimeout` → `setMaxRows(maxRows + 1)` → `setFetchSize` → `execute()` → `getResultSet()` → 행 → `getMoreResults(CLOSE_CURRENT_RESULT)` 와 `getUpdateCount()` → `rollback()` → `close()`. `SET TRANSACTION READ ONLY` 는 없다(SQL Server 에 없다). `commit()` 과 `setAutoCommit(true)` 는 부르지 않는다. 실패는 모두 rollback 다음 내보내기다(INSERT 의 NOT_A_QUERY, 행 뒤 둘째 결과의 MULTIPLE_STATEMENTS, `execute()` 실패, `SET NOCOUNT OFF` 실패, 값 읽기, 기한, 소비자 예외, 마지막 rollback 실패).
 - **서버는 쓰기를 거부하지 않는다.** 쓰기 문장은 트랜잭션 안에서 실행되고 마지막 rollback 이 되돌린다. 단일 INSERT 는 결과 집합이 없어 NOT_A_QUERY 다(다른 세 DB 는 READ_ONLY_VIOLATION). 되돌리지 못하는 길은 아래 「남는 위험」이다.
 - **행 뒤의 확인 `AFTER_ROWS`:** mssql-jdbc 의 `getMoreResults(KEEP_CURRENT_RESULT)` 는 언제나 「지원하지 않음」을 던진다(javap `SQLServerStatement.getMoreResults(int)`, 오프셋 33–43). 행 전의 확인(`BEFORE_ROWS`)이면 모든 조회가 실패한다.
 - **`SET NOCOUNT OFF`(P1-12c 의 사람의 결정 C2 「기록 + NOCOUNT 되돌리기 (권장)」):** 조회마다 처음에 보낸다(`sessionResetStatements()`, 왕복 하나). 앞 조회가 성공으로 남긴 `NOCOUNT ON` 이 다음 조회의 행 뒤 확인을 가리지 않게 한다. 같은 호출 안의 `NOCOUNT ON` 은 막지 못한다(P112C-2).
@@ -428,6 +451,23 @@ SQL Server 의 형식(`SqlServerJdbcProvider.valueKind`, 형식 코드가 먼저
 
 - 단위 시험 `JdbcValueReaderTest.sqlServerColumnsAreReadOnlyThroughTypedGettersAndSqlVariantIsAPlaceholder` 가 흉내 낸 열(datetime, datetimeoffset, money, uniqueidentifier, sql_variant)을 형식 있는 getter 로만 읽고 자리 표시 열에 `getObject(int)` 를 부르지 않는 것을 확인한다. 실제 서버가 돌려주는 번호와 값은 확인하지 않았다.
 - 남는 위험(BACKLOG. P112C-1–P112C-3 은 P2-05 (57ab428 (2026-12-24))부터 유스케이스의 SQL 검사가 실행 전에 거부해 닫혔다, 단위 시험만): 호출 안의 COMMIT·`SET IMPLICIT_TRANSACTIONS OFF` 뒤의 쓰기(P112C-1), 행 뒤 확인이 보지 못하는 문장(P112C-2), 성공한 호출의 세션 변경(P112C-3), 트랜잭션 밖의 부수 효과(`xp_cmdshell`, 연결된 서버, IDENTITY 증가, 시퀀스, P112C-4), 실제 서버로 본 조회 경로 없음(P112C-5).
+
+### 파라미터 값의 한계 (P2-07a (커밋 전). 값의 바인딩은 P2-07b)
+
+SQL 정의의 파라미터에 준 값을 DB 가 그대로 담지 못하면 보내지 않고 `INVALID_PARAMETER`(까닭 `NOT_SUPPORTED_BY_DATABASE`, 파라미터의 이름)로 거부한다. 초의 소수와 수의 자리수는 사람의 결정 Q8 「오류로 알리기 (권장)」(2026-12-27, [REQUIREMENTS.md](REQUIREMENTS.md) AR-20)이고, 해의 범위와 Oracle 의 TIME 은 같은 까닭에서 계획과 Queen 이 정했다. 자세한 규칙은 [ADR-040](ADR/ADR-040-parameter-values-and-binding.md) 결정 5 에 있다. 지금은 검사하는 코드와 단위 시험만 있다: 값을 받는 HTTP 도, 값을 묶어 실행하는 코드도 아직 없다.
+
+| | MariaDB | PostgreSQL | Oracle | SQL Server |
+|---|---|---|---|---|
+| DECIMAL | 소수점 아래 38 자리까지 | 형식의 상한(65 자리) 안이면 모두 | 앞뒤를 합쳐 38 자리까지 | 앞뒤를 합쳐 38 자리까지 |
+| 넘으면 DB 나 드라이버가 하는 일 | 39째 자리부터 말없이 자른다 (해 봄) | — | 41 자리와 65 자리를 반올림한다. 40 자리는 그대로였지만 보장은 38 자리다 (앞은 해 봄, 뒤는 일반 지식) | 일반 지식. 해 보지 않음 |
+| 초의 소수 (TIME, DATETIME, TIMESTAMP) | 6 자리까지 | 6 자리까지 | 9 자리까지 | 7 자리까지 |
+| 넘으면 DB 나 드라이버가 하는 일 | 7째 자리부터 말없이 자른다 (TIME 과 DATETIME 으로 해 봄) | 드라이버가 올린다: `23:59:59.9999999` 가 `24:00:00` 이 된다 (해 봄) | 9 자리는 그대로 (해 봄). 그보다 긴 글은 형식이 받지 않는다 | 일반 지식. 해 보지 않음 |
+| TIME | 받는다 | 받는다 | NULL 까지 거부한다. 날짜 없는 시각의 형식이 없어 드라이버가 `1970-01-01 10:00:00` 같은 값으로 바꾼다 (해 봄) | 받는다 |
+| UTC 로 바꾼 TIMESTAMP 의 해 | 1–9999 | 1–9999 (밖의 값이 10000 년이 되는 것을 해 봄) | 1–9999 | 1–9999 |
+
+- 「해 봄」은 2026-12-26 과 27 에 MariaDB 12.3.4, PostgreSQL 16, Oracle 23ai Free 의 임시 컨테이너와 지금의 드라이버로 한 번 본 것이다. 되풀이하는 시험은 P2-07b 가 더한다([BACKLOG.md](BACKLOG.md) P207A-2).
+- 거부를 피하는 법: 자리수를 줄여서 보낸다. 끝의 0 은 세지 않으므로 그대로 두어도 된다. Oracle 의 시각은 DATETIME 이나 STRING 파라미터로 받고 SQL 에서 바꾼다(예: `TO_CHAR(c, 'HH24:MI:SS') = :t`. 일반 지식이고 해 보지 않았다).
+- 거부하지 않지만 DB 마다 다른 것: Oracle 은 빈 글을 NULL 로 읽는다(해 봄). 그래서 `WHERE c = :p` 에 빈 글을 주면 행이 나오지 않는다. MariaDB 의 TIMESTAMP 는 1970–2106 년의 순간만 담는다(12.3.4 의 `FROM_UNIXTIME` 의 범위로 해 봄).
 
 ### 연결 시험의 쓰기 권한 경고 (구현됨, P1-12c (78eb16b (2026-12-11)))
 

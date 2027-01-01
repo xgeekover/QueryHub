@@ -22,6 +22,9 @@ import java.util.Locale;
  *   <li>secure_delete=ON(1): 지우거나 바꾼 값의 자리를 0 으로 덮는다. SQLite 의 기본은 자리만 비워서, 지운 SQL 원문과 비밀번호의 암호문이
  *       DB 파일과 그 뒤의 백업에 남는다. 이 설정도 다 지우지는 못한다: 켜기 전에 비운 자리, 아직 덮어쓰지 않은 WAL, 전에 만든 백업, 그리고 SQLite 가
  *       행을 다른 페이지로 옮기고 남긴 옛 자리는 그대로다. DB 파일에 남은 것은 VACUUM 이 없앤다.
+ *   <li>temp_store=MEMORY(2): SQLite 가 임시로 쓰는 것을 파일이 아니라 메모리에 둔다. 기본값이면 정의를 지우는 문장이 되돌리기에 쓸 옛 페이지를,
+ *       곧 지운 SQL 원문을 데이터 디렉터리 밖의 운영체제 임시 디렉터리에 평문으로 쓴다. secure_delete 는 비울 페이지를 모두 고쳐 쓰므로 그 파일이 훨씬
+ *       자주 생긴다. 대신 지우는 동안 그만큼 네이티브 메모리를 쓴다(ADR-039 결정 6).
  *   <li>busy_timeout=5000: 다른 연결이 쓰기 잠금을 쥐고 있으면 최대 5 초 기다린 뒤 실패한다.
  *   <li>transaction_mode=IMMEDIATE (드라이버 설정): 트랜잭션은 처음부터 쓰기 잠금을 잡아, 읽다가 쓰기로 올리는 교착(SQLITE_BUSY)이
  *       없다.
@@ -46,6 +49,7 @@ public final class StorePragmas {
           "synchronous",
           "foreign_keys",
           "secure_delete",
+          "temp_store",
           "busy_timeout",
           "transaction_mode",
           "open_mode");
@@ -66,6 +70,10 @@ public final class StorePragmas {
     String secureDelete = single(connection, "PRAGMA secure_delete");
     if (!"1".equals(secureDelete)) {
       mismatches.add("secure_delete=" + secureDelete + " (기대 1)");
+    }
+    String tempStore = single(connection, "PRAGMA temp_store");
+    if (!"2".equals(tempStore)) {
+      mismatches.add("temp_store=" + tempStore + " (기대 2, MEMORY)");
     }
     String synchronous = single(connection, "PRAGMA synchronous");
     if (!"2".equals(synchronous)) {

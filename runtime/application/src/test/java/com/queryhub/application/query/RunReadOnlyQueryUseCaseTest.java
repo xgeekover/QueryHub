@@ -281,22 +281,29 @@ class RunReadOnlyQueryUseCaseTest {
         SqlRejectionReason.NOT_SELECT);
     assertThat(pools.versions).containsEntry(id, 1L);
 
-    inspector.behaviour = (type, sql) -> SqlInspection.accept(List.of());
+    inspector.behaviour = (type, sql) -> SqlInspection.accept(List.of(), sql);
     useCase.run(id, query, collecting(new ArrayList<>()));
     assertThat(pools.opened).containsExactly(id.value() + "@1");
     assertThat(executor.calls).hasSize(2);
   }
 
-  /** AC4: 풀을 여는 사이 저장된 종류가 바뀌면 새 종류로 다시 검사하고, 실행기는 그 종류를 받는다. */
+  /**
+   * AC4: 풀을 여는 사이 저장된 종류가 바뀌면 새 종류로 다시 검사하고, 실행기는 그 종류와 그 종류로 검사한 글을 받는다 (P2-07a: 주석의 규칙은 종류마다 다르므로
+   * 검사한 글도 다르다).
+   */
   @Test
   void aTypeChangedWhileThePoolOpensIsInspectedAgainAndTheExecutorGetsTheNewType() {
     ConnectionId id = create(DatabaseType.ORACLE, "moving", true);
     pools.beforeEnsure = () -> changeTypeToSqlServer(id);
+    inspector.behaviour =
+        (type, sql) -> SqlInspection.accept(List.of(), "SELECT " + type.ordinal());
 
     useCase.run(id, query, collecting(new ArrayList<>()));
 
     assertThat(inspector.types).containsExactly(DatabaseType.ORACLE, DatabaseType.MSSQL);
-    assertThat(inspector.sqls).containsExactly(query.sql(), query.sql());
+    assertThat(inspector.sqls).as("다시 검사하는 것도 원문이다").containsExactly(query.sql(), query.sql());
+    assertThat(executor.queries)
+        .containsExactly(query.withSql("SELECT " + DatabaseType.MSSQL.ordinal()));
     assertThat(executor.calls).containsExactly(id.value() + ":MSSQL:" + query);
     assertThat(pools.opened).containsExactly(id.value() + "@1", id.value() + "@2");
     assertThat(pools.conditionallyClosed).containsExactly(id.value() + "@1");
@@ -312,7 +319,7 @@ class RunReadOnlyQueryUseCaseTest {
         (type, sql) ->
             type == DatabaseType.MSSQL
                 ? SqlInspection.reject(SqlRejectionReason.PARSE_FAILED)
-                : SqlInspection.accept(List.of());
+                : SqlInspection.accept(List.of(), sql);
 
     Throwable thrown = catchThrowable(() -> useCase.run(id, query, recordingConsumer()));
 
@@ -381,20 +388,26 @@ class RunReadOnlyQueryUseCaseTest {
     }
   }
 
-  /** AC5: 받은 SQL 은 고치지 않은 원문 그대로 실행기에 간다 (같은 조회 객체, 같은 문자열). */
+  /** P2-07a (Q11): 실행기에는 원문이 아니라 검사기가 돌려준 글이 간다. 제한 시간과 행 수는 호출한 쪽이 준 그대로다. */
   @Test
-  void anAcceptedSqlReachesTheExecutorUnchanged() {
+  void theExecutorGetsTheTextThatWasInspectedAndNeverTheOriginal() {
     ConnectionId id = create(DatabaseType.POSTGRESQL, "pg", true);
     String sql = "  /* 주석 */ select\t\"A\" , 'x''y'\r\n from T -- 끝\n";
     ReadOnlyQuery original =
         ReadOnlyQuery.of(sql).withMaxRows(7).withFetchSize(3).withTimeout(Duration.ofSeconds(9));
 
+    String inspected = "             select\t\"A\" , 'x''y'\r\n from T     \n";
+    inspector.behaviour = (type, text) -> SqlInspection.accept(List.of(), inspected);
+
     useCase.run(id, original, collecting(new ArrayList<>()));
 
     assertThat(executor.queries).hasSize(1);
-    assertThat(executor.queries.get(0)).isSameAs(original);
-    assertThat(executor.queries.get(0).sql()).isSameAs(sql);
-    assertThat(inspector.sqls.get(0)).as("검사한 글도 같은 원문이다").isSameAs(sql);
+    assertThat(executor.queries.get(0).sql()).isSameAs(inspected);
+    assertThat(executor.queries.get(0)).isEqualTo(original.withSql(inspected));
+    assertThat(executor.queries.get(0).maxRows()).isEqualTo(7);
+    assertThat(executor.queries.get(0).fetchSize()).isEqualTo(3);
+    assertThat(executor.queries.get(0).timeoutSeconds()).isEqualTo(9);
+    assertThat(inspector.sqls.get(0)).as("검사기가 받는 것은 원문이다").isSameAs(sql);
   }
 
   /**
@@ -651,7 +664,7 @@ class RunReadOnlyQueryUseCaseTest {
     final List<DatabaseType> types = new ArrayList<>();
     final List<String> sqls = new ArrayList<>();
     BiFunction<DatabaseType, String, SqlInspection> behaviour =
-        (type, sql) -> SqlInspection.accept(List.of());
+        (type, sql) -> SqlInspection.accept(List.of(), sql);
 
     @Override
     public SqlInspection inspect(DatabaseType type, String sql) {

@@ -16,7 +16,7 @@ import java.time.Duration;
  *   <li>SQL 은 비어 있지 않아야 한다. {@link #toString()} 은 SQL 을 보이지 않는다 (길이만).
  * </ul>
  *
- * @param sql 실행할 SQL 원문 (매개변수 없음. 조회 유스케이스가 실행 전에 검사한다, P2-05)
+ * @param sql 실행할 SQL (매개변수 없음). 조회 유스케이스가 받을 때는 원문이고, 실행 전에 검사한 다음 (P2-05) 검사한 글로 바꾼다 (P2-07a)
  * @param timeout 제한 시간 (초 단위로 올림한 값)
  * @param maxRows 소비자에게 줄 최대 행 수
  * @param fetchSize 드라이버가 한 번에 가져올 행 수
@@ -72,6 +72,11 @@ public record ReadOnlyQuery(String sql, Duration timeout, int maxRows, int fetch
   /** 기본 제한 시간, 기본 최대 행 수, 기본 fetchSize 의 조회. */
   public static ReadOnlyQuery of(String sql) {
     return new ReadOnlyQuery(sql, DEFAULT_TIMEOUT, DEFAULT_MAX_ROWS, DEFAULT_FETCH_SIZE);
+  }
+
+  /** SQL 만 바꾼 사본 (검사기가 검사한 글, P2-07a). */
+  public ReadOnlyQuery withSql(String value) {
+    return new ReadOnlyQuery(value, timeout, maxRows, fetchSize);
   }
 
   /** 제한 시간만 바꾼 사본. */

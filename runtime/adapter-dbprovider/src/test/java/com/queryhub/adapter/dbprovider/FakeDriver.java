@@ -277,6 +277,9 @@ final class FakeDriver implements Driver {
         case "createStatement" -> {
           return statement();
         }
+        case "nativeSQL" -> {
+          return args[0];
+        }
         case "prepareStatement" -> {
           return preparedStatement();
         }

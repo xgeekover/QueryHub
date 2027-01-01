@@ -9,6 +9,7 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.connection.TlsModeOrder;
 import com.queryhub.domain.query.ValueKind;
 import java.sql.Driver;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.postgresql.core.Parser;
 
 /**
  * PostgreSQL Provider (pgjdbc 42.7.14).
@@ -265,6 +267,47 @@ public final class PostgreSqlJdbcProvider implements JdbcProviderSpi {
       case "bool" -> Optional.of(ValueKind.BOOL);
       default -> Optional.empty();
     };
+  }
+
+  /**
+   * PgJDBC 42.7.14 의 {@code nativeSQL} 은 자리표에 번호를 붙이고({@code $1}) 문장을 {@code ;} 에서 나눠 빈 문장을 버린 다음
+   * 다시 {@code ;} 로 잇는다. 이 둘만 되돌려 견준다. JDBC 이스케이프({@code {fn ...}})의 고쳐 쓰기는 {@code nativeSQL} 에 보이지
+   * 않고 {@code prepareStatement} 에서만 일어나므로 드라이버의 공개된 {@code Parser.replaceProcessing} 으로 따로 본다 (표준
+   * 문자열 모드는 실행기가 켜 둔다).
+   *
+   * <p>버린 {@code ;} 를 무시해도 되는 까닭: 드라이버는 나눈 문장을 원문의 순서대로 모두 보내고, 빠지는 것은 아무것도 하지 않는 빈 문장뿐이다. 서버가 실행하는
+   * 것은 원문과 같다. 문장이 하나인지는 여기서 정하지 않는다: 검사기가 {@code ;} 가 있는 글을 먼저 거부하고, 검사기 없이 온 여러 문장은 실행기의 여러 결과
+   * 확인이 본다 (통합 시험이 그 겹을 고정한다).
+   */
+  @Override
+  public boolean driverKeepsText(String sql, String nativeSql) {
+    try {
+      if (!sql.equals(Parser.replaceProcessing(sql, true, true))) {
+        return false;
+      }
+    } catch (SQLException unreadableEscape) {
+      return false;
+    }
+    int marker = 1;
+    int at = 0;
+    int i = 0;
+    while (i < sql.length()) {
+      char c = sql.charAt(i);
+      String numbered = "$" + marker;
+      if (at < nativeSql.length() && nativeSql.charAt(at) == c) {
+        i++;
+        at++;
+      } else if (c == '?' && nativeSql.startsWith(numbered, at)) {
+        i++;
+        at += numbered.length();
+        marker++;
+      } else if (c == ';') {
+        i = sql.substring(i + 1).isBlank() ? sql.length() : i + 1;
+      } else {
+        return false;
+      }
+    }
+    return at == nativeSql.length();
   }
 
   private static long ceilSeconds(Duration duration) {

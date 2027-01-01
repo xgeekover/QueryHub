@@ -10,9 +10,107 @@ Phase 마다 구현한 기능, 테스트 결과, 남은 문제를 적는다(명�
 
 Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기준은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 「Phase 계획」에, 태스크 분할(P2-03–P2-11)은 같은 문서의 「Phase 2 태스크」에 있다. Phase 2 의 계획은 P2-02 다음에 사람에게 먼저 보였고, 사람이 2026-12-19 에 분할과 결정 R0–R15 를 모두 권장안대로 정했다(「권장안대로 진행해줘.」, [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-16). 그 전에 Phase 1 보고 「다음 단계」 3 의 사람의 검토(제안 상태였던 ADR 15 건, 「사람이 고를 것」 다섯)도 2026-12-19 에 사람이 모두 권장안대로 정했다(AR-15). P2-01 과 P2-02 는 Phase 2 의 범위가 아니라 후속이다(P0-D 뒤의 P1-01 과 같다).
 
-#### P2-06b SQL 정의의 저장 (커밋 전)
+#### P2-07a 드라이버가 읽는 SQL, 파라미터 값의 검사 — 커밋 전
 
-태스크 T-20261225-140442-dcc7. P2-06(SQL 정의의 저장)의 뒤쪽이고 P2-06a 의 도메인 규칙을 처음 쓰는 코드다. SQL 정의를 Metadata 저장소에 두고, 저장할 때마다 SQL 을 검사하고, 바뀌지 않는 버전을 하나씩 남긴다. 결정과 까닭은 새 [ADR-039](docs/ADR/ADR-039-sql-definition-storage.md)에 있다. SQL 정의의 HTTP 엔드포인트는 아직 없어서(P2-08) 떠 있는 앱에서 저장을 부르는 곳은 없다. 지금 앱에서 달라지는 것은 스키마 V3, 로거의 고정, SQL 검사기의 고침 하나(「수정」), 그리고 정의가 있을 때의 연결 관리 API 의 두 경우다. 새 라이브러리는 없다: adapter-metadata 가 웹 모듈이 이미 싣는 Jackson(`jackson-databind`)을 직접 선언했고, 버전은 Spring Boot 가 정한다.
+태스크 T-20261226-132223-caa0. Phase 2 의 다섯째 범위 태스크 P2-07(파라미터 값의 검증과 바인딩)을 둘로 나눈 앞쪽이다. 셋을 했다: P2-06b 의 마지막 코드 리뷰가 남긴 것, 검사한 SQL 과 JDBC 드라이버가 보내는 SQL 을 같게 하는 것, 부를 때 준 파라미터의 값을 정의에 대어 보는 것. 새 라이브러리와 마이그레이션은 없다.
+
+**아직 없는 것:** 값은 DB 로 가지 않는다. 값의 검사는 코드와 단위 시험뿐이고 부르는 곳이 없다. 값을 묶어 실행하는 것은 P2-07b, SQL 정의의 관리 API 는 P2-08, 시험 실행의 API 는 P2-09 다. 그래서 지금 떠 있는 앱에서 달라지는 것은 저장소를 `temp_store=MEMORY` 로 여는 것과 그 이름을 설정으로 줄 수 없는 것뿐이다. SQL 검사의 변화는 SQL 을 저장하거나 실행하는 HTTP 가 생길 때 보인다.
+
+##### 주석은 이제 DB 로 가지 않는다
+
+실행할 때 SQL 의 주석을 같은 길이의 공백으로 바꿔서 보낸다(사람의 결정 「주석을 빼고 보내기 (권장)」, 2026-12-27). JDBC 드라이버가 주석을 코드로 만드는 일이 있었기 때문이다(아래 「보안」). 저장한 SQL 에는 주석이 그대로 있다. DB 의 로그와, 실행한 문장을 보여 주는 DB 의 뷰에는 주석이 보이지 않는다. 성능 힌트 `SELECT /*+ … */` 는 남긴다. DB 마다의 규칙은 [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) 「조회 경로와 형식 변환」의 「주석과 힌트」에 있다.
+
+##### 이제 거부하는 맞는 SQL
+
+P2-06b 까지 받던 SQL 가운데 `LEXICAL_ERROR` 로 거부하게 된, DB 에서는 맞는 글이다. JDBC 드라이버가 이런 글을 서버와 다르게 읽거나 고쳐 써서, 검사한 글과 DB 가 받는 글이 달라질 수 있기 때문이다. 힌트의 두 줄은 까닭이 다르다: 남겨서 보내는 주석은 누구에게나 주석 하나여야 하고, 줄 힌트는 말없이 빼면 안 된다. 까닭과 전체 목록은 [ADR-036](docs/ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 13 과 「결과」에 있다.
+
+| DB | 거부하는 글 | 이렇게 쓴다 |
+|---|---|---|
+| MariaDB, Oracle, SQL Server | `{fn NOW()}` 같은 JDBC 이스케이프 (PostgreSQL 은 전부터 거부) | `NOW()`(SQL Server 는 `GETDATE()`, Oracle 은 `SYSDATE`) 처럼 이스케이프 없이 |
+| SQL Server | 여는 중괄호 바로 뒤에 `limit` 이 오는 문자열과 따옴표 식별자: `'{limit: 5}'`, `'{limits: …}'` | 키를 따옴표로 싼 `'{"limit": 5}'` 는 받는다. 아니면 `'{' + 'limit: 5}'` 로 나눈다 |
+| MariaDB, PostgreSQL, Oracle | 내용에 `--`, `/*`, `{`, `}`, 백슬래시, 힌트 안에서 닫히지 않거나 서로 겹친 따옴표(`'`, `"`, `` ` ``)가 있는 힌트: `SELECT /*+ x -- y */ a`, `SELECT /*+ x ' */ a` | 힌트에서 그 글자를 뺀다. 짝이 맞는 따옴표(`INDEX("T" "I")`)는 받는다 |
+| Oracle | 줄 힌트 `SELECT --+ INDEX(t i)` | `SELECT /*+ INDEX(t i) */` |
+| MariaDB | 글 어딘가에 `{` 가 있을 때 힌트에 붙여 쓴 별표: `SELECT /*+ … */* FROM t WHERE j = '{"a": 1}'` | 띄어 쓴다: `/*+ … */ *` |
+| Oracle | `JSON_OBJECT(k : v)`, `JSON_OBJECTAGG('k': v)` | `JSON_OBJECT(k VALUE v)`, `JSON_OBJECTAGG(KEY 'k' VALUE v)`. `JSON_OBJECT('k': v)` 와 `JSON_OBJECT(KEY 'k' : v)` 는 받는다 |
+| Oracle | 접두사가 있는 문자열을 키로 쓰고 콜론을 둔 `JSON_OBJECT(N'id': v)`, `JSON_OBJECT(q'[id]': v)`. 드라이버는 `q'[id]'` 뒤의 콜론을 자리표로 센다. `N'id'` 뒤의 것은 바르게 읽지만 함께 거부한다 | `N'id' VALUE v`, `q'[id]' VALUE v`. 접두사가 없는 `'id': v` 는 받는다 |
+| Oracle | `JSON_OBJECT` 안에서 따옴표로 싼 함수 뒤에 콜론을 쓰는 둘째 키: `JSON_OBJECT('a' VALUE "f"(x), 'k': v, 'm': w)` | `'m' VALUE w` |
+| Oracle | `JSON_OBJECT` 안에서 다른 JSON 을 품은 값(함수나 서브쿼리) 뒤에 콜론을 쓰는 키: `JSON_OBJECT('id': id, 'sum': (SELECT JSON_OBJECT('n': COUNT(*), 'm': MAX(x)) FROM u), 'name': nm)`. 바로 뒤의 첫 키부터 그럴 수 있다 | `'name' VALUE nm` |
+| Oracle | JSON 의 괄호 안(열 `json` 과 쉼표 뒤의 괄호도)에서 `AS` 없는 별칭 `j` 와, `j` 바로 뒤의 파라미터: `json, (SELECT :p j FROM dual)`, `JSON(j, :p)` (`js`, `jso`, `json_` 도) | 다른 별칭이나 `AS "J"`. 바로 뒤에 다른 파라미터가 오지 않으면 `:p AS j` 도 받는다(`:p AS j, :q AS b` 는 거부한다). `JSON(t.j, :p)` |
+| Oracle | 위와 같은 것이 `JSON_OBJECT('a' VALUE NVL(JSON_OBJECT('b' VALUE UPPER(x)), '{}'))` 처럼 값인 함수 안에 다시 JSON 이 있는 글의 뒤에서: `…, :p j`, `… AS j, :p` | 다른 별칭이나 `AS "J"`. `:p AS j` 는 바로 뒤에 다른 파라미터가 오지 않을 때만 받는다 |
+| Oracle | JSON 의 값인 함수의 첫 인자가 열 `analyze` 이고 그 뒤에 파라미터가 있는 글: `JSON_OBJECT('k' VALUE NVL(analyze, :p))` | `"ANALYZE"` |
+| Oracle | `N'가'` 에 붙은 따옴표 별칭과 `=:p` | 띄어 쓴다: `N'가' "이름"`, `N'a' = :p` |
+| Oracle | 작은따옴표를 구분자로 쓴 `q''abc''` | 다른 구분자를 쓴다: `q'[abc]'` |
+| PostgreSQL | 배열 구간 `a[1:n]` (`:n` 이 파라미터의 모양이다) | 띄어 쓴다: `a[1 : n]` |
+| PostgreSQL, Oracle, SQL Server | 키와 값을 붙여 쓴 `JSON_OBJECT('k':v)` (`:v` 가 파라미터의 모양이다) | 띄어 쓴다: `'k': v` |
+| PostgreSQL, SQL Server | 문자열이 아닌 키의 콜론 뒤에, 다른 자리의 파라미터와 이름이 같은 열: `JSON_OBJECT(k : id) … WHERE a = :id` (Oracle 은 이름과 관계없이 위의 줄이 거부한다) | 열을 한정하거나(`k : e.id`) 파라미터의 이름을 바꾼다(`:p_id`). PostgreSQL 은 `k VALUE id` 도. 키가 문자열인 `JSON_OBJECT('id': id) … WHERE a = :id` 와 `JSON_OBJECTAGG('id': id) … WHERE a = :id` 는 받는다 |
+| PostgreSQL, Oracle | 키가 파라미터인 같은 글: `JSON_OBJECT(:k : id) … WHERE a = :id` | `:k VALUE id`, `:k : e.id`, 다른 파라미터 이름 |
+| PostgreSQL | 배열 구간의 같은 글: `a[lo : hi] … WHERE b = :hi`, 콜론 앞이 문자열인 `a['1' : hi] … WHERE b = :hi` 도 | `a[lo : t.hi]`, `a['1' : t.hi]`, 다른 파라미터 이름 |
+
+표의 글은 모두 전의 검사기(b6cd4f6)가 받던 것이고 지금은 거부한다. 고쳐 쓴 글은 지금의 검사기가 받고 실제 드라이버의 클래스도 같게 읽는다. DB 에서 맞는 글이라는 것은 문법에 대한 일반 지식이고 서버로 하나씩 실행해 보지는 않았다.
+
+##### 추가
+
+- 부를 때 준 파라미터의 값을 검사하는 `ParameterResolver`(application)와 그 값들(domain 의 `ParameterInput`, `ResolvedParameter`, `ResolvedParameters`, `ParameterValueException`, `DatabaseValueLimits`). 결정과 까닭은 새 [ADR-040](docs/ADR/ADR-040-parameter-values-and-binding.md)에 있다.
+  - 받는 값은 글, 수(쓴 글 그대로), 참·거짓, null, 목록이다. 읽는 방법은 정의를 저장할 때와 같은 `ParameterDataType.parse` 하나다.
+  - 빠진 값은 기본값을 쓰고, 기본값이 없으면 필수는 오류, 아니면 NULL 이다. 명시적 null 은 기본값을 쓰지 않는다(사람의 결정 R4·Q5).
+  - 한 호출에 묶을 값은 2,000 개, 준 글자는 합쳐서 131,072 자까지다. 둘 다 값을 읽거나 규칙에 대어 보기 전에 센다(BACKLOG P206A-1 완료). 상한 안에서 가장 무거운 호출은 0.37 초였다(개발 머신 하나).
+  - DB 가 담을 수 있는 것보다 정밀한 값은 거부한다(사람의 결정 Q8 「오류로 알리기 (권장)」): Oracle 과 SQL Server 의 38 자리를 넘는 DECIMAL, MariaDB 의 소수점 아래 39째 자리, 초의 소수(MariaDB 와 PostgreSQL 6 자리, SQL Server 7 자리). 같은 까닭으로 UTC 로 바꾸면 1–9999 년을 벗어나는 TIMESTAMP 와 Oracle 의 TIME(NULL 도)도 거부한다. 이 둘은 사람에게 물은 것이 아니라 계획과 Queen 의 정함이다. Oracle 이 NULL 로 읽는 빈 글은 받는다(이것도 그렇다). 표와 피하는 법은 [docs/DATABASE_SUPPORT.md](docs/DATABASE_SUPPORT.md) 「파라미터 값의 한계」에 있다. SQL Server 의 한계는 일반 지식이고 서버로 해 보지 않았다.
+  - 거부는 언제나 `INVALID_PARAMETER`(400)이고 까닭 13 가지와 파라미터의 이름, 목록이면 원소의 자리를 자료로 나른다. 새 오류 코드는 없다. 메시지, `toString`, 로그에 값이 없다.
+- 사람의 결정 넷(Q8–Q11, 2026-12-27)을 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)의 새 AR-20 에 적었다: 너무 정밀한 값은 「오류로 알리기 (권장)」, Oracle 의 BOOLEAN 은 「1과 0으로 보내기 (권장)」, MariaDB 의 TIMESTAMP 는 「서버 시간대로 바꾸기 (권장)」, 드라이버가 코드로 만드는 주석은 「주석을 빼고 보내기 (권장)」. Q9 와 Q10 은 P2-07b 가 만든다.
+
+##### 변경
+
+- 실행하는 SQL 은 원문이 아니라 검사한 글이다: 원문에서 주석만 같은 길이의 공백으로 바꾼 것이고, 주석 안의 줄 바꿈은 남는다. 사람의 결정 R1(2026-12-19)의 「실행하는 SQL 은 원문이다」를 Q11 이 바꿨다. 검사기의 결과 `SqlInspection` 이 그 글을 담고(`executableSql()`) 조회 유스케이스는 그것만 실행기에 준다. 저장하는 것은 원문이다([ADR-036](docs/ADR/ADR-036-sql-inspector-select-only-rules.md) 결정 13).
+  - `SELECT` 바로 뒤의 힌트 `/*+ … */` 는 남긴다. PostgreSQL 은 글의 맨 앞의 것도 남기고, SQL Server 는 남기지 않는다.
+  - 빼면 다르게 읽히는 주석(MariaDB 의 `1--/*c*/2`. 전에도 거부했다), PostgreSQL 에서 빼면 줄 바꿈을 넘어 이어지는 두 문자열 사이의 블록 주석(`'a' /*c*/⏎'b'`. DB 에는 구문 오류인 글이다), 내용에 `--`·`/*`·`{`·`}`·백슬래시·힌트 안에서 닫히지 않거나 서로 겹친 따옴표(`'`, `"`, `` ` ``)가 있는 힌트, Oracle 의 줄 힌트 `--+` 는 거부한다.
+- 검사기가 받던 글 일부를 거부한다(`LEXICAL_ERROR`, ADR-036 결정 13). JDBC 드라이버가 서버와 다르게 읽거나 고쳐 쓰는 글이다. 위의 표 말고도 DB 에서 틀리거나 드문 글이 있다. 이미 저장한 정의도 다시 저장하거나 실행할 때 거부된다.
+  - 네 DB: 코드의 JDBC 이스케이프. `{fn NOW()}` 는 PostgreSQL 밖에서 받던 글이다(`NOW()` 로 쓴다).
+  - SQL Server: 문자열과 따옴표 식별자 안에서 `{` 바로 뒤에 `limit` 이 오는 글. `'{"limit": 5}'` 과 주석 안의 것은 받는다.
+  - Oracle: `N'…'` 에 붙은 따옴표와 파라미터, 홀로 선 콜론(`JSON_OBJECT` 에서 접두사 없이 따옴표로 싼 키나 파라미터인 키 바로 뒤의 것은 받는다), JSON 의 괄호 안의 별칭과 열 `j`, 첫 인자 `analyze`.
+  - 파서가 파라미터로 읽지 않는 `:이름`: `x:a`, `:a:b`, `1:a`, `FROM t:a`, `a[1:n]`, `:a.f`, `JSON_OBJECT('k':v)`. `LIKE:p` 와 `:a::int` 는 받는다.
+- `:이름` 을 `?` 로 바꿀 때 이름이나 문자열이 붙는 자리에 공백 하나를 넣는다. `LIKE:p` 는 `LIKE ?` 가 된다. Oracle 에서는 `?` 바로 뒤에도 공백 하나를 둔다. 드라이버가 번호를 붙일 때 어차피 넣는 공백이다([ADR-037](docs/ADR/ADR-037-named-parameters-and-binding.md) 결정 9).
+- 실행기는 `prepareStatement` 바로 앞에 드라이버가 글을 바꾸는지 보고, 바꾸면 보내지 않고 `SQL_REJECTED` 로 끝낸다. 그때 연결이 끊겼거나 닫혔으면 `CONNECTION_FAILED` 다. Provider 의 훅은 `JdbcProviderSpi.driverKeepsText` 다.
+- 저장소를 `temp_store=MEMORY` 로 연다. 기동할 때 풀 연결마다 확인하고, 다른 값이면 기동을 거부한다. `spring.datasource.hikari.data-source-properties` 로 줄 수 없는 이름에 `temp_store` 가 더해졌다. 대신 SQL 정의를 지우는 동안 지운 이력만큼 네이티브 메모리를 쓴다. 한글 99,000 자인 SQL 의 버전 1 개, 100 개, 1,000 개를 지우는 데 5 ms, 0.2 초, 2.7 초였고 메모리는 1 MB 안팎, 30 MB, 290 MB 가 늘었다(개발 머신 하나, [ADR-039](docs/ADR/ADR-039-sql-definition-storage.md) 결정 6, BACKLOG P206B-3).
+- 사람의 결정 Q7 「바꿀 수 있게 (권장)」(2026-12-26)을 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) AR-19 와 ADR-039 결정 7 에 적었다: 지난 버전만 쓰는 연결은 DB 종류를 바꿀 수 있다. 코드는 그대로다.
+- P2-06b 의 커밋 표시: P2-06b 를 b6cd4f6 (2026-12-26)로 적었다. 공개 저장소의 커밋은 ee552cd(풀 리퀘스트 #4, fast-forward 병합)다. CI 실행 51895029319(풀 리퀘스트)와 51897288575(main)를 BACKLOG CI-1, TEST_PLAN 「CI」, README, [ADR-020](docs/ADR/ADR-020-ci-runs-gate-scripts.md), 아래 P2-06b 의 「남은 것」에 적었다. ARCHITECTURE, ADR 목록, BACKLOG P112F-4 에는 앞의 것만 적었다.
+
+##### 수정
+
+- 저장소의 연결은 커밋이 `SQLException` 이 아닌 것(`RuntimeException`, `Error`)으로 실패해도 롤백한다. 커밋의 실패를 그대로 던지고 롤백의 실패는 거기에 붙인다. 트랜잭션의 시작이 그렇게 실패해도 autocommit 을 되돌린다([ADR-028](docs/ADR/ADR-028-connection-storage.md) 결정 5). 앱에서는 Spring 의 트랜잭션 관리자가 이 갈래에서 이미 롤백하고 있었으므로 답은 달라지지 않는다.
+- 문서의 틀린 곳과 빠진 곳(P2-06b 의 코드 리뷰):
+  - ADR-039 결정 5 와 [docs/ERD.md](docs/ERD.md): 테이블을 새로 만들어 옮길 때 다른 테이블의 트리거도 먼저 지워야 한다(A3-R3). 외래 키를 켠 채로 `database_connection` 을 옮기면 「실패하고 행을 잃지 않는다」고 적었는데, 정의가 없는 저장소에서는 커밋되고 연결의 옵션이 말없이 모두 지워진다(B3-R2). 둘 다 드라이버로 다시 해 보았다.
+  - ADR-039 결정 3, [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 「SQL 정의를 sqlite3 로 고치기」, BACKLOG P206B-2: 쓴 뒤의 `PRAGMA defer_foreign_keys=OFF` 하나만으로도 V3 이 미루는 검사가 버려진다(B3-R1). V3 은 고치지 않는다.
+  - DEPLOYMENT 「지운 글 없애기」와 [docs/SECURITY.md](docs/SECURITY.md): 도구로 지운 값도 `VACUUM` 이 필요하다. 파일이 있는지 먼저 본다(이름이 틀리면 `sqlite3` 가 빈 파일을 만들고 `ok` 라고 답한다). `sqlite3` 3.37 이상이 필요하고, 없는 장비에서 하는 법을 적었다. 정의를 지우는 API 는 P2-08 이 더한다(B3-R3).
+  - 아래 P2-06b 의 머리글에 저장소의 설정과 롤백을 더하고(B3-R6), 통합 시험의 시간을 마지막 코드의 것으로 고쳤다(B3-R7).
+  - DEPLOYMENT 「방법 1」(도는 중의 백업)의 두 명령 앞에도 `test -f` 를 두었다. 데이터 디렉터리의 경로를 잘못 쓰면 빈 백업을 남기고 성공으로 끝났다(해 보았다).
+
+##### 보안
+
+- **SELECT 전용 검사의 우회를 닫았다 (SQL Server, Oracle, MariaDB).** 검사기는 주석을 지나가는데, JDBC 드라이버가 그 주석의 끝을 다르게 읽고 글을 고쳐 보내면 주석 안의 글이 DB 에서 코드가 된다. 주석을 보내지 않아서 닫았다. 주석을 뺀 글에서 드라이버가 다르게 읽는 것은 검사기가 거부하고, 실행기가 보내기 바로 앞에 드라이버의 답을 한 번 더 본다.
+  - SQL Server: 검사기는 `SELECT 1 AS a /* x**{limit 5}/ ; COMMIT; DROP TABLE t --*/` 를 받았는데, mssql-jdbc 13.4.0 은 주석 안의 `{limit 5}` 를 고쳐 쓰며 앞의 `*` 를 지워 `SELECT TOP 5 1 AS a /* x*/ ; COMMIT; DROP TABLE t --*/` 를 보낸다. 뒤의 문장이 코드가 되고, `COMMIT` 이 있으면 rollback 으로도 되돌리지 못한다.
+  - Oracle: ojdbc 23.26.3 은 낱말 `JSON`·`JSON_OBJECT` 뒤의 괄호 안에서, 그리고 괄호가 닫혔다고 보지 않는 동안 그 뒤에서도, 파라미터 뒤에 오는 줄 주석의 `--` 를 다음 줄의 앞 공백 수만큼 지우고 보낸다. `JSON(b || :p -- || f(1)` 다음 줄이 공백 둘로 시작하면 `f(1)` 의 호출이 코드가 된다.
+  - MariaDB: Connector/J 3.5.11 은 이어 붙은 두 주석과 `{…}` 가 있는 글에서 주석의 끝을 지운다. `/*c*//*⏎{fn *}/ , LOAD_FILE('…') /*x*/` 의 `LOAD_FILE` 이 코드가 된다.
+  - 이 우회들은 P2-05 (57ab428 (2026-12-24))에서 검사기가 조회 경로에 붙을 때부터 있었다. 첫째는 P2-07 의 계획이, 나머지는 P2-07a 의 개발과 두 번의 코드 리뷰가 찾았다. SQL 을 받아 실행하는 HTTP 엔드포인트가 아직 없으므로 밖에서 닿을 수 없었다. 서버 없이 드라이버의 클래스로 보았고 실제 서버로는 해 보지 않았다(BACKLOG P207A-3).
+- SQL 정의를 지우는 동안 지운 SQL 이 데이터 디렉터리 밖에 평문으로 쓰이던 것(P2-06b 의 코드 리뷰 A3-R1). SQLite 는 되돌리는 데 쓸 옛 페이지를 운영체제의 임시 디렉터리의 파일에 적고, `secure_delete=ON` 이 그 파일을 이력만큼 키웠다. 이제 메모리에만 둔다. 정의를 지우는 길은 떠 있는 앱에 아직 없었으므로(P2-08) 그렇게 나간 SQL 은 없다.
+
+##### 시험
+
+- `SqliteTransactionBoundaryTest`(커밋의 실패 세 갈래의 롤백, 실패한 롤백이 커밋의 실패를 가리지 않음, 시작의 실패 세 갈래), `SqliteSqlDefinitionSchemaTest`(쓴 뒤의 `OFF` 하나로 버려지는 검사를 알려진 한계로 고정), `StoreRulesTest`, `StoreBootstrapTest`, `MetadataPoolConnectionCheckTest`, `MetadataStartupFailureTest`(`temp_store`). `DeletedTextTest` 는 바꾼 비밀번호의 옛 암호문도 SQLite 의 기본 설정에서는 보인다는 것을 확인한다. 전에는 기본 설정에서도 보이지 않아서, 없다는 단언이 아무것도 말하지 않았다(B3-R5).
+- 주석을 빼고 보내기: `SqlCommentRemovalTest`(주석을 뺀 글, 힌트, 거부), `RunReadOnlyQueryUseCaseTest`(실행기가 받는 것은 검사한 글이다), `SqlInspectionTest`, `SqlDefinitionCatalogTest`(저장하는 것은 원문이다).
+- 드라이버가 읽는 글: `DriverTextCorpusTest`, `SqlLexerDriverTextTest`, `ParameterPlacePropertyTest`(받은 글에서 렉서와 파서의 파라미터의 자리가 같다. 씨앗이 고정된 글 DB 마다 50,000 개), 네 드라이버의 실제 클래스와 견주는 차분 시험(MariaDB, SQL Server, Oracle 은 새 파일. 씨앗이 고정된 글을 MariaDB 와 SQL Server 는 300,000 개씩, PostgreSQL 은 220,000 개, Oracle 은 260,000 개와 JSON 의 자리에 짧은 글을 빠짐없이 늘어놓은 1,143,914 개. 봐주는 예외는 네 DB 모두 없다), `JdbcQueryExecutorTest`(보내기 바로 앞의 확인), `NamedParameterRewriteTest`(넣는 공백).
+- 값의 검사: `ParameterResolverTest`, `ParameterValueLimitsTest`(상한을 넘으면 읽은 값이 0 개다), `ParameterValueNoTextTest`, `ParameterValueExceptionTest`.
+- Oracle 의 통합 시험에서 고정한 줄 하나가 바뀌었다: 따옴표를 구분자로 쓴 `q''…''` 의 검사 결과가 `FORBIDDEN_FUNCTION` 에서 `LEXICAL_ERROR` 가 됐다. 서버가 한 일은 그대로다.
+- 우연히 실패하는 시험 둘을 고쳤다. P1-08b 의 `ConnectionCatalogTest` 는 약 550 번에 한 번 실패했고 2026-12-28 에 그것을 보았다: 목록의 글에 없어야 하는 이름 `b-bad` 가 그 글의 무작위 UUID 안에 나왔다. UUID 에 나올 수 없는 이름으로 바꿨고 단언은 그대로다. 같은 약점을 모든 시험에서 찾아 P1-10 의 `OracleProviderIntegrationTest` 하나를 더 고쳤다: 결과에 없어야 하는 오류 번호가 걸린 시간의 숫자에 나올 수 있어서(어림으로 1,200 번에 한 번, 본 적은 없다) 걸린 시간을 빼고 본다.
+- 통합 시험의 메모리 예산(실행 중인 `sandbox=claude` 컨테이너의 한도 합에 새 2 GiB 를 더한 값의 상한)을 4 GiB 에서 12 GiB 로 올렸다(사람의 결정, 2027-01-01). 데몬을 함께 쓰는 작업들의 공동 한도가 늘었는데 시험은 4 GiB 로 세고 있었다. 마지막 회차의 첫 `integration.sh` 는 그래서 exit 1 이었다(141 건 가운데 138 건 통과, 세 DB 시험 클래스는 시작하지 못했다). 예산이 찼을 때의 메시지는 이제 검사하는 상수에서 숫자를 만든다.
+- 마지막 코드로 돌린 게이트(2027-01-01, macOS arm64 로컬): `build.sh`, `test.sh`(309 초), `lint.sh`, `integration.sh`(413 초, 제한 780 초) 모두 exit 0. runtime 단위 11376(JUnit 파일 177), 통합 252, vitest 44, cargo test 79. 수의 내역은 [docs/TEST_PLAN.md](docs/TEST_PLAN.md) 「테스트 수」에 있다.
+
+##### 남은 것
+
+- P2-07b: 값의 바인딩과 네 DB 의 시험. BACKLOG P207A-1(Oracle 연결에 저장할 수 있지만 부를 수 없는 TIME 파라미터), P207A-2(해 보지 않은 한계와 이른 날짜), P207A-3(우회와 주석을 뺀 글을 실제 서버로 보지 않음), P207A-4(드라이버를 올릴 때 다시 볼 것), P207A-5(거부를 응답에 싣는 모양), P207A-6(드라이버가 바꾼 자리표의 수를 묶을 자리의 수와 견주기), P207A-7(쓴 그대로 가는 힌트).
+
+#### P2-06b SQL 정의의 저장 — b6cd4f6 (2026-12-26)
+
+태스크 T-20261225-140442-dcc7. P2-06(SQL 정의의 저장)의 뒤쪽이고 P2-06a 의 도메인 규칙을 처음 쓰는 코드다. SQL 정의를 Metadata 저장소에 두고, 저장할 때마다 SQL 을 검사하고, 바뀌지 않는 버전을 하나씩 남긴다. 결정과 까닭은 새 [ADR-039](docs/ADR/ADR-039-sql-definition-storage.md)에 있다. SQL 정의의 HTTP 엔드포인트는 아직 없어서(P2-08) 떠 있는 앱에서 저장을 부르는 곳은 없다. 지금 앱에서 달라지는 것은 스키마 V3, 지운 값의 자리를 덮는 저장소의 설정 `secure_delete=ON`(그 이름을 `spring.datasource.hikari.data-source-properties` 로 주면 기동을 거부한다), 커밋이 실패했을 때의 롤백, 로거의 고정, SQL 검사기의 고침 하나(「수정」), 그리고 정의가 있을 때의 연결 관리 API 의 두 경우다. 새 라이브러리는 없다: adapter-metadata 가 웹 모듈이 이미 싣는 Jackson(`jackson-databind`)을 직접 선언했고, 버전은 Spring Boot 가 정한다.
 
 ##### 추가
 
@@ -62,12 +160,13 @@ Phase 2(SQL 저장소)의 범위 작업은 P2-03 부터다. 범위와 통과 기
 - 새 단위 시험 클래스 여덟: `SqlDefinitionInputTest`(상한, 차례, 값마다의 거부), `SqliteSqlDefinitionSchemaTest`(Flyway 가 올린 실제 파일에서 SQL 만으로 거부와 되는 길. 외래 키의 검사를 켜고, 미루고, 버리고, 끈 네 설정에서), `SqliteSqlDefinitionRepositoryTest`(왕복, 버전, 두 저장의 경쟁, 저장과 연결의 삭제·종류 변경의 경쟁, 망가진 행), `ValidationRuleJsonTest`, `SqlDefinitionCatalogTest`(저장의 차례, 검사하는 동안의 변화), `SqlDefinitionCatalogStoreTest`(앱의 빈, 실제 검사기, 실제 파일, 네 DB 종류), `SqlDefinitionNoSqlTextTest`, `DeletedTextTest`(지운 글이 DB 파일과 백업 API 의 사본에 없음). 작은 것 둘이 더 있다: `StoreFailuresTest` 와 `InMemorySqlDefinitionRepositoryTest`(계약 시험).
 - 새 통합 시험 `MetadataV3UpgradeIntegrationTest`: V2 까지의 저장소를 올린다. 있던 행은 그대로이고, 다시 시작하면 아무것도 적용하지 않고, 올린 저장소에 정의를 저장하고 읽으며, 체크섬이 다른 V3 은 포트를 열기 전에 거부한다.
 - `LiteralEndCorpusTest` 가 콜론 뒤의 접두사를 고정한다. `MigrationScriptConventionTest` 는 세미콜론이 든 트리거 본문을 한 문장으로 읽는다. `SqliteTransactionBoundaryTest` 는 쓰기마다 트랜잭션 하나, 읽기마다 문장 하나임을 새 저장소에서도 보고, 커밋이 거부된 뒤에도 저장소에 쓸 수 있음을 본다. `ConnectionAdminApiTest` 는 쓰이는 연결의 409 와 그 순서를 본다.
-- 게이트(macOS arm64 로컬, 2026-12-25): `build.sh` exit 0. `test.sh` exit 0: runtime 단위 10606(JUnit 파일 166 개, 건너뜀 0. P2-06a 의 8525 + domain 91 + application 38 + adapter-metadata 928 + adapter-sql 952 + adapter-web 9 + app 63), vitest 44, cargo test 79(`lib=79`). `integration.sh` exit 0: 통합 250(JUnit 파일 16 개, 실패·오류·건너뜀 0), 445 초(제한 780 초), 원격 방식. `lint.sh` exit 0(spotlessCheck, `docs-check.sh` 포함).
+- 게이트(macOS arm64 로컬, 2026-12-25): `build.sh` exit 0. `test.sh` exit 0: runtime 단위 10606(JUnit 파일 166 개, 건너뜀 0. P2-06a 의 8525 + domain 91 + application 38 + adapter-metadata 928 + adapter-sql 952 + adapter-web 9 + app 63), vitest 44, cargo test 79(`lib=79`). `integration.sh` exit 0: 통합 250(JUnit 파일 16 개, 실패·오류·건너뜀 0), 446 초(제한 780 초. 마지막 코드로 돌린 품질 게이트, 2026-12-26), 원격 방식. `lint.sh` exit 0(spotlessCheck, `docs-check.sh` 포함).
 
 ##### 남은 것
 
 - SQL 정의의 관리 API 와 그 설명(P2-08, BACKLOG P206B-1, P206B-4), 요청의 값의 검증과 바인딩(P2-07, P206A-1), 저장된 SQL 의 실행(P2-09). 저장된 SQL 을 실제 업무 DB 에서 실행한 시험은 없다.
 - 저장소는 저장할 때마다 커지고 버전을 지우는 길은 정의를 지우는 것뿐이다(P206B-3). 외래 키의 검사를 끄거나 버린 도구가 남긴 것(주인 없는 행, 연결을 잃은 정의, 공개하지 않은 정의)은 런타임이 치우지 않는다(P206B-2). 이전 런타임이 V3 저장소를 여는 것을 막지 않는다(P206B-5).
+- 이 태스크는 b6cd4f6 (2026-12-26)로 커밋되어 공개 저장소에 풀 리퀘스트 #4 로 들어갔다(공개 커밋 ee552cd, 2026-12-26, fast-forward 병합). 풀 리퀘스트의 CI 실행 51895029319 는 1회차에 세 작업이 모두 성공했다(gates: runtime 단위 10606(JUnit 파일 166), vitest 44, cargo test 79, 통합 250(16 파일, local, 267 초); macOS vitest 44, cargo test 79; Windows vitest 44, cargo test 41). 병합 뒤 main 의 실행 51897288575 도 1회차에 세 작업이 모두 성공했다(수는 같고 통합 277 초). 그 커밋 표시와 CI 실행은 다음 태스크 P2-07a 가 적었다.
 
 #### P2-06a 저장하는 SQL 정의의 도메인 규칙, SQL 검사기의 줄 바꿈과 탭, P2-05 의 후속 — 361b21b (2026-12-25)
 

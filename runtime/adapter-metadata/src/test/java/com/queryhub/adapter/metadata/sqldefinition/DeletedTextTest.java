@@ -53,6 +53,7 @@ class DeletedTextTest {
           "MARK-parameter-text",
           "qh1.k1.MARKdeleted");
 
+  /** 바꾼 비밀번호의 옛 암호문. 지우기 전에 이미 없어지므로 {@link #DELETED} 와 따로 본다. */
   private static final String REPLACED = "qh1.k1.MARKreplaced";
 
   private static final String KEPT = "MARK-kept";
@@ -74,7 +75,7 @@ class DeletedTextTest {
   @Test
   void withTheDefaultOfSqliteItStaysInBoth() throws Exception {
     for (String file : writeAndDelete("PRAGMA secure_delete = OFF")) {
-      assertThat(textsIn(file)).contains(KEPT).containsAll(DELETED);
+      assertThat(textsIn(file)).contains(KEPT, REPLACED).containsAll(DELETED);
     }
   }
 
@@ -105,9 +106,12 @@ class DeletedTextTest {
 
       ConnectionId kept = new ConnectionId("kept");
       ConnectionId gone = new ConnectionId("gone");
-      connections.insert(kept, connection("kept", "qh1.k1.kept"));
+      // 새 값은 옛 값보다 훨씬 길고, 옛 행은 페이지에 마지막으로 쓴 행이 아니다. 그렇지 않으면 SQLite 가 새 행을 옛 행의 자리에 겹쳐 쓸 수 있고, 그러면
+      // 이 설정이 없어도 옛 값이 안 보인다.
       connections.insert(gone, connection("gone", REPLACED));
-      connections.replaceEncryptedPassword(gone, 1, REPLACED, "qh1.k1.MARKdeleted");
+      connections.insert(kept, connection("kept", "qh1.k1.kept"));
+      connections.replaceEncryptedPassword(
+          gone, 1, REPLACED, "qh1.k1.MARKdeleted" + "x".repeat(500));
       definitions.create(new SqlDefinitionId("kept"), DatabaseType.POSTGRESQL, kept(kept));
       SqlDefinitionId id = new SqlDefinitionId("gone");
       definitions.create(id, DatabaseType.POSTGRESQL, content(gone, 100_000));

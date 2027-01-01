@@ -51,8 +51,8 @@ import org.testcontainers.DockerClientFactory;
  * <p>이 클래스가 Docker 에 하는 일은 목록, inspect, {@code docker info}(데몬의 시각), 그리고 이 프로젝트의 샌드박스 컨테이너(라벨과 이름
  * 앞부분이 맞는 것)를 지우는 것뿐이다.
  *
- * <p>남은 경쟁 (P1-12f 리뷰 A-R10): 예산 검사는 「검사한 뒤 만든다」라서, 두 JVM 이 같은 순간에 검사하면 둘 다 통과해 합계가 잠시 4 GiB 를 넘을 수
- * 있다 (예: 6 GiB). 데몬 쪽에 잠금이 없어 이 시험이 막을 수 없다.
+ * <p>남은 경쟁 (P1-12f 리뷰 A-R10): 예산 검사는 「검사한 뒤 만든다」라서, 두 JVM 이 같은 순간에 검사하면 둘 다 통과해 합계가 잠시 12 GiB 를 넘을
+ * 수 있다 (두 실행이면 14 GiB 까지). 데몬 쪽에 잠금이 없어 이 시험이 막을 수 없다.
  */
 final class SandboxContainers {
 
@@ -62,6 +62,23 @@ final class SandboxContainers {
   private static final Duration BUDGET_POLL = Duration.ofSeconds(5);
 
   private SandboxContainers() {}
+
+  /** 예산이 찼을 때의 메시지. 숫자는 검사하는 상수에서 만든다. {@code limits} 는 막는 컨테이너의 이름과 한도다. */
+  static String budgetFull(Map<String, Long> limits) {
+    String perContainer = gib(DockerSandbox.MEMORY_BYTES);
+    return "샌드박스 메모리 예산("
+        + gib(DockerSandbox.BUDGET_BYTES)
+        + ")이 찼다. 새 컨테이너("
+        + perContainer
+        + ")를 만들지 않는다. 실행 중인 sandbox=claude 컨테이너의 한도 (0 은 한도 없음, "
+        + perContainer
+        + " 로 센다): "
+        + limits;
+  }
+
+  private static String gib(long bytes) {
+    return bytes / (1024L * 1024 * 1024) + " GiB";
+  }
 
   /** 컨테이너를 만들 때 데몬에 묻는 일. 시험({@code SandboxContainersTest})은 Docker 없는 가짜를 준다. */
   interface Daemon {
@@ -75,7 +92,7 @@ final class SandboxContainers {
     /** 실행 중인 컨테이너가 데몬에서 연 호스트 포트 (PublicPort). */
     Set<Integer> publishedHostPorts();
 
-    /** 실행 중인 샌드박스 컨테이너의 한도 합에 2 GiB 를 더해 4 GiB 이하가 될 때까지 기다린다. 기다린 끝에도 넘으면 실패한다. */
+    /** 실행 중인 샌드박스 컨테이너의 한도 합에 2 GiB 를 더해 12 GiB 이하가 될 때까지 기다린다. 기다린 끝에도 넘으면 실패한다. */
     void awaitMemoryBudget();
 
     /**
@@ -516,10 +533,7 @@ final class SandboxContainers {
         synchronized (this) {
           if (budgetExhausted || System.nanoTime() - deadline >= 0) {
             budgetExhausted = true;
-            throw new IllegalStateException(
-                "샌드박스 메모리 예산(4 GiB)이 찼다. 새 컨테이너(2 GiB)를 만들지 않는다. 실행 중인 sandbox=claude 컨테이너의 한도"
-                    + " (0 은 한도 없음, 2 GiB 로 센다): "
-                    + limits);
+            throw new IllegalStateException(budgetFull(limits));
           }
         }
         try {

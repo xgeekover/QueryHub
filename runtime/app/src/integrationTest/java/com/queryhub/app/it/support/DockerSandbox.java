@@ -40,7 +40,7 @@ import java.util.random.RandomGenerator;
  *   <li>이름, 라벨, 한도: 두 방식 모두 {@code sbx-queryhub-it-<db>-<16 진 8 자>}, 라벨 {@code sandbox=claude},
  *       프로젝트 라벨, 만든 JVM 의 라벨, 2 GiB 메모리, CPU 2 개 (Queen 결정 A1).
  *   <li>예산 ({@link #budgetAllows}): 실행 중인 {@code sandbox=claude} 컨테이너의 메모리 한도 합에 새 컨테이너의 2 GiB 를 더해
- *       4 GiB 이하일 때만 만든다. 한도가 없는 컨테이너는 2 GiB 로 센다 (Queen 결정 A2).
+ *       12 GiB 이하일 때만 만든다. 한도가 없는 컨테이너는 2 GiB 로 센다 (규칙은 Queen 결정 A2, 12 GiB 는 사람의 결정 2027-01-01).
  *   <li>바인딩 충돌 ({@link #isBindConflict}, {@link #startWithBindRetry}): 원인 사슬의 「port is already
  *       allocated」, 「address already in use」만 새 포트와 새 이름으로 다시 띄운다 (모두 3 번까지). 다른 실패는 다시 하지 않는다.
  *   <li>청소 ({@link #shouldSweep}): 샌드박스 라벨, 프로젝트 라벨, 이름 앞부분이 모두 맞고, 만든 JVM 이 이 호스트에서 이미 끝났고 15 분 이상
@@ -134,8 +134,8 @@ public final class DockerSandbox {
   /** {@code --cpus 2}. */
   public static final long NANO_CPUS = 2_000_000_000L;
 
-  /** 실행 중인 샌드박스 컨테이너 한도의 합 (새 컨테이너 포함)의 상한. */
-  public static final long BUDGET_BYTES = 4L * 1024 * 1024 * 1024;
+  /** 실행 중인 샌드박스 컨테이너 한도의 합 (새 컨테이너 포함)의 상한. 모든 프로젝트의 컨테이너를 함께 센다. */
+  public static final long BUDGET_BYTES = 12L * 1024 * 1024 * 1024;
 
   /** 바인딩 충돌 때 컨테이너 기동을 모두 몇 번까지 하는가. */
   public static final int MAX_START_ATTEMPTS = 3;

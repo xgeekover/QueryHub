@@ -166,7 +166,11 @@ class SqlLexerNameRulesTest {
       NamedParameterSql parsed = parse(type, sql);
 
       assertThat(parsed.occurrences()).as("%s %s", type, sql).isEmpty();
-      assertThat(parsed.findings()).as("%s %s", type, sql).isEmpty();
+      // P2-07a: ojdbc 는 := 밖의 홀로 선 콜론을 이름 붙은 자리표의 시작으로 읽을 수 있다 (SqlLexerDriverTextTest).
+      boolean ambiguous = type == DatabaseType.ORACLE && !sql.contains(":=");
+      assertThat(kinds(parsed))
+          .as("%s %s", type, sql)
+          .isEqualTo(ambiguous ? List.of(SqlLexFindingKind.AMBIGUOUS_QUOTE) : List.of());
     }
   }
 

@@ -8,11 +8,9 @@ import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.ParameterName;
 import com.queryhub.domain.sql.SqlRejectionReason;
 import com.queryhub.domain.sqldefinition.SqlDefinitionContent;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -53,31 +51,32 @@ class SqlInspectionTest {
     assertThat(SqlDefinitionContent.MAX_SQL_LENGTH).isEqualTo(SqlInspector.MAX_SQL_LENGTH);
   }
 
-  /** SQL 을 담을 자리가 없다: 문자열 필드, 문자열을 돌려주는 메서드(toString 밖), 문자열을 받는 생성자·팩토리가 없다. */
+  /** 글을 담는 자리는 실행할 글 하나뿐이다 (P2-07a): 필드 하나와 그것을 돌려주는 메서드 하나. 원문을 담을 자리는 없다. */
   @Test
-  void anInspectionHasNoStringTypedSqlComponentOrAccessor() {
+  void theOnlyTextOfAnInspectionIsTheExecutableSql() {
     List<Class<?>> textTypes = List.of(String.class, CharSequence.class, char[].class);
 
-    for (Field field : SqlInspection.class.getDeclaredFields()) {
-      if (!Modifier.isStatic(field.getModifiers())) {
-        assertThat(textTypes).as(field.getName()).doesNotContain(field.getType());
-      }
-    }
-    List<String> textMethods = new ArrayList<>();
-    for (Method method : SqlInspection.class.getMethods()) {
-      if (textTypes.contains(method.getReturnType())) {
-        textMethods.add(method.getName());
-      }
-      if (Modifier.isStatic(method.getModifiers())) {
-        assertThat(method.getParameterTypes())
-            .as(method.getName())
-            .doesNotContainAnyElementsOf(textTypes);
-      }
-    }
-    assertThat(textMethods).containsExactly("toString");
-    for (Constructor<?> constructor : SqlInspection.class.getDeclaredConstructors()) {
-      assertThat(constructor.getParameterTypes()).doesNotContainAnyElementsOf(textTypes);
-    }
+    assertThat(SqlInspection.class.getDeclaredFields())
+        .filteredOn(field -> !Modifier.isStatic(field.getModifiers()))
+        .filteredOn(field -> textTypes.contains(field.getType()))
+        .extracting(Field::getName)
+        .containsExactly("executableSql");
+    assertThat(SqlInspection.class.getMethods())
+        .filteredOn(method -> textTypes.contains(method.getReturnType()))
+        .extracting(Method::getName)
+        .containsExactlyInAnyOrder("toString", "executableSql");
+  }
+
+  @Test
+  void anAcceptCarriesTheExecutableSqlAndARejectHasNone() {
+    assertThat(SqlInspection.accept(List.of(), "SELECT 1").executableSql()).isEqualTo("SELECT 1");
+    SqlInspection rejected = SqlInspection.reject(SqlRejectionReason.NOT_SELECT);
+    assertThatThrownBy(rejected::executableSql)
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasMessage(SqlInspection.REJECTED);
+    assertThatThrownBy(() -> SqlInspection.accept(List.of(), null))
+        .isExactlyInstanceOf(NullPointerException.class)
+        .hasMessage(SqlInspection.EXECUTABLE_SQL_REQUIRED);
   }
 
   @Test
@@ -91,7 +90,7 @@ class SqlInspectionTest {
     assertThat(accepted.hasFindings()).isFalse();
     assertThat(rejected.hasFindings()).isTrue();
 
-    SqlInspection accept = SqlInspection.accept(accepted.parameterNames());
+    SqlInspection accept = SqlInspection.accept(accepted.parameterNames(), acceptedSql);
     SqlInspection reject = SqlInspection.reject(SqlRejectionReason.POSITIONAL_PARAMETER);
 
     assertThat(accept.toString())
@@ -107,7 +106,7 @@ class SqlInspectionTest {
     NamedParameterSql parsed =
         NamedParameterSql.parse(DatabaseType.MSSQL, "SELECT :b, :a, :b FROM t WHERE c IN (:ids)");
 
-    SqlInspection inspection = SqlInspection.accept(parsed.parameterNames());
+    SqlInspection inspection = SqlInspection.accept(parsed.parameterNames(), parsed.sql());
 
     assertThat(inspection.verdict()).isEqualTo(SqlInspection.Verdict.ACCEPT);
     assertThat(inspection.accepted()).isTrue();
@@ -117,7 +116,7 @@ class SqlInspectionTest {
         .containsExactly("b", "a", "ids");
     assertThatThrownBy(() -> inspection.parameterNames().clear())
         .isInstanceOf(UnsupportedOperationException.class);
-    assertThat(SqlInspection.accept(List.of()).parameterNames()).isEmpty();
+    assertThat(SqlInspection.accept(List.of(), "").parameterNames()).isEmpty();
   }
 
   @Test
@@ -139,11 +138,11 @@ class SqlInspectionTest {
     assertThatThrownBy(() -> SqlInspection.reject(null))
         .isExactlyInstanceOf(NullPointerException.class)
         .hasMessage("reason");
-    assertThatThrownBy(() -> SqlInspection.accept(null))
+    assertThatThrownBy(() -> SqlInspection.accept(null, ""))
         .isExactlyInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> SqlInspection.accept(Arrays.asList(name, null)))
+    assertThatThrownBy(() -> SqlInspection.accept(Arrays.asList(name, null), ""))
         .isExactlyInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> SqlInspection.accept(List.of(name, new ParameterName(MARKER))))
+    assertThatThrownBy(() -> SqlInspection.accept(List.of(name, new ParameterName(MARKER)), ""))
         .isExactlyInstanceOf(IllegalArgumentException.class)
         .hasMessage(SqlInspection.DUPLICATE_PARAMETER_NAME)
         .message()
@@ -154,10 +153,13 @@ class SqlInspectionTest {
   void inspectionsWithTheSameValuesAreEqual() {
     List<ParameterName> names = List.of(new ParameterName("a"), new ParameterName("b"));
 
-    assertThat(SqlInspection.accept(names))
-        .isEqualTo(SqlInspection.accept(List.of(new ParameterName("a"), new ParameterName("b"))))
-        .hasSameHashCodeAs(SqlInspection.accept(names))
-        .isNotEqualTo(SqlInspection.accept(List.of(new ParameterName("b"), new ParameterName("a"))))
+    assertThat(SqlInspection.accept(names, "x"))
+        .isEqualTo(
+            SqlInspection.accept(List.of(new ParameterName("a"), new ParameterName("b")), "x"))
+        .hasSameHashCodeAs(SqlInspection.accept(names, "x"))
+        .isNotEqualTo(
+            SqlInspection.accept(List.of(new ParameterName("b"), new ParameterName("a")), "x"))
+        .isNotEqualTo(SqlInspection.accept(names, "y"))
         .isNotEqualTo(SqlInspection.reject(SqlRejectionReason.NOT_SELECT));
     assertThat(SqlInspection.reject(SqlRejectionReason.NOT_SELECT))
         .isEqualTo(SqlInspection.reject(SqlRejectionReason.NOT_SELECT))

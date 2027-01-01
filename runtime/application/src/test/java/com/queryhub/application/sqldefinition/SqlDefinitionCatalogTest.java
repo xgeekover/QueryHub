@@ -133,6 +133,20 @@ class SqlDefinitionCatalogTest {
         .isEqualTo(new SqlDefinitionVersion(1, created.content(), created.createdAt()));
   }
 
+  /** P2-07a (Q11): 저장하는 것은 받은 원문이다. 검사기가 돌려준 실행할 글(주석을 뺀 것)은 저장하지 않는다. */
+  @Test
+  void theOriginalWithItsCommentsIsStoredAndNotTheExecutableText() {
+    String sql = "SELECT a /* why */ -- where\n  FROM t /*+ x */";
+
+    SqlDefinition created = catalog.create(input("commented", "pg", sql));
+
+    assertThat(inspector.sqls).last().isEqualTo(sql);
+    assertThat(NamedParameterSql.parse(DatabaseType.POSTGRESQL, sql).sqlWithoutComments())
+        .doesNotContain("why", "where");
+    assertThat(created.content().sql()).isEqualTo(sql);
+    assertThat(catalog.get(created.id()).content().sql()).isEqualTo(sql);
+  }
+
   /** 설명이나 켜짐만 바뀌어도, 아무것도 바뀌지 않아도 검사하고 버전이 하나 는다. */
   @Test
   void everyUpdateIsInspectedWithTheTypeOfItsConnection() {
@@ -302,7 +316,7 @@ class SqlDefinitionCatalogTest {
     IllegalStateException broken = new IllegalStateException();
     inspector.answer = (type, sql) -> null;
     assertThatThrownBy(() -> catalog.create(input)).isInstanceOf(NullPointerException.class);
-    inspector.answer = (type, sql) -> SqlInspection.accept(List.of());
+    inspector.answer = (type, sql) -> SqlInspection.accept(List.of(), sql);
     assertThatThrownBy(() -> catalog.create(input)).isInstanceOf(IllegalStateException.class);
     inspector.answer =
         (type, sql) -> {
@@ -399,7 +413,7 @@ class SqlDefinitionCatalogTest {
     inspector.answer =
         (type, sql) ->
             type == DatabaseType.POSTGRESQL
-                ? SqlInspection.accept(List.of())
+                ? SqlInspection.accept(List.of(), sql)
                 : SqlInspection.reject(SqlRejectionReason.PARSE_FAILED);
     for (ThrowingCallable save : saves("pg")) {
       connections.replaceValues(PG, connection("pg", "POSTGRESQL", true));
@@ -706,7 +720,7 @@ class SqlDefinitionCatalogTest {
               ? SqlInspection.reject(SqlRejectionReason.NOT_SELECT)
               : read.hasFindings()
                   ? SqlInspection.reject(SqlRejectionReason.POSITIONAL_PARAMETER)
-                  : SqlInspection.accept(read.parameterNames());
+                  : SqlInspection.accept(read.parameterNames(), read.sqlWithoutComments());
         };
 
     /** 다음 검사 하나를 하는 동안 일어나는 일. */

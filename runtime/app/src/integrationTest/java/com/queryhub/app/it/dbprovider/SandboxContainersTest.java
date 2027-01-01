@@ -512,6 +512,15 @@ class SandboxContainersTest {
         .isInstanceOf(IllegalStateException.class);
   }
 
+  /** 메시지의 숫자는 검사하는 상한과 같고, 막는 컨테이너와 그 한도를 말한다. */
+  @Test
+  void theBudgetMessageNamesTheCheckedLimitAndTheContainersInTheWay() {
+    assertThat(SandboxContainers.budgetFull(Map.of("/sbx-other", 11_811_160_064L)))
+        .isEqualTo(
+            "샌드박스 메모리 예산(12 GiB)이 찼다. 새 컨테이너(2 GiB)를 만들지 않는다. 실행 중인 sandbox=claude"
+                + " 컨테이너의 한도 (0 은 한도 없음, 2 GiB 로 센다): {/sbx-other=11811160064}");
+  }
+
   /** 리뷰 A2-R3: 성공한 기동 뒤 앞선 시도의 컨테이너를 지우지 못해도 기동은 성공이다. 상태 번호만 담은 {@code cleanup-skip} 한 줄을 남긴다. */
   @Test
   void aCleanupFailureAfterASuccessfulStartIsOnlyAWarning() {

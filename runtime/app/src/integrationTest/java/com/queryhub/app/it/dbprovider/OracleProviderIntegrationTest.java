@@ -700,6 +700,9 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
         "SELECT CASE WHEN BFILENAME('QH_NO_DIR', 'qh.txt') IS NULL THEN 0 ELSE 1 END FROM dual");
   }
 
+  // P2-07a: 따옴표를 구분자로 쓴 q'' 줄의 검사 결과는 FORBIDDEN_FUNCTION 에서 LEXICAL_ERROR 가 되었다. ojdbc 가 그 글을 다르게
+  // 읽을 수 있어
+  // 렉서가 먼저 거부한다. 서버가 한 일(runs)은 그대로다.
   @Override
   String expectedAssumptions() {
     return """
@@ -722,7 +725,7 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
         text q'{ first closer: runs | FORBIDDEN_FUNCTION
         text q'< first closer: runs | FORBIDDEN_FUNCTION
         text q'! first closer: runs | FORBIDDEN_FUNCTION
-        text q'' first closer: runs | FORBIDDEN_FUNCTION
+        text q'' first closer: runs | LEXICAL_ERROR
         text q'[ one string: hidden | ACCEPT
         text nq'[ first closer: runs | FORBIDDEN_FUNCTION
         text /*+ */: hidden | ACCEPT
@@ -1057,7 +1060,8 @@ class OracleProviderIntegrationTest extends DatabaseProviderContainerTest {
       }
       assertThat(result.failureKind()).as("%s: %s", c.what(), result).isEqualTo(c.kind());
       assertThat(result.message()).isEqualTo(c.kind().message(null));
-      assertThat(result.toString() + result.message())
+      // 걸린 시간은 뺀다: PT0.101734S 처럼 잰 숫자에 오류 번호와 같은 숫자가 우연히 이어질 수 있다.
+      assertThat(result.toString().replace(result.elapsed().toString(), "") + result.message())
           .as("결과에 오류 번호가 없다")
           .doesNotContain(String.valueOf(c.code()));
       assertThat(logs).as("공통 실패 로그").contains("vendorCode=" + c.code());

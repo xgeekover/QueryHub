@@ -448,6 +448,42 @@ public final class OracleJdbcProvider implements JdbcProviderSpi {
     return StandardFailureClassifier.classify(failure);
   }
 
+  /**
+   * ojdbc 23.26.3 은 자리표 {@code ?} 를 {@code :1 } 처럼 번호와 공백 하나로 바꾸고 바로 뒤의 공백 글자들을 지운다. 이것만 되돌려 견준다:
+   * 자리표는 코드에 있으므로 뒤의 공백이 하나로 줄어도 문장의 뜻은 같다. 드라이버는 주석의 {@code --} 나 이름의 글자를 지우는 일도 있어서 ({@code
+   * com.queryhub.domain.sql} 의 렉서가 먼저 거부한다) 공백이 아닌 글자는 하나도 달라서는 안 된다.
+   */
+  @Override
+  public boolean driverKeepsText(String sql, String nativeSql) {
+    int marker = 1;
+    int at = 0;
+    int i = 0;
+    while (i < sql.length()) {
+      char c = sql.charAt(i);
+      String numbered = ":" + marker + " ";
+      if (at < nativeSql.length() && nativeSql.charAt(at) == c) {
+        i++;
+        at++;
+      } else if (c == '?' && nativeSql.startsWith(numbered, at)) {
+        i++;
+        at += numbered.length();
+        marker++;
+        while (i < sql.length()
+            && isBlank(sql.charAt(i))
+            && (at >= nativeSql.length() || nativeSql.charAt(at) != sql.charAt(i))) {
+          i++;
+        }
+      } else {
+        return false;
+      }
+    }
+    return at == nativeSql.length();
+  }
+
+  private static boolean isBlank(char c) {
+    return Character.isWhitespace(c) || Character.isSpaceChar(c);
+  }
+
   private static boolean isConnectFailure(SQLException failure) {
     return !StandardFailureClassifier.hasCause(failure, SSLException.class)
         && (StandardFailureClassifier.hasCause(failure, ConnectException.class)

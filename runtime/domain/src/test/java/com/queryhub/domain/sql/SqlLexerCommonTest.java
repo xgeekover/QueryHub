@@ -200,7 +200,8 @@ class SqlLexerCommonTest {
             SqlLexFindingKind.INVALID_QUOTE_DELIMITER,
             SqlLexFindingKind.AMBIGUOUS_QUOTE,
             SqlLexFindingKind.UNPAIRED_SURROGATE,
-            SqlLexFindingKind.AMBIGUOUS_COMMENT_END);
+            SqlLexFindingKind.AMBIGUOUS_COMMENT_END,
+            SqlLexFindingKind.COMMENT_NOT_REMOVABLE);
   }
 
   // ---- P2-04 AC1 (C3-R1): 짝이 맞지 않는 서로게이트 ----

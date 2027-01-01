@@ -123,8 +123,9 @@ class SqlLexerLineCommentEndTest {
       assertThat(parsed.occurrences()).as(label).isEmpty();
       if (type == DatabaseType.POSTGRESQL) {
         assertThat(parsed.findings()).as(label).isEmpty();
-        // 주석 하나와 그 뒤의 LF 가 공백 하나씩이다.
-        assertThat(parsed.parserView().text()).as(label).isEqualTo("SELECT 1   FROM t");
+        // 주석은 같은 길이의 공백, 그 뒤의 LF 는 공백 하나다.
+        String blanks = " ".repeat(sql.indexOf('\n') + 1 - "SELECT 1 ".length());
+        assertThat(parsed.parserView().text()).as(label).isEqualTo("SELECT 1 " + blanks + "FROM t");
       } else {
         assertThat(kinds(parsed))
             .as(label)
@@ -165,7 +166,7 @@ class SqlLexerLineCommentEndTest {
       }
     }
     assertThat(parse(type, "SELECT 1 -- x\r\n, f(1)").parserView().text())
-        .isEqualTo("SELECT 1    , f(1)");
+        .isEqualTo("SELECT 1       , f(1)");
   }
 
   @Test
@@ -245,7 +246,7 @@ class SqlLexerLineCommentEndTest {
     }
     assertThat(parse(DatabaseType.MARIADB, "SELECT 1 --").findings()).isEmpty();
     assertThat(parse(DatabaseType.MARIADB, "SELECT 1 --").parserView().text())
-        .isEqualTo("SELECT 1  ");
+        .isEqualTo("SELECT 1   ");
     // 그 밖의 ASCII 글자 앞의 -- 는 코드다.
     assertThat(names(parse(DatabaseType.MARIADB, "SELECT 1 --:x"))).containsExactly("x");
     // CR 도 주석을 연다. 그 CR 은 주석 안의 홀로 선 CR 이다.

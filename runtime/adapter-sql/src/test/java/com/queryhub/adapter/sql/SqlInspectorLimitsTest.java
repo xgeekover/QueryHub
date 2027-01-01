@@ -180,7 +180,7 @@ class SqlInspectorLimitsTest {
             CCJSqlParserUtil::newParser,
             afterStarted::incrementAndGet);
     assertThat(after.inspect(DatabaseType.ORACLE, "SELECT 1 FROM dual"))
-        .isEqualTo(SqlInspection.accept(List.of()));
+        .isEqualTo(SqlInspection.accept(List.of(), "SELECT 1 FROM dual"));
     assertThat(afterStarted).hasValue(1);
     assertThat(ninthStarted).hasValue(0);
   }

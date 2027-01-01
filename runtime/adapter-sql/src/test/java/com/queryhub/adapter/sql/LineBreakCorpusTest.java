@@ -3,6 +3,7 @@ package com.queryhub.adapter.sql;
 import static com.queryhub.adapter.sql.InspectorCorpus.INSPECTOR;
 import static com.queryhub.adapter.sql.InspectorCorpus.accept;
 import static com.queryhub.adapter.sql.InspectorCorpus.reject;
+import static com.queryhub.adapter.sql.InspectorCorpus.withoutText;
 import static com.queryhub.domain.sql.SqlRejectionReason.DATA_MODIFYING_CTE;
 import static com.queryhub.domain.sql.SqlRejectionReason.FORBIDDEN_FUNCTION;
 import static com.queryhub.domain.sql.SqlRejectionReason.LEXICAL_ERROR;
@@ -24,6 +25,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -37,7 +39,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  *
  * <p>JSqlParser 5.4 는 이어진 LF 셋과, 앞뒤가 LF 인 {@code GO} 와 {@code /} 를 {@code ;} 와 같은 구분자로 읽는다 ({@code
  * JSqlParserContractTest}). 네 DB 의 서버에는 그런 구분자가 없다. {@code GO} 와 줄 하나의 {@code /} 는 클라이언트 도구의 명령이다.
- * 파서용 글은 코드의 LF, CR, 탭을 공백으로 바꾸므로, 검사기의 답은 한 줄에 공백으로 쓴 같은 글의 답과 같다. 실행하는 SQL 은 원문이다.
+ * 파서용 글은 코드의 LF, CR, 탭을 공백으로 바꾸므로, 검사기의 답은 한 줄에 공백으로 쓴 같은 글의 답과 같다. 파서용 글은 실행하지 않는다.
  */
 class LineBreakCorpusTest {
 
@@ -307,9 +309,16 @@ class LineBreakCorpusTest {
   private static final List<Pattern> EXCEPTIONS = List.of(Pattern.compile("WITH\\s{2,}TIES"));
 
   /**
+   * 줄 바꿈이 있는지에 답이 달린 자리: PostgreSQL 의 서버는 줄 바꿈을 넘어 두 문자열을 하나로 잇는다. 사이에 블록 주석이 있으면 줄 바꿈이 있는 글만
+   * {@code LEXICAL_ERROR} 다 (P2-07a, review A3-R1, {@code COMMENT_NOT_REMOVABLE}).
+   */
+  private static final Pattern STRINGS_AROUND_A_BLOCK_COMMENT =
+      Pattern.compile("'(\\s*/\\*[^*]*\\*/\\s*)'");
+
+  /**
    * 말뭉치의 모든 글(받는 것과 거부하는 것)에서 코드의 공백 하나하나를 줄 바꿈이나 탭으로 바꾼 글의 답이 원래 글의 답과 같다. 줄 바꿈이나 탭이 이미 든 글은 반대로
    * 공백으로도 바꾼다. 문자열, 주석, 따옴표 식별자 안의 것과 줄 주석을 여닫는 것은 바꾸지 않는다 ({@link #isInCode}). 예외는 {@link
-   * #EXCEPTIONS} 뿐이다.
+   * #EXCEPTIONS} 와 {@link #STRINGS_AROUND_A_BLOCK_COMMENT} 뿐이다.
    */
   @Test
   void lineBreaksAndTabsBetweenTokensNeverChangeTheAnswer() {
@@ -317,8 +326,9 @@ class LineBreakCorpusTest {
     int accepted = 0;
     List<String> different = new ArrayList<>();
     Set<Pattern> exceptionsSeen = new HashSet<>();
+    int joinedStrings = 0;
     for (Text text : corpus()) {
-      SqlInspection expected = INSPECTOR.inspect(text.type(), text.sql());
+      SqlInspection expected = withoutText(INSPECTOR.inspect(text.type(), text.sql()));
       boolean[] inCode = isInCode(text.type(), text.sql());
       for (String gap : GAPS) {
         String other = withGaps(text.sql(), inCode, gap);
@@ -326,7 +336,7 @@ class LineBreakCorpusTest {
           continue;
         }
         compared++;
-        SqlInspection actual = INSPECTOR.inspect(text.type(), other);
+        SqlInspection actual = withoutText(INSPECTOR.inspect(text.type(), other));
         accepted += actual.accepted() ? 1 : 0;
         if (actual.equals(expected)) {
           continue;
@@ -335,6 +345,10 @@ class LineBreakCorpusTest {
             EXCEPTIONS.stream().filter(pattern -> pattern.matcher(other).find()).findFirst();
         if (exception.isPresent() && actual.equals(SqlInspection.reject(PARSE_FAILED))) {
           exceptionsSeen.add(exception.get());
+        } else if (text.type() == PG
+            && isRefusedOnlyForJoinedStrings(text.sql(), expected)
+            && isRefusedOnlyForJoinedStrings(other, actual)) {
+          joinedStrings++;
         } else {
           different.add(text.type() + " " + visible(other) + ": " + expected + " -> " + actual);
         }
@@ -342,8 +356,18 @@ class LineBreakCorpusTest {
     }
     assertThat(different).isEmpty();
     assertThat(exceptionsSeen).containsExactlyInAnyOrderElementsOf(EXCEPTIONS);
+    assertThat(joinedStrings).isPositive();
     assertThat(compared).isGreaterThan(8_000);
     assertThat(accepted).isGreaterThan(2_000);
+  }
+
+  /** 두 문자열 사이의 블록 주석 곁에 줄 바꿈이 있으면 LEXICAL_ERROR 이고 없으면 받은 글이면 true. */
+  private static boolean isRefusedOnlyForJoinedStrings(String sql, SqlInspection inspection) {
+    Matcher strings = STRINGS_AROUND_A_BLOCK_COMMENT.matcher(sql);
+    return strings.find()
+        && (strings.group(1).matches("(?s).*[\n\r].*")
+            ? inspection.equals(SqlInspection.reject(LEXICAL_ERROR))
+            : inspection.accepted());
   }
 
   /** {@link #EXCEPTIONS} 의 글: 한 줄로 쓴 것과 줄을 바꾼 것. */
@@ -353,7 +377,7 @@ class LineBreakCorpusTest {
     for (String gap : List.of(" ", "\n", "\r", "\t")) {
       assertThat(INSPECTOR.inspect(MS, ties.replace("{gap}", gap)))
           .as(visible(gap))
-          .isEqualTo(SqlInspection.accept(List.of()));
+          .isEqualTo(SqlInspection.accept(List.of(), ties.replace("{gap}", gap)));
     }
     for (String gap : List.of("  ", "\t\t", "\r\n", "\n\n\n")) {
       assertThat(INSPECTOR.inspect(MS, ties.replace("{gap}", gap)))

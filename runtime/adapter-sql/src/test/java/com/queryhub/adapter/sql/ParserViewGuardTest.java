@@ -7,12 +7,20 @@ import com.queryhub.domain.connection.DatabaseType;
 import com.queryhub.domain.sql.NamedParameterSql;
 import com.queryhub.domain.sql.SqlParserView;
 import com.queryhub.domain.sql.SqlRejectionReason;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import net.sf.jsqlparser.expression.JdbcNamedParameter;
 import net.sf.jsqlparser.parser.CCJSqlParser;
 import net.sf.jsqlparser.parser.CCJSqlParserConstants;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
+import net.sf.jsqlparser.parser.ParseException;
 import net.sf.jsqlparser.parser.Token;
+import net.sf.jsqlparser.parser.TokenMgrException;
+import net.sf.jsqlparser.statement.Statement;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -347,7 +355,7 @@ class ParserViewGuardTest {
 
   /** {@code N'0'} 이 {@code start} 에 있고 그 앞은 콜론뿐인 줄이 글과 맞는가. */
   private static boolean prefixFits(String sql, int start) {
-    SqlParserView view = view(ORA, sql);
+    SqlParserView view = view(PG, sql);
     Token literal = token(CCJSqlParserConstants.S_CHAR_LITERAL, "N'0'", start);
     Token end = eof(view.text().length());
     Token first =
@@ -382,6 +390,170 @@ class ParserViewGuardTest {
             token(CCJSqlParserConstants.S_IDENTIFIER, "a`b", 7),
             eof(10));
     assertThat(ParserViewGuard.tokensMatch(quoteInIdentifier, backtick)).isFalse();
+  }
+
+  // ---- 매개변수 맞대기 (P2-07a) ----
+
+  /** 검사기의 설정으로 읽은 글 하나: 파서용 글, 토큰의 줄, 파서가 매개변수로 읽은 노드. */
+  private record Read(SqlParserView view, Token first, List<JdbcNamedParameter> found) {
+
+    boolean parametersMatch() {
+      return ParserViewGuard.parametersMatch(first, view, found);
+    }
+
+    List<String> namesOfTheLexer() {
+      return view.parameters().stream().map(p -> p.name().value()).sorted().toList();
+    }
+
+    List<String> namesOfTheParser() {
+      return found.stream().map(JdbcNamedParameter::getName).sorted().toList();
+    }
+  }
+
+  /** 글 전체를 문장 하나로 읽지 못하면 null. */
+  private static Read read(DatabaseType type, String sql) {
+    SqlParserView view = view(type, sql);
+    CCJSqlParser parser =
+        JSqlParserSqlInspector.configure(type, CCJSqlParserUtil.newParser(view.text()), 5_000);
+    Token first = parser.token;
+    Statement statement;
+    try {
+      statement = parser.Statement();
+    } catch (ParseException | TokenMgrException e) {
+      return null;
+    }
+    return parser.getToken(1).kind == CCJSqlParserConstants.EOF
+        ? new Read(view, first, SelectShapeRules.namedParameters(type, statement))
+        : null;
+  }
+
+  /**
+   * review B3-R1: {@code JSON_OBJECT(} 바로 안에서 문자열 바로 뒤의 콜론은 키와 값의 사이다. 뒤의 열이 다른 자리의 매개변수와 이름이 같아도
+   * 된다.
+   */
+  @Test
+  void aColumnBehindAKeyMayHaveTheNameOfAParameter() {
+    for (DatabaseType type : List.of(PG, MARIA, MS)) {
+      for (String sql :
+          List.of(
+              "SELECT JSON_OBJECT('a': a, 'b' : b) FROM t WHERE a = :a AND b = :b",
+              "SELECT JSON_OBJECT(KEY 'a' : a, KEY 'b' : b) FROM t WHERE a = :a",
+              "SELECT JSON_OBJECT(N'a': a, 'b': :a) FROM t",
+              "SELECT JSON_OBJECT('b': (b), 'a': a) FROM t WHERE a = :a",
+              "SELECT JSON_ARRAY(JSON_OBJECT('a': a)) FROM t WHERE a = :a",
+              "SELECT JSON_OBJECTAGG('a': a) FROM t WHERE a = :a")) {
+        assertThat(read(type, sql).parametersMatch()).as("%s %s", type, sql).isTrue();
+      }
+      // 이름과 매개변수는 문자열이 아니다. MariaDB 의 큰따옴표는 문자열이다.
+      for (String key : List.of("k", "t.k", ":k", "\"k\"")) {
+        String sql = "SELECT JSON_OBJECT(" + key + " : a) FROM t WHERE a = :a";
+        assertThat(read(type, sql).parametersMatch())
+            .as("%s %s", type, sql)
+            .isEqualTo(type == MARIA && key.startsWith("\""));
+      }
+    }
+  }
+
+  /** 파서가 읽은 매개변수의 이름과 수는 렉서의 것과 같고 자리만 다른 글. 자리를 보는 규칙만 이것을 찾는다. */
+  @Test
+  void aParameterOnlyTheParserReadsIsFoundByItsPlace() {
+    for (DatabaseType type : List.of(PG, MARIA)) {
+      for (String sql :
+          List.of(
+              "SELECT x:a, : a FROM t",
+              "SELECT x:a, &a FROM t",
+              "SELECT 'x':a, : a FROM t",
+              "SELECT 'x':a, &a FROM t",
+              "SELECT TOP 5 : a, x:a FROM t",
+              "SELECT TOP :n : a, x:a FROM t",
+              "SELECT TOP (5) : a, x:a FROM t",
+              "SELECT LIMIT 5 : a, x:a FROM t",
+              "SELECT TOP 5 : a, 'x':a FROM t",
+              "SELECT TOP 5 : a, JSON_OBJECT('k':a, 'a': a) FROM t",
+              "SELECT JSON_ARRAY(a LIKE b ESCAPE '!' : zz), x:zz FROM t",
+              "SELECT JSON_ARRAY(a LIKE b ESCAPE '!' : zz) FROM t:zz",
+              "SELECT JSON_ARRAY('s' : from) FROM t:from",
+              "SELECT JSON_OBJECT('a': JSON_ARRAY('s' : from)) FROM t:from")) {
+        Read read = read(type, sql);
+        assertThat(read.namesOfTheParser())
+            .as("%s %s", type, sql)
+            .isEqualTo(read.namesOfTheLexer());
+        assertThat(read.parametersMatch()).as("%s %s", type, sql).isFalse();
+      }
+    }
+  }
+
+  /** {@code {f}} 의 괄호 바로 안에서 콜론 앞의 피연산자({@code {o}}) 앞에 파서의 키워드({@code {w}})를 놓는 자리. */
+  private static final List<String> WORD_BEFORE_THE_OPERAND =
+      List.of(
+          "SELECT {f}({w} {o} : zz) FROM t",
+          "SELECT {f}(KEY {w} {o} : zz) FROM t",
+          "SELECT {f}('k' : {w} {o} : zz) FROM t",
+          "SELECT {f}('k' : a, {w} {o} : zz) FROM t",
+          "SELECT {f}(a {w} {o} : zz) FROM t",
+          "SELECT {f}(a LIKE b {w} {o} : zz) FROM t",
+          "SELECT {f}(a LIKE b ESCAPE {w} {o} : zz) FROM t",
+          "SELECT {f}('k' : a LIKE b ESCAPE {w} {o} : zz) FROM t");
+
+  /** {@code {f}} 의 괄호 바로 안에서 파서의 키워드가 콜론 뒤의 낱말인 자리. */
+  private static final List<String> WORD_BEHIND_THE_COLON =
+      List.of(
+          "SELECT {f}({o} : {w}) FROM t",
+          "SELECT {f}(KEY {o} : {w}) FROM t",
+          "SELECT {f}('k' : {o} : {w}) FROM t",
+          "SELECT {f}('k' : a, {o} : {w}) FROM t",
+          "SELECT {f}(a LIKE b ESCAPE {o} : {w}) FROM t",
+          "SELECT {f}('k' : a LIKE b ESCAPE {o} : {w}) FROM t");
+
+  /** 파서가 {@code context} 에서 매개변수로 읽은 이름들. 글을 읽지 못하면 null. */
+  private static List<String> parserNames(
+      String context, String function, String word, String operand) {
+    Read read =
+        read(PG, context.replace("{f}", function).replace("{w}", word).replace("{o}", operand));
+    return read == null ? null : read.namesOfTheParser();
+  }
+
+  /**
+   * {@link ParserViewGuard#parametersMatch} 의 예외가 기대는 것: {@code JSON_OBJECT(} 와 {@code
+   * JSON_OBJECTAGG(} 의 괄호 바로 안에서 파서는 문자열 바로 뒤의 {@code : zz} 를 매개변수로 읽지 않는다. 앞이나 뒤의 낱말이 파서의 어떤 키워드여도
+   * 그렇다. 파서를 올려 달라지면 여기서 실패한다.
+   *
+   * <p>같은 훑기가 그런 자리를 찾을 수 있다는 것은 두 가지로 본다. 괄호 밖의 숫자 뒤에서는 읽는 낱말이 있고 ({@code SELECT TOP 5 : zz}),
+   * {@code JSON_ARRAY(} 안에서는 문자열 뒤에서도 읽는다 (review A4-R1: 처음의 예외는 괄호를 보지 않아 이것을 놓쳤다).
+   */
+  @Test
+  void directlyInsideJsonObjectTheParserStartsNoParameterBehindAString() {
+    List<String> words = new ArrayList<>(ParserKeywords.all());
+    words.addAll(List.of("", "a", "a,", "a +", "-", "TOP 5", "TOP (5)", "LIMIT 5,"));
+    List<String> contexts = new ArrayList<>(WORD_BEFORE_THE_OPERAND);
+    contexts.addAll(WORD_BEHIND_THE_COLON);
+    int readBehindAString = 0;
+    Set<String> behindANumber = new TreeSet<>();
+    Set<String> insideJsonArray = new TreeSet<>();
+    for (String word : words) {
+      for (String context : contexts) {
+        for (String function : List.of("JSON_OBJECT", "JSON_OBJECTAGG")) {
+          for (String literal : List.of("'s'", "N's'")) {
+            List<String> names = parserNames(context, function, word, literal);
+            if (names != null) {
+              readBehindAString++;
+              assertThat(names).as("%s %s %s %s", context, function, word, literal).isEmpty();
+            }
+          }
+        }
+        List<String> names = parserNames(context, "JSON_ARRAY", word, "'s'");
+        if (names != null && !names.isEmpty()) {
+          insideJsonArray.add(word);
+        }
+      }
+      List<String> names = parserNames("SELECT {w} {o} : zz FROM t", "", word, "5");
+      if (names != null && !names.isEmpty()) {
+        behindANumber.add(word);
+      }
+    }
+    assertThat(readBehindAString).isGreaterThan(1_000);
+    assertThat(behindANumber).contains("TOP", "LIMIT", "FIRST", "SKIP");
+    assertThat(insideJsonArray).contains("ESCAPE", "FROM", "SELECT");
   }
 
   /**

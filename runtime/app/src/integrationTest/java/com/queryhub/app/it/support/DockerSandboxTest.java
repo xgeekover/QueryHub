@@ -9,6 +9,8 @@ import com.queryhub.app.it.support.DockerSandbox.Owner;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -508,26 +510,37 @@ class DockerSandboxTest {
 
   // ---- AC6: 메모리 예산 ----
 
+  /** 상한은 12 GiB 다 (사람의 결정, 2027-01-01). 10 GiB 가 돌고 있으면 새 2 GiB 가 꼭 들어간다. */
   @Test
-  void theNewTwoGibFitsNextToOneSandboxOfAtMostTwoGib() {
+  void theNewTwoGibFitsNextToAtMostTenGib() {
     assertThat(DockerSandbox.budgetAllows(List.of())).isTrue();
-    assertThat(DockerSandbox.budgetAllows(List.of(1 * GIB))).isTrue();
     assertThat(DockerSandbox.budgetAllows(List.of(2 * GIB))).isTrue();
-    assertThat(DockerSandbox.budgetAllows(List.of(0L))).as("한도 없음은 2 GiB").isTrue();
-    assertThat(DockerSandbox.budgetAllows(List.of(GIB / 2, GIB + GIB / 2))).isTrue();
+    assertThat(DockerSandbox.budgetAllows(List.of(2 * GIB + GIB / 2, GIB + GIB / 2))).isTrue();
+    assertThat(DockerSandbox.budgetAllows(List.of(10 * GIB))).isTrue();
+    assertThat(DockerSandbox.budgetAllows(List.of(4 * GIB, 3 * GIB, 3 * GIB))).isTrue();
   }
 
   @Test
-  void moreThanFourGibInTotalIsRefused() {
-    assertThat(DockerSandbox.budgetAllows(List.of(2 * GIB + MIB))).isFalse();
-    assertThat(DockerSandbox.budgetAllows(List.of(2 * GIB, 2 * GIB))).isFalse();
-    assertThat(DockerSandbox.budgetAllows(List.of(0L, 0L))).isFalse();
-    assertThat(DockerSandbox.budgetAllows(List.of(0L, MIB))).as("한도 없음은 2 GiB").isFalse();
-    List<Long> unknown = new ArrayList<>();
-    unknown.add(null);
-    unknown.add(GIB);
-    assertThat(DockerSandbox.budgetAllows(unknown)).as("모르는 한도(null)도 2 GiB").isFalse();
+  void moreThanTwelveGibInTotalIsRefused() {
+    assertThat(DockerSandbox.budgetAllows(List.of(10 * GIB + MIB))).isFalse();
+    assertThat(DockerSandbox.budgetAllows(List.of(10 * GIB, MIB))).isFalse();
+    assertThat(DockerSandbox.budgetAllows(List.of(4 * GIB, 4 * GIB, 4 * GIB))).isFalse();
     assertThat(DockerSandbox.budgetAllows(List.of(Long.MAX_VALUE))).isFalse();
+    assertThat(DockerSandbox.budgetAllows(List.of(2 * GIB, Long.MAX_VALUE))).isFalse();
+  }
+
+  /** 한도가 없는(0) 컨테이너와 한도를 모르는(null) 컨테이너는 2 GiB 로 센다: 다섯이면 새 것이 들어가고 여섯이면 아니다. */
+  @Test
+  void containersWithoutAKnownLimitFillTheBudgetAsTwoGibEach() {
+    List<Long> mixed = new ArrayList<>(Arrays.asList(0L, null, 2 * GIB, null, 0L));
+
+    assertThat(DockerSandbox.budgetAllows(Collections.nCopies(5, 0L))).isTrue();
+    assertThat(DockerSandbox.budgetAllows(Collections.nCopies(6, 0L))).isFalse();
+    assertThat(DockerSandbox.budgetAllows(Collections.nCopies(5, null))).isTrue();
+    assertThat(DockerSandbox.budgetAllows(Collections.nCopies(6, null))).isFalse();
+    assertThat(DockerSandbox.budgetAllows(mixed)).isTrue();
+    mixed.add(MIB);
+    assertThat(DockerSandbox.budgetAllows(mixed)).isFalse();
   }
 
   @Test

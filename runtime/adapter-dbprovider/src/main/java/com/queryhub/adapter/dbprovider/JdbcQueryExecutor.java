@@ -9,10 +9,12 @@ import com.queryhub.domain.query.QueryFailureKind;
 import com.queryhub.domain.query.QueryResultSummary;
 import com.queryhub.domain.query.QueryValue;
 import com.queryhub.domain.query.ReadOnlyQuery;
+import com.queryhub.domain.sql.SqlRejectionReason;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -44,6 +46,10 @@ import org.slf4j.LoggerFactory;
  *       {@code SET NOCOUNT OFF}, 사람의 결정 C2 「기록 + NOCOUNT 되돌리기 (권장)」), {@code SET TRANSACTION READ
  *       ONLY} (READ_ONLY_TRANSACTION 만. 늘 되돌리는 트랜잭션은 이 문장을 보내지 않는다: SQL Server 에는 읽기 전용 트랜잭션이 없다,
  *       AR-8 Q2 「늘 롤백하는 트랜잭션 (권장)」). 보낼 문장이 없으면 Statement 를 만들지 않는다.
+ *   <li>드라이버가 글을 고쳐 쓰는지 (P2-07a, ADR-036 결정 13): {@code nativeSQL(sql)} 의 답을 {@link
+ *       JdbcProviderSpi#driverKeepsText} 가 보낼 글과 견준다. 다르거나 드라이버가 예외를 던지면
+ *       SQL_REJECTED(LEXICAL_ERROR)이고 그 글은 서버로 가지 않는다 (끊기거나 닫힌 연결의 예외는 CONNECTION_FAILED). 검사기가 본
+ *       글과 서버가 받는 글이 같아야 하기 때문이다. 세션 되돌리기 뒤에 본다: 드라이버는 세션의 따옴표 모드에 맞춰 글을 읽는다.
  *   <li>{@code prepareStatement(sql, TYPE_FORWARD_ONLY, CONCUR_READ_ONLY)}, {@code
  *       setQueryTimeout(제한 시간 초)}, {@code setMaxRows(최대 행 수 + 1)}, {@code setFetchSize(fetchSize)},
  *       {@code execute()}. 결과 집합이 없으면 NOT_A_QUERY.
@@ -110,6 +116,11 @@ public final class JdbcQueryExecutor implements QueryExecutor {
 
   static final String QUERY_FAILURE = "업무 DB 조회 실패";
 
+  /** SQL 표준의 08003: 연결이 없다. */
+  private static final String CONNECTION_DOES_NOT_EXIST = "08003";
+
+  private static final String CLOSED_CONNECTION = "연결이 닫혔다";
+
   /** 풀에서 연결을 빌린다 (시험이 가짜 연결을 줄 수 있게). */
   @FunctionalInterface
   interface Borrower {
@@ -146,6 +157,13 @@ public final class JdbcQueryExecutor implements QueryExecutor {
     private Refusal(QueryFailureKind kind) {
       super(null, null, false, false);
       this.kind = kind;
+    }
+
+    /** SQL_REJECTED 는 드라이버가 글을 고쳐 쓸 때뿐이다: 검사기의 같은 거부와 이유가 같다 (LEXICAL_ERROR). */
+    private QueryFailedException toFailure() {
+      return kind == QueryFailureKind.SQL_REJECTED
+          ? QueryFailedException.sqlRejected(SqlRejectionReason.LEXICAL_ERROR)
+          : QueryFailedException.of(kind);
     }
   }
 
@@ -212,7 +230,7 @@ public final class JdbcQueryExecutor implements QueryExecutor {
       summary = run(connection, spi, frameStatements, query, consumer, start);
     } catch (Refusal refusal) {
       endAfterFailure(borrowed);
-      throw logged(type, QueryFailedException.of(refusal.kind), start);
+      throw logged(type, refusal.toFailure(), start);
     } catch (SQLException failure) {
       endAfterFailure(borrowed);
       throw logged(type, QueryFailureClassifier.classify(failure, spi), start);
@@ -247,6 +265,9 @@ public final class JdbcQueryExecutor implements QueryExecutor {
         }
       }
     }
+    if (!driverKeepsText(connection, spi, query.sql())) {
+      throw new Refusal(QueryFailureKind.SQL_REJECTED);
+    }
     try (PreparedStatement statement =
         connection.prepareStatement(
             query.sql(), ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
@@ -271,6 +292,34 @@ public final class JdbcQueryExecutor implements QueryExecutor {
         return summary;
       }
     }
+  }
+
+  /**
+   * 드라이버가 이 글을 고쳐 쓰지 않는지 (P2-07a, ADR-036 결정 13). {@link Connection#nativeSQL} 은 네 드라이버 모두 서버와 통신하지
+   * 않고 드라이버 안에서만 글을 읽는다 (javap). 그 예외는 고장이 아니라 거부다: 드라이버가 읽지 못한 글이다. 다만 연결이 끊겼거나 닫혔으면(빌린 사이에 풀이 닫힐
+   * 수 있다) 글의 잘못이 아니므로 연결의 실패로 던진다.
+   */
+  private static boolean driverKeepsText(Connection connection, JdbcProviderSpi spi, String sql)
+      throws SQLException {
+    String nativeSql;
+    try {
+      nativeSql = connection.nativeSQL(sql);
+    } catch (SQLException | RuntimeException failure) {
+      if (failure instanceof SQLException broken && isConnectionFailure(broken)) {
+        throw broken;
+      }
+      if (connection.isClosed()) {
+        throw new SQLNonTransientConnectionException(CLOSED_CONNECTION, CONNECTION_DOES_NOT_EXIST);
+      }
+      return false;
+    }
+    return nativeSql != null && spi.driverKeepsText(sql, nativeSql);
+  }
+
+  private static boolean isConnectionFailure(SQLException failure) {
+    String sqlState = failure.getSQLState();
+    return sqlState != null
+        && sqlState.startsWith(QueryFailureClassifier.CONNECTION_EXCEPTION_CLASS);
   }
 
   /**

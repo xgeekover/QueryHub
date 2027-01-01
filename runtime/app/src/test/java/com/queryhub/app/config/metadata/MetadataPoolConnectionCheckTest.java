@@ -97,7 +97,9 @@ class MetadataPoolConnectionCheckTest {
     "synchronous=OFF, synchronous=0",
     "secure_delete=OFF, secure_delete=0",
     // FAST 는 비운 페이지를 덮지 않는다.
-    "secure_delete=FAST, secure_delete=2"
+    "secure_delete=FAST, secure_delete=2",
+    "temp_store=DEFAULT, temp_store=0",
+    "temp_store=FILE, temp_store=1"
   })
   void poolConnectionsWhosePragmasWereWeakenedAreRefused(String setting, String reported)
       throws Exception {
